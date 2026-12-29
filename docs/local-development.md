@@ -4,19 +4,15 @@
 
 ## Local Setup
 
-### Option A: AI Studio / Zero-Postgres Mode
+### Option A: AI Studio / Shim Lab Mode (Zero-DB Default in AI Studio)
 
 1. **Install dependencies:** `npm ci` (requires Node `>=22`).
 2. **Run dev server:**
    ```bash
    SHIMSHIMMA_MODE=aistudio NEXT_PUBLIC_SHIMSHIMMA_MODE=aistudio npm run dev
    ```
-   Starts the Studio UI and `/api/mcp` on port **`3000`** (`0.0.0.0`).
-   - All 8 active built-in shims are seeded automatically in `src/aistudio/store.ts` — no local Postgres required.
-   - Open **Runs** (`?tab=runs`) to monitor live activity, approve held jobs, browse inline **Outputs**, or pop out a companion window (`?popout=1`).
-   - Open **Shims** (`?tab=shims`) to use the Workbench (`Try` with Playwright playground & quick-run, `Access & Health`, and portable ZIP export/upload).
-   - Open **Settings** (`?tab=settings`) to configure **General & Runtime** (appearance, workbench layout defaults, Cloud Firestore sync with Google Sign-In), **Connections & Assistants**, **Access & OAuth**, and **Health & Spend**.
-   - MCP OAuth is optional and defaults to open access when no `MCP_OAUTH_SECRET` or `MCP_BEARER_TOKEN` is set.
+   By default in `aistudio` mode (`SHIMSHIMMA_LAB_MODE` unset → `true`), `/` opens the minimal zero-DB **Shim Lab** (`src/aistudio/ShimLabView.tsx`), reading `shims/<slug>/{shim.json,index.mjs}` directly from disk, running tasks inside `node:vm`, previewing HTML/SVG/media/JSON live, and offering one-click `.zip` downloads via `/api/lab/download?shim=<slug>`.
+3. **Full Studio inside AI Studio mode:** Pass `SHIMSHIMMA_LAB_MODE=false` to boot the full 3-workspace Studio (**Runs**, **Shims**, **Settings**) with the in-process store (`src/aistudio/store.ts`) and Cloud Firestore sync.
 
 ### Option B: Amplify / Local Postgres Mode
 

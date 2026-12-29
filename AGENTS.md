@@ -17,6 +17,11 @@ Shim Shimma is a **100% self-contained MCP-first studio and runtime** for publis
 - `scripts/` — Clean-room verification (`scripts/clean_room_verify.sh`), precompile verification (`scripts/precompile_verify.mjs`), shim validator (`scripts/verify_shims.mjs`), and app retargeting helper (`scripts/configure_app.mjs`).
 - `tests/` — Zero-dependency Node test suite mirroring `src/` (`tests/{aistudio,aws,core,mcp,runtime,ui}/` + `tests/support/` loader hooks).
 
+## Building Shims in AI Studio (Lab Mode)
+- When `SHIMSHIMMA_LAB_MODE` is enabled (defaults **ON** in `aistudio` mode, **OFF** in `amplify` mode), `/` renders the minimal zero-DB `<ShimLabView />` backed directly by `shims/<slug>/` on disk (`src/aistudio/lab.ts`).
+- When the user asks AI Studio Build to create or tweak a shim, **create or edit only `shims/<slug>/shim.json` and `shims/<slug>/index.mjs`** (`runtime: "amplify_js"`, exporting `ready(ctx)` and `run(input, ctx)`). Do **not** add Postgres tables, API routes, or extra UI pages unless explicitly asked.
+- Set `SHIMSHIMMA_LAB_MODE=false` to run the full Studio server in AI Studio mode.
+
 ## Non-Negotiable Constraints
 1. **Self-contained architecture & dual runtime modes (no Google Drive):**
    - Do **not** re-introduce Google Drive linkage, an external worker/runner daemon, external heartbeat pinger, push webhook, or `/api/internal/*` REST API surface.

@@ -39,3 +39,7 @@ export {
   restoreFromFirestoreSnapshotAction,
   type RestoreSnapshotInput,
 } from "./firestore";
+export {
+  reloadLabShimsAction,
+  runLabShimAction,
+} from "./lab";

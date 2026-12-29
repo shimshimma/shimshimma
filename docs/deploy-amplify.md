@@ -79,7 +79,8 @@ aws amplifygen3 var list --all -e production
 | | `SHIMSHIMMA_APP_NAME`, `SHIMSHIMMA_BRAND_NAME` | Plaintext | Optional overrides for forks/white-label deploys |
 | | `S3_BUCKET` | Plaintext | Fallback bucket name if `BUCKET_NAME` is not injected by S3 integration |
 | | `PRIVACY_CONTACT_EMAIL` | Plaintext | Optional contact displayed on `/privacy` |
-| **Operator Auth & Modes** | `SHIMSHIMMA_MODE` | Plaintext | Runtime mode: `amplify` (default in code) or `aistudio` (Firestore + zero-Postgres dev mode) |
+| **Operator Auth & Modes** | `SHIMSHIMMA_MODE` | Plaintext | Runtime mode: `amplify` (default in code) or `aistudio` |
+| | `SHIMSHIMMA_LAB_MODE` | Plaintext | Ephemeral disk-backed Shim Lab view (`true` default in `aistudio`, `false` default in `amplify`). Set `false` to disable completely |
 | | `NEXT_PUBLIC_SHIMSHIMMA_MODE` | Plaintext | Optional client-side runtime mode hint (`amplify` default or `aistudio`) |
 | | `OPERATOR_SESSION_SECRET` | **Secret** | Signing secret for Cognito operator session cookies (falls back to `MCP_OAUTH_SECRET`) |
 | | `OPERATOR_PASSWORD_AUTH_ENABLED` | Plaintext | Opt-in flag (`true`) to enable legacy password & HTTP Basic Auth fallback (disabled & hidden by default) |

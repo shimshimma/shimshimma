@@ -173,6 +173,7 @@ const SERVER_ONLY_PATHS = new Set([
   path.join(root, "src", "aws", "s3.ts"),
   path.join(root, "src", "aws", "bridge.ts"),
   path.join(root, "src", "aws", "cognito.ts"),
+  path.join(root, "src", "aistudio", "lab.ts"),
   path.join(root, "src", "runtime", "engines", "playwright.ts"),
   path.join(root, "src", "core", "housekeeping.ts"),
   path.join(root, "src", "mcp", "auth.ts"),

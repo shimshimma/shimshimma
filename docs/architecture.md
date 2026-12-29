@@ -29,7 +29,7 @@ Shim Shimma is a **100% self-contained MCP-first** studio and runtime built on *
 | Mode | Trigger | Data & Storage | MCP OAuth Default | CSP / Framing |
 | --- | --- | --- | --- | --- |
 | **`amplify`** *(default in code)* | `SHIMSHIMMA_MODE` unset or `amplify` | Managed Postgres (`src/aws/db.ts`) + Amazon S3 (`src/aws/s3.ts`) | Fail-closed step-up OAuth (`MCP_OAUTH_ENABLED` default `true`, `MCP_REQUIRE_AUTH` default `true`) | Strict `SAMEORIGIN` frame policy + HSTS on HTTPS |
-| **`aistudio`** | `SHIMSHIMMA_MODE=aistudio` (and `NEXT_PUBLIC_SHIMSHIMMA_MODE=aistudio` for client hints) | In-process SQL-compatible workspace store (`src/aistudio/store.ts`, seeded from `shims/*/shim.json`) when Postgres is unset, plus optional **Cloud Firestore** sync (`src/aistudio/firebase-client.ts`, `src/aistudio/firestore-sync.ts`) | Open access when no OAuth/Bearer secrets are configured (override anytime with `MCP_REQUIRE_AUTH=true` or `MCP_OAUTH_ENABLED=false`) | Allows AI Studio preview iframe + Firebase Auth/Firestore endpoints |
+| **`aistudio`** | `SHIMSHIMMA_MODE=aistudio` (and `NEXT_PUBLIC_SHIMSHIMMA_MODE=aistudio` for client hints) | Minimal **Shim Lab** (`SHIMSHIMMA_LAB_MODE` defaults `true`: zero-DB disk-backed `shims/<slug>/` preview/run/ZIP download). Set `SHIMSHIMMA_LAB_MODE=false` for the full in-process store (`src/aistudio/store.ts`) + **Cloud Firestore** sync | Open access when no OAuth/Bearer secrets are configured (override anytime with `MCP_REQUIRE_AUTH=true` or `MCP_OAUTH_ENABLED=false`) | Allows AI Studio preview iframe + Firebase Auth/Firestore endpoints |
 
 ## Explicitly Removed / Non-Goals
 
@@ -40,11 +40,12 @@ Do **not** re-introduce any of the following:
 - Retired shims (`dep-audit`, `link-check`, `pip`, `skill-eval`, `typst-preparation`, `web-read`).
 - Hardcoded OAuth role, origin, or protected-shim lists in application code.
 
-## Minimal HTTP Surface (16 routes under `src/app/`)
+## Minimal HTTP Surface (17 routes under `src/app/`)
 
 | Route | Purpose |
 | --- | --- |
-| `/` | URL-synced 3-workspace Studio (**Runs** `?tab=runs`, **Shims** `?tab=shims`, **Settings** `?tab=settings&section=general\|connections\|access\|health`) with pop-out companion displays (`?popout=1`), `BroadcastChannel("shimshimma-sync")` refresh, inline Outputs gallery, Shims Workbench (`Try` with Playwright playground & quick-run, `Access & Health`, portable ZIP export/upload), read-only guest mode, and optional Cloud Firestore sync in `aistudio` mode |
+| `/` | In production (`amplify` mode or `SHIMSHIMMA_LAB_MODE=false`): URL-synced 3-workspace Studio (**Runs** `?tab=runs`, **Shims** `?tab=shims`, **Settings** `?tab=settings&section=general\|connections\|access\|health`). When `SHIMSHIMMA_LAB_MODE` is on (default in `aistudio`): minimal zero-DB **Shim Lab** (`src/aistudio/ShimLabView.tsx`) previewing, running, and downloading `shims/<slug>/` directly from disk |
+| `/api/lab/download` | Portable `.zip` export for `shims/<slug>/` when `SHIMSHIMMA_LAB_MODE` is enabled (returns `404` when disabled) |
 | `/connector/login` | Branded connector login flow for OAuth 2.1 authorization |
 | `/health` | Health check (`Cache-Control: no-store`; reports `runtime_mode`, `storage`, `oauth_enabled`, `oauth_open_access`; diagnostics redacted for unauthenticated probes) |
 | `/privacy` | Privacy notice (`PRIVACY_CONTACT_EMAIL` shown when configured) |

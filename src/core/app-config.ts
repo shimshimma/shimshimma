@@ -47,6 +47,17 @@ export function isAmplifyMode(): boolean {
   return getRuntimeMode() === "amplify";
 }
 
+export function isShimLabMode(): boolean {
+  const raw = process.env.SHIMSHIMMA_LAB_MODE?.trim().toLowerCase() ?? "";
+  if (raw === "true" || raw === "1" || raw === "yes" || raw === "on") {
+    return true;
+  }
+  if (raw === "false" || raw === "0" || raw === "no" || raw === "off") {
+    return false;
+  }
+  return isAiStudioMode();
+}
+
 export function getAppName(): string {
   const raw =
     process.env.SHIMSHIMMA_APP_NAME?.trim() ||

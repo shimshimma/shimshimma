@@ -1,4 +1,6 @@
 import { headers } from "next/headers";
+import ShimLabView from "@/aistudio/ShimLabView";
+import { loadLabShimsFromDisk } from "@/aistudio/lab";
 import StudioShell, {
   type SettingsSectionId,
   type ShimWorkbenchMode,
@@ -7,6 +9,7 @@ import StudioShell, {
 import {
   getRuntimeMode,
   getStorageBackendLabel,
+  isShimLabMode,
   resolvePublicOrigin,
 } from "@/core/app-config";
 import { pool } from "@/aws/db";
@@ -72,10 +75,19 @@ export default async function HomePage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const [session, resolvedParams] = await Promise.all([
-    getOperatorSessionState(),
-    searchParams,
-  ]);
+  const resolvedParams = await searchParams;
+
+  if (isShimLabMode()) {
+    const labShims = await loadLabShimsFromDisk();
+    return (
+      <ShimLabView
+        initialShims={labShims}
+        initialSlug={firstParam(resolvedParams.shim) || null}
+      />
+    );
+  }
+
+  const session = await getOperatorSessionState();
 
   const initialTab = parseTab(firstParam(resolvedParams.tab));
   const initialSettingsSection = parseSettingsSection(firstParam(resolvedParams.section));
