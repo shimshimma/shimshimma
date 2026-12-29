@@ -1,0 +1,187 @@
+{
+  "schema_version": "2.0",
+  "name": "claymation",
+  "version": "1.0.0",
+  "ai_policy": "hosted_api",
+  "runtime": "amplify_js",
+  "cost_class": "low",
+  "approval_rule": "auto",
+  "description": "Turn a reference picture and animation description into an interactive 3D stop-motion claymation model using OpenRouter vision and the fournarin/claymation toolkit rules.",
+  "readiness": {
+    "strategy": "js_ready_hook",
+    "smoke_task": "skill_guide",
+    "smoke_params": {},
+    "notes": "Runs ready(ctx) inside the node:vm sandbox. skill_guide and build_model work with zero API keys; generate_model uses OPENROUTER_API_KEY via https://openrouter.ai."
+  },
+  "network": ["https://openrouter.ai"],
+  "secrets": ["OPENROUTER_API_KEY"],
+  "tasks": [
+    {
+      "name": "generate_model",
+      "description": "Analyze a reference picture (uploaded via MCP upload_file as image_artifact_id, inline image_data_url, or public https image_url) with OpenRouter vision and fournarin/claymation rules to produce an interactive 3D claymation model HTML viewer, scene JSON, and ES module.",
+      "when_to_use": "Use when the user sends a picture and describes how they want it sculpted and animated as stop-motion claymation.",
+      "example_inputs": [
+        {
+          "name": "animation_prompt",
+          "mode": "inline",
+          "value": "Gentle breathing idle, slow curious head tilt, and a cheerful bounce on twos at 12 fps."
+        },
+        {
+          "name": "model",
+          "mode": "inline",
+          "value": "google/gemini-2.5-flash"
+        },
+        {
+          "name": "fps",
+          "mode": "inline",
+          "value": 12
+        },
+        {
+          "name": "boil_intensity",
+          "mode": "inline",
+          "value": 0.45
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["animation_prompt"],
+        "properties": {
+          "image_artifact_id": {
+            "type": "string",
+            "description": "Artifact ID returned by MCP upload_file (e.g. 'art_01...') referencing a PNG, JPEG, WebP, or GIF image."
+          },
+          "image_data_url": {
+            "type": "string",
+            "description": "Optional base64 image data URL (data:image/png;base64,...), max 4 MB."
+          },
+          "image_url": {
+            "type": "string",
+            "description": "Optional public https:// URL to the reference picture."
+          },
+          "animation_prompt": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 4000,
+            "description": "Description of how the claymation subject should move and animate (e.g. waving, hopping, blinking, looping)."
+          },
+          "style_notes": {
+            "type": "string",
+            "maxLength": 1500,
+            "description": "Optional notes on clay colors, miniature set props, lighting mood, or camera angle."
+          },
+          "model": {
+            "type": "string",
+            "default": "google/gemini-2.5-flash",
+            "description": "OpenRouter vision model slug (e.g. 'google/gemini-2.5-flash', 'openai/gpt-4o-mini', or a ':free' vision model)."
+          },
+          "tier": {
+            "type": "string",
+            "enum": ["free", "paid"],
+            "description": "Optional billing tier: 'free' (requires a ':free' OpenRouter vision model) or 'paid'."
+          },
+          "fps": {
+            "type": "integer",
+            "minimum": 4,
+            "maximum": 24,
+            "default": 12,
+            "description": "Stop-motion pose rate in frames per second (12 = classic animation on twos)."
+          },
+          "duration_sec": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 16,
+            "default": 4,
+            "description": "Animation loop duration in seconds (1 to 16, default: 4)."
+          },
+          "boil_intensity": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "default": 0.45,
+            "description": "Subtle hand-touched stop-motion surface boil intensity from 0 to 1."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "minimum": 512,
+            "maximum": 8192,
+            "default": 4096,
+            "description": "Maximum completion tokens requested from OpenRouter (512 to 8192)."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["scene", "model_used", "skill"]
+      }
+    },
+    {
+      "name": "build_model",
+      "description": "Compile a procedural claymation scene_spec JSON (from generate_model or an MCP client using npx skills add fournarin/claymation) into a self-contained interactive 3D HTML viewer, scene JSON, and ES module with no API key required.",
+      "when_to_use": "Use when you already have a claymation scene_spec JSON and want to render or export the interactive 3D model without calling OpenRouter.",
+      "example_inputs": [
+        {
+          "name": "scene_spec",
+          "mode": "inline",
+          "value": {
+            "title": "Sleepy Clay Fox",
+            "description": "A round terracotta clay fox gently breathing and tilting its head on a warm wooden tabletop.",
+            "background": "#f2ece1",
+            "table_color": "#cbb79c",
+            "fps": 12,
+            "duration_sec": 4,
+            "boil_intensity": 0.45,
+            "parts": [
+              { "id": "body", "shape": "ellipsoid", "color": "#d46a3e", "position": [0, 0.55, 0], "scale": [0.75, 0.6, 0.9], "smooth_blend": 0.14, "animation": { "type": "breathe", "amplitude": 0.05, "speed": 1 } },
+              { "id": "belly", "shape": "ellipsoid", "color": "#f4ead7", "position": [0, 0.48, 0.42], "scale": [0.46, 0.42, 0.34], "parent": "body" },
+              { "id": "head", "shape": "sphere", "color": "#d46a3e", "position": [0, 1.28, 0.25], "scale": [0.58, 0.52, 0.54], "animation": { "type": "tilt", "amplitude": 0.18, "speed": 1, "axis": "z" } },
+              { "id": "snout", "shape": "ellipsoid", "color": "#f4ead7", "position": [0, -0.08, 0.42], "scale": [0.3, 0.22, 0.3], "parent": "head" },
+              { "id": "nose", "shape": "sphere", "color": "#2b2522", "position": [0, -0.02, 0.66], "scale": [0.1, 0.08, 0.09], "glossy": true, "parent": "head" },
+              { "id": "eye_l", "shape": "sphere", "color": "#1f1b18", "position": [-0.22, 0.12, 0.46], "scale": [0.075, 0.075, 0.06], "glossy": true, "parent": "head" },
+              { "id": "eye_r", "shape": "sphere", "color": "#1f1b18", "position": [0.22, 0.12, 0.46], "scale": [0.075, 0.075, 0.06], "glossy": true, "parent": "head" },
+              { "id": "ear_l", "shape": "cone", "color": "#d46a3e", "position": [-0.36, 0.52, 0], "rotation": [0, 0, 0.35], "scale": [0.22, 0.42, 0.2], "parent": "head" },
+              { "id": "ear_r", "shape": "cone", "color": "#d46a3e", "position": [0.36, 0.52, 0], "rotation": [0, 0, -0.35], "scale": [0.22, 0.42, 0.2], "parent": "head" },
+              { "id": "tail", "shape": "capsule", "color": "#d46a3e", "position": [0.42, 0.42, -0.58], "rotation": [0.85, 0.4, -0.6], "scale": [0.22, 0.65, 0.22], "animation": { "type": "sway", "amplitude": 0.22, "speed": 1, "axis": "y" } },
+              { "id": "tail_tip", "shape": "sphere", "color": "#f4ead7", "position": [0, 0.44, 0], "scale": [0.19, 0.24, 0.19], "parent": "tail" }
+            ]
+          }
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scene_spec"],
+        "properties": {
+          "scene_spec": {
+            "type": "object",
+            "description": "Procedural claymation scene specification containing title, parts[], camera, lighting, fps, duration_sec, and boil_intensity."
+          },
+          "animation_prompt": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Optional animation caption displayed in the generated viewer."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["scene", "part_count", "skill"]
+      }
+    },
+    {
+      "name": "skill_guide",
+      "description": "Return the fournarin/claymation setup commands, stop-motion SDF look rules, recommended OpenRouter vision models, and the JSON scene schema for MCP agents.",
+      "when_to_use": "Use first to install npx skills add fournarin/claymation or teach an MCP chat client how to author claymation scene specs.",
+      "example_inputs": [],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["skill_install_cmd", "npm_install_cmd", "look_rules", "scene_schema"]
+      }
+    }
+  ]
+}

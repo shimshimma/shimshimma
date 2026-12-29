@@ -1,0 +1,290 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import {
+  buildFriendlyAssetTitle,
+  classifyAssetCategory,
+} from "@/core/library";
+import { detectMissingShimEnvVars } from "@/runtime/store";
+import {
+  CANONICAL_COMPANIONS,
+  INITIAL_CONNECTION_ORIGINS,
+  INITIAL_CONNECTION_PRESETS,
+  SHIM_CATEGORIES,
+  buildChatPromptExample,
+  buildMcpSubmitTaskPayload,
+  classifyShimCategory,
+  formatBytes,
+  formatDuration,
+  formatFriendlyTime,
+  friendlyReadinessLabel,
+  friendlyShimDescription,
+  friendlyStateLabel,
+} from "@/core/ui-labels";
+
+describe("library helpers", () => {
+  it("classifies MIME types into clean gallery categories", () => {
+    assert.equal(classifyAssetCategory("video/mp4"), "video");
+    assert.equal(classifyAssetCategory("video/webm"), "video");
+    assert.equal(classifyAssetCategory("audio/mpeg"), "audio");
+    assert.equal(classifyAssetCategory("application/pdf"), "document");
+    assert.equal(classifyAssetCategory("text/html"), "document");
+    assert.equal(classifyAssetCategory("image/svg+xml"), "document");
+    assert.equal(classifyAssetCategory("image/png"), "image");
+    assert.equal(classifyAssetCategory("text/markdown"), "note");
+    assert.equal(classifyAssetCategory("application/json"), "note");
+    assert.equal(classifyAssetCategory("application/octet-stream"), "file");
+  });
+
+  it("builds human-readable titles instead of raw IDs", () => {
+    assert.equal(
+      buildFriendlyAssetTitle({
+        summary: "Quarterly summary report.",
+        shimVersionId: "claymation@1.0.0",
+        taskName: "generate_model",
+        category: "document",
+      }),
+      "Quarterly summary report",
+    );
+    assert.equal(
+      buildFriendlyAssetTitle({
+        summary: "art_01TEST",
+        shimVersionId: "playwright@1.0.0",
+        taskName: "record_url",
+        category: "video",
+      }),
+      "Playwright · Video clip",
+    );
+    assert.equal(
+      buildFriendlyAssetTitle({
+        summary: "Delegated to muse (skill:brief)",
+        shimVersionId: "delegate@1.0.0",
+        taskName: "delegate_task",
+        category: "note",
+      }),
+      "Delegate · Note",
+    );
+  });
+});
+
+describe("ui formatting, canonical companions, MCP templates & anti-slop CSS guard", () => {
+  it("provides plain-English tool descriptions, duration/byte formatters, and enum labels", () => {
+    const desc = friendlyShimDescription("playwright@1.0.0");
+    assert.ok(!/N-API|Postgres|PEP 508|Amplify/i.test(desc));
+    assert.equal(formatBytes(0), "0 B");
+    assert.equal(formatBytes(540), "540 B");
+    assert.equal(formatBytes(84 * 1024), "84 KB");
+    assert.equal(formatBytes(1.4 * 1024 * 1024), "1.4 MB");
+    assert.equal(formatDuration(4200), "4.2s");
+    assert.equal(formatDuration(650), "650ms");
+    assert.equal(formatFriendlyTime(null), "not yet");
+    assert.equal(formatFriendlyTime(new Date().toISOString()), "Just now");
+    assert.equal(friendlyStateLabel("HELD"), "Needs approval");
+    assert.equal(friendlyStateLabel("COMPLETED_OK"), "Done");
+    assert.equal(friendlyStateLabel("DELEGATED"), "Waiting on chat");
+    assert.equal(friendlyReadinessLabel("needs_secrets"), "Needs key");
+    assert.equal(friendlyReadinessLabel("ready"), "Ready");
+    assert.deepEqual(detectMissingShimEnvVars("custom-tool", ["UNSET_TEST_KEY_999"]), ["UNSET_TEST_KEY_999"]);
+    assert.deepEqual(detectMissingShimEnvVars("playwright", []), []);
+  });
+
+  it("includes Amazon, Muse, Gemini, AWS Quick, antigravity, and chatgpt in canonical companions and initial connection URLs", () => {
+    const ids = new Set(CANONICAL_COMPANIONS.map((c) => c.id));
+    assert.ok(ids.has("amazon"));
+    assert.ok(ids.has("muse"));
+    assert.ok(ids.has("gemini"));
+    assert.ok(ids.has("quick"));
+    assert.ok(ids.has("antigravity"));
+    assert.ok(ids.has("chatgpt"));
+    assert.ok(ids.has("claude"));
+
+    const presetIds = new Set(INITIAL_CONNECTION_PRESETS.map((p) => p.id));
+    assert.ok(presetIds.has("amazon"));
+    assert.ok(presetIds.has("muse"));
+    assert.ok(presetIds.has("gemini"));
+    assert.ok(presetIds.has("quick"));
+
+    const origins = INITIAL_CONNECTION_ORIGINS.join("\n");
+    assert.ok(origins.includes("amazon.com"));
+    assert.ok(origins.includes("muse.amazon.com"));
+    assert.ok(origins.includes("gemini.google.com"));
+    assert.ok(origins.includes("quicksight.aws.amazon.com"));
+
+    const builtins = [
+      "playwright",
+      "amplify-knowledge-base",
+      "claymation",
+      "polly",
+      "youtube-upload",
+      "bedrock",
+      "openrouter",
+      "delegate",
+    ];
+    for (const slug of builtins) {
+      assert.notEqual(classifyShimCategory(slug), "custom", `Built-in shim '${slug}' must map to a named category`);
+    }
+
+    const labels = SHIM_CATEGORIES.map((c) => c.label);
+    const sorted = [...labels].sort((a, b) => a.localeCompare(b));
+    assert.deepEqual(labels, sorted);
+  });
+
+  it("generates valid MCP submit_task JSON and 1-line chat prompts instead of legacy submit_job envelopes", () => {
+    const mcpJson = buildMcpSubmitTaskPayload({
+      shimName: "playwright",
+      taskName: "record_url",
+      inputs: { url: "https://example.com" },
+    });
+    const parsed = JSON.parse(mcpJson) as { tool: string; arguments: { shim: string; task: string } };
+    assert.equal(parsed.tool, "submit_task");
+    assert.equal(parsed.arguments.shim, "playwright");
+    assert.equal(parsed.arguments.task, "record_url");
+    assert.ok(!mcpJson.includes("submit_job"));
+    assert.ok(!mcpJson.includes("protocol_version"));
+
+    const prompt = buildChatPromptExample({
+      shimName: "playwright",
+      taskName: "record_url",
+      inputs: { url: "https://example.com" },
+    });
+    assert.ok(prompt.startsWith("Use ShimShimma to run playwright.record_url"));
+  });
+
+  it("keeps app/globals.css on the Pass 4 high-contrast Signal Cobalt palette and free of legacy tokens", () => {
+    const css = fs.readFileSync(path.join(process.cwd(), "src", "app", "globals.css"), "utf-8").toLowerCase();
+    for (const banned of [
+      "#0b1020",
+      "#111933",
+      "#223055",
+      "#38bdf8",
+      "#f6f3ec",
+      "#fffcf7",
+      "#c84b31",
+      "radial-gradient",
+      ".cs-pdf-sheet",
+      ".cs-photo-motif",
+      ".cs-waveform",
+      ".cs-share-strip",
+    ]) {
+      assert.ok(!css.includes(banned), `Unexpected legacy style token '${banned}' in app/globals.css`);
+    }
+    assert.ok(css.includes("--paper: #eceff3"));
+    assert.ok(css.includes("--surface: #ffffff"));
+    assert.ok(css.includes("--accent: #1d4ed8"));
+    assert.ok(css.includes("--paper: #0b0f14"));
+    assert.ok(css.includes("--ink-3: #94a3b8"), "Dark mode --ink-3 must meet WCAG AA (#94a3b8)");
+    assert.ok(css.includes("--sage-ink: #0b0f14"), "Dark mode .cs-btn-ok must use high-contrast --sage-ink");
+    assert.ok(css.includes("data-theme=\"dark\""));
+  });
+
+  it("enforces 3-workspace architecture (Runs | Shims | Settings), multi-display workbench, and UI/a11y audit fixes", () => {
+    const pageSrc = fs.readFileSync(path.join(process.cwd(), "src", "app", "page.tsx"), "utf-8");
+    const signInSrc = fs.readFileSync(path.join(process.cwd(), "src", "app", "components", "SignInModal.tsx"), "utf-8");
+    const shellSrc = fs.readFileSync(path.join(process.cwd(), "src", "app", "components", "StudioShell.tsx"), "utf-8");
+    const deskSrc = fs.readFileSync(path.join(process.cwd(), "src", "app", "components", "HomeDesk.tsx"), "utf-8");
+    const workshopSrc = fs.readFileSync(path.join(process.cwd(), "src", "app", "components", "WorkshopPanel.tsx"), "utf-8");
+    const settingsSrc = fs.readFileSync(
+      path.join(process.cwd(), "src", "app", "components", "SettingsWorkspace.tsx"),
+      "utf-8",
+    );
+    const uploadModalSrc = fs.readFileSync(
+      path.join(process.cwd(), "src", "app", "components", "workbench", "ShimZipUploadModal.tsx"),
+      "utf-8",
+    );
+    const focusTrapSrc = fs.readFileSync(
+      path.join(process.cwd(), "src", "app", "components", "useFocusTrap.ts"),
+      "utf-8",
+    );
+    const quickLookSrc = fs.readFileSync(
+      path.join(process.cwd(), "src", "app", "components", "AssetQuickLook.tsx"),
+      "utf-8",
+    );
+    const assetsLibSrc = fs.readFileSync(
+      path.join(process.cwd(), "src", "app", "components", "AssetsLibrary.tsx"),
+      "utf-8",
+    );
+    const privacySrc = fs.readFileSync(path.join(process.cwd(), "src", "app", "privacy", "page.tsx"), "utf-8");
+    const boundarySrc = fs.readFileSync(
+      path.join(process.cwd(), "src", "aistudio", "FirebaseErrorBoundary.tsx"),
+      "utf-8",
+    );
+
+    assert.ok(pageSrc.includes("session.canEdit ? permissions.shimPermissions : []"));
+    assert.ok(!signInSrc.includes('useState("admin")'));
+
+    // Old SettingsDrawer and PermissionsPanel are replaced by full-page SettingsWorkspace
+    assert.equal(fs.existsSync(path.join(process.cwd(), "src", "app", "components", "SettingsDrawer.tsx")), false);
+    assert.equal(fs.existsSync(path.join(process.cwd(), "src", "app", "components", "PermissionsPanel.tsx")), false);
+    assert.equal(fs.existsSync(path.join(process.cwd(), "src", "app", "components", "useStudioSync.ts")), true);
+    assert.equal(fs.existsSync(path.join(process.cwd(), "src", "app", "components", "workbench", "ShimMakerStudio.tsx")), false);
+
+    // 3 URL-synced workspaces + popout companion mode
+    assert.ok(shellSrc.includes('export type WorkspaceTab = "runs" | "shims" | "settings"'));
+    assert.ok(shellSrc.includes("<SettingsWorkspace"));
+    assert.ok(shellSrc.includes("useStudioSync"));
+    assert.ok(!shellSrc.includes("fontWeight: 400"), "Wordmark em weight must live in CSS, not inline style");
+
+    // Runs workspace has inline Band B heldFeedback, ledger counters, and Outputs sub-view
+    assert.ok(deskSrc.includes("heldFeedback"));
+    assert.ok(deskSrc.includes("<AssetsLibrary"));
+    assert.ok(deskSrc.includes("/?tab=runs&popout=1"));
+
+    // Multi-display Shims workbench uses ZIP export/upload with no in-UI editing
+    assert.ok(workshopSrc.includes("cs-workbench"));
+    assert.ok(!workshopSrc.includes("cs-drawer-backdrop"));
+    assert.ok(workshopSrc.includes('role="tablist"'));
+    assert.ok(workshopSrc.includes("Download ZIP"));
+    assert.ok(workshopSrc.includes("Upload ZIP"));
+    assert.ok(!workshopSrc.includes("Edit &amp; Build"));
+    assert.ok(!workshopSrc.includes("ShimMakerStudio"));
+    assert.ok(uploadModalSrc.includes("/api/shims/upload"));
+
+    // SettingsWorkspace has accessible spend meters and two-step delete confirmation
+    assert.ok(settingsSrc.includes('role="progressbar"'));
+    assert.ok(settingsSrc.includes("Confirm remove"));
+    assert.ok(settingsSrc.includes("cs-meter-fill-warn"));
+
+    // Focus trap stabilized via ref
+    assert.ok(focusTrapSrc.includes("onCloseRef"));
+    assert.ok(!focusTrapSrc.includes(", onClose]"));
+
+    // AssetQuickLook media-safe keyboard arrows & fallback preview; modal-safe '/' search in AssetsLibrary
+    assert.ok(quickLookSrc.includes("cs-preview-fallback"));
+    assert.ok(quickLookSrc.includes('"VIDEO"'));
+    assert.ok(assetsLibSrc.includes('aria-modal="true"'));
+
+    // Zero inline style sprawl in playgrounds, privacy, and error boundary
+    for (const file of ["PlaywrightPlayground.tsx"]) {
+      const src = fs.readFileSync(path.join(process.cwd(), "src", "app", "components", "workbench", file), "utf-8");
+      assert.ok(!src.includes("style={{"), `${file} must not contain inline style={{...}}`);
+    }
+    assert.ok(!privacySrc.includes("style={{"), "app/privacy/page.tsx must not contain inline styles");
+    assert.ok(!privacySrc.includes("(`/api/mcp`)"), "app/privacy/page.tsx must use <code> instead of raw backticks");
+    assert.ok(!boundarySrc.includes("style={{"), "FirebaseErrorBoundary must not contain inline styles");
+
+    const combinedUi = [pageSrc, shellSrc, deskSrc, workshopSrc, settingsSrc].join("\n");
+    for (const stale of [
+      "Paper & Ink Studio",
+      "Your desk",
+      "Saved Archive",
+      "Studio Tools",
+      "submit_job",
+      "Copy MCP",
+      "MCP Studio",
+      "MCP Tool Catalog",
+      "MCP off",
+    ]) {
+      assert.ok(!combinedUi.includes(stale), `Stale UI copy or protocol jargon '${stale}' should be removed`);
+    }
+  });
+
+  it("keeps open-source files free of personal emails, Google Drive linkage, and legacy nicknames", () => {
+    const privacy = fs.readFileSync(path.join(process.cwd(), "src", "app", "privacy", "page.tsx"), "utf-8");
+    const mw = fs.readFileSync(path.join(process.cwd(), "src", "middleware.ts"), "utf-8");
+    assert.ok(!/@gmail\.com/i.test(privacy), "app/privacy/page.tsx must not hardcode a personal email");
+    assert.ok(!/google drive|drive\.file/i.test(privacy), "app/privacy/page.tsx must not reference Google Drive");
+    assert.ok(!mw.includes("#0b1020"), "middleware.ts must not use legacy dark-navy palette");
+    assert.ok(mw.includes('Basic realm="ShimShimma"'), "middleware.ts Basic Auth realm must match artifact route");
+  });
+});

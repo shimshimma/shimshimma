@@ -1,0 +1,77 @@
+{
+  "schema_version": "2.0",
+  "name": "polly",
+  "version": "1.0.0",
+  "ai_policy": "hosted_api",
+  "runtime": "aws_bridge",
+  "cost_class": "low",
+  "approval_rule": "auto",
+  "description": "Turn written scripts into natural spoken MP3 audio with Amazon Polly.",
+  "readiness": {
+    "strategy": "bridge_probe",
+    "notes": "Checks Amazon Polly credentials."
+  },
+  "network": [],
+  "secrets": [],
+  "aws_bridge": {
+    "service": "polly"
+  },
+  "tasks": [
+    {
+      "name": "synthesize",
+      "description": "Convert plain text into a downloadable MP3 voiceover file.",
+      "when_to_use": "Use whenever you need spoken narration audio (MP3) from a written script.",
+      "example_inputs": [
+        { "name": "script", "mode": "inline", "value": "Welcome to ShimShimma. Your audio file is ready." },
+        { "name": "voice_id", "mode": "inline", "value": "Joanna" },
+        { "name": "engine", "mode": "inline", "value": "auto" }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["script", "voice_id"],
+        "properties": {
+          "script": {
+            "type": "string",
+            "maxLength": 100000,
+            "description": "Plain text to read aloud (up to 100,000 characters; long scripts split automatically)."
+          },
+          "voice_id": {
+            "type": "string",
+            "description": "Amazon Polly voice name (e.g. 'Joanna', 'Matthew', 'Amy', 'Brian', 'Ruth', 'Lupe')."
+          },
+          "language_code": {
+            "type": "string",
+            "description": "Optional BCP-47 language code for multilingual voices (e.g. 'en-US', 'en-GB', 'es-US')."
+          },
+          "engine": {
+            "type": "string",
+            "enum": ["auto", "neural", "standard"],
+            "description": "Voice engine: 'auto' (tries neural, falls back to standard), 'neural', or 'standard'."
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["auto", "async_s3", "sync_chunked"],
+            "description": "Synthesis mode: 'auto' (recommended), 'sync_chunked', or 'async_s3'."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["artifact_id", "download_url", "sha256", "audio_bytes", "status"],
+        "properties": {
+          "artifact_id": { "type": "string" },
+          "download_url": { "type": "string" },
+          "sha256": { "type": "string" },
+          "audio_bytes": { "type": "integer" },
+          "voice_id": { "type": "string" },
+          "language_code": { "type": "string" },
+          "engine": { "type": "string" },
+          "status": { "type": "string" },
+          "chunks_synthesized": { "type": "integer" }
+        }
+      }
+    }
+  ]
+}

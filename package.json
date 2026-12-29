@@ -1,0 +1,52 @@
+{
+  "name": "shimshimma",
+  "version": "1.0.0",
+  "description": "Self-contained AWS Amplify Gen 3 studio and MCP-first runtime for publishing, verifying, and executing shims with S3 storage and Amazon Cognito RBAC.",
+  "license": "SEE LICENSE IN LICENSE.txt",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=1024\" next dev -p 3000 -H 0.0.0.0",
+    "build": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=1024\" next build",
+    "start": "next start -p ${PORT:-3000} -H 0.0.0.0",
+    "typecheck": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=1024\" tsc --noEmit",
+    "lint": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=1024\" eslint src tests --max-warnings=0",
+    "lint:rules": "ESLINT_RULES=1 eslint src/aistudio/firestore.rules",
+    "test": "K_SERVICE= node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/support/register-ts.mjs --test 'tests/**/*.test.ts'",
+    "precompile": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/support/register-ts.mjs scripts/precompile_verify.mjs",
+    "configure": "node scripts/configure_app.mjs",
+    "verify": "bash scripts/clean_room_verify.sh",
+    "verify:shims": "node scripts/verify_shims.mjs"
+  },
+  "dependencies": {
+    "@aws-amplifygen3/db-js": "latest",
+    "@aws-sdk/client-bedrock": "^3.1197.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.1197.0",
+    "@aws-sdk/client-polly": "^3.900.0",
+    "@aws-sdk/client-s3": "^3.900.0",
+    "@aws-sdk/s3-request-presigner": "^3.900.0",
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@sparticuz/chromium-min": "^158.0.1",
+    "firebase": "^13.5.1",
+    "next": "^15.5.15",
+    "pg": "^8.16.3",
+    "playwright-core": "^1.66.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "three": "^0.188.0",
+    "ulid": "^3.0.1",
+    "webm-muxer": "^5.1.4",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "@types/pg": "^8.15.5",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "eslint": "^9.35.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.43.0"
+  }
+}

@@ -1,0 +1,1802 @@
+// lib/aistudio-store.ts
+// Self-contained in-process SQL-compatible store used ONLY in AI Studio mode
+// (`SHIMSHIMMA_MODE=aistudio`) when Managed Postgres is not configured.
+// Paired with client-side Cloud Firestore sync (lib/firebase/*) so the studio,
+// playgrounds, delegation queue, and Remote MCP endpoint work out of the box
+// in Google AI Studio while keeping AWS Amplify Gen 3 Postgres untouched.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import type { PoolClient, QueryResult, QueryResultRow } from "pg";
+import { INITIAL_CONNECTION_ORIGINS, isZeroCredentialShim } from "@/core/ui-labels";
+
+interface ShimVersionRow {
+  shim_version_id: string;
+  tenant_id: string;
+  shim_name: string;
+  version: string;
+  zip_sha256: string;
+  ai_policy: string;
+  status: string;
+  manifest_json: Record<string, unknown>;
+  permission_diff_json: Record<string, unknown>;
+  s3_bundle_key: string | null;
+  published_at: string | null;
+  origin: string;
+  is_customized: boolean;
+  baseline_sha256: string;
+  revision: number;
+  last_modified_by: string;
+  last_diff_json: Record<string, unknown>;
+  modified_at: string | null;
+  unpublished_at: string | null;
+  readiness_status: string;
+  readiness_report_json: Record<string, unknown>;
+  readiness_checked_at: string | null;
+}
+
+interface ShimBundleRow {
+  shim_version_id: string;
+  tenant_id: string;
+  entrypoint: string;
+  source_code: string;
+  uploaded_by: string;
+  s3_backup_key: string | null;
+  provisioning_status: string;
+  updated_at: string;
+}
+
+interface ShimRevisionRow {
+  revision_id: string;
+  tenant_id: string;
+  shim_version_id: string;
+  revision: number;
+  action: string;
+  sha256: string;
+  manifest_json: Record<string, unknown>;
+  entrypoint: string | null;
+  source_code: string | null;
+  diff_json: Record<string, unknown>;
+  changed_by: string;
+  reason: string | null;
+  s3_backup_key: string | null;
+  created_at: string;
+}
+
+interface ClientProfileRow {
+  tenant_id: string;
+  client_id: string;
+  verified_capabilities: string[];
+  probe_results_json: Record<string, unknown>;
+  last_probed_at: string;
+}
+
+interface JobRow {
+  job_id: string;
+  tenant_id: string;
+  parent_job_id: string | null;
+  request_id: string;
+  idempotency_key: string;
+  client_id: string;
+  target_client_id: string | null;
+  namespace: string;
+  shim_version_id: string;
+  task_name: string;
+  runtime: string;
+  ai_policy: string;
+  attestation: string;
+  state: string;
+  attempt_count: number;
+  delegation_token: string | null;
+  spend_entry_id: string | null;
+  s3_backup_key: string | null;
+  input_json: Record<string, unknown>;
+  result_json: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ArtifactRow {
+  artifact_id: string;
+  tenant_id: string;
+  namespace: string;
+  sha256: string;
+  s3_key: string;
+  s3_backup_key: string | null;
+  mime_type: string;
+  byte_size: number;
+  retention_class: string;
+  attestation: string;
+  source_job_id: string | null;
+  derived_from: string[];
+  created_at: string;
+}
+
+interface ArtifactBlobRow {
+  artifact_id: string;
+  tenant_id: string;
+  content_type: string;
+  data_base64: string;
+}
+
+interface SpendLedgerRow {
+  entry_id: string;
+  tenant_id: string;
+  job_id: string;
+  shim_name: string;
+  amount_usd: number;
+  status: string;
+  created_at: string;
+}
+
+interface IdempotencyRow {
+  tenant_id: string;
+  idempotency_key: string;
+  operation: string;
+  request_hash: string;
+  response_json: Record<string, unknown>;
+}
+
+interface ShimPermissionRow {
+  tenant_id: string;
+  shim_name: string;
+  access_class: string;
+  min_role: string;
+  paid_min_role: string;
+  allow_anonymous: boolean;
+  required_scopes: string[];
+  notes: string | null;
+  updated_by: string;
+  updated_at: string;
+}
+
+interface OAuthPrincipalRow {
+  principal_id: string;
+  tenant_id: string;
+  match_type: string;
+  match_value: string;
+  role: string;
+  can_upload: boolean;
+  can_delegate: boolean;
+  allowed_shims: string[];
+  denied_shims: string[];
+  allowed_scopes: string[];
+  enabled: boolean;
+  notes: string | null;
+  updated_by: string;
+  updated_at: string;
+}
+
+interface OAuthClientRow {
+  client_id: string;
+  tenant_id: string;
+  client_name: string;
+  redirect_uris: string[];
+  allowed_scopes: string[];
+  max_role: string;
+  enabled: boolean;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface OAuthSettingsRow {
+  tenant_id: string;
+  allowed_redirect_origins: string[];
+  scopes_supported: string[];
+  default_client_id: string;
+  access_token_ttl_sec: number;
+  refresh_token_ttl_sec: number;
+  updated_by: string;
+  updated_at: string;
+}
+
+interface KbDocumentRow {
+  doc_id: string;
+  tenant_id: string;
+  namespace: string;
+  slug: string;
+  title: string;
+  content: string;
+  tags: string[];
+  metadata_json: Record<string, unknown>;
+  sha256: string;
+  byte_size: number;
+  s3_backup_key: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface AiStudioState {
+  shimVersions: Map<string, ShimVersionRow>;
+  shimBundles: Map<string, ShimBundleRow>;
+  shimRevisions: ShimRevisionRow[];
+  clientProfiles: Map<string, ClientProfileRow>;
+  jobs: Map<string, JobRow>;
+  artifacts: Map<string, ArtifactRow>;
+  artifactBlobs: Map<string, ArtifactBlobRow>;
+  spendLedger: Map<string, SpendLedgerRow>;
+  idempotency: Map<string, IdempotencyRow>;
+  shimPermissions: Map<string, ShimPermissionRow>;
+  oauthPrincipals: Map<string, OAuthPrincipalRow>;
+  oauthClients: Map<string, OAuthClientRow>;
+  oauthSettings: Map<string, OAuthSettingsRow>;
+  kbDocuments: Map<string, KbDocumentRow>;
+}
+
+declare global {
+  var __shimshimmaAiStudioState: AiStudioState | undefined;
+}
+
+const OPEN_ANON_SHIMS = new Set<string>();
+
+const OPEN_AUTH_SHIMS = new Set(["openrouter", "claymation"]);
+
+function parseJsonParam(val: unknown): Record<string, unknown> {
+  if (typeof val === "string") {
+    try {
+      const parsed = JSON.parse(val) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return {};
+    }
+  }
+  if (val && typeof val === "object" && !Array.isArray(val)) {
+    return val as Record<string, unknown>;
+  }
+  return {};
+}
+
+function asStringArray(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  return val.filter((v): v is string => typeof v === "string");
+}
+
+function seedBuiltinShims(state: AiStudioState): void {
+  const shimsDir = path.join(process.cwd(), "shims");
+  if (!fs.existsSync(shimsDir)) return;
+  const nowIso = new Date().toISOString();
+  const entries = fs.readdirSync(shimsDir, { withFileTypes: true });
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === "template") continue;
+    const manifestPath = path.join(shimsDir, entry.name, "shim.json");
+    if (!fs.existsSync(manifestPath)) continue;
+    try {
+      const raw = fs.readFileSync(manifestPath, "utf-8");
+      const manifest = JSON.parse(raw) as Record<string, unknown>;
+      const shimName = typeof manifest.name === "string" ? manifest.name : entry.name;
+      const version = typeof manifest.version === "string" ? manifest.version : "1.0.0";
+      const shimVersionId = `${shimName}@${version}`;
+      const sha = crypto.createHash("sha256").update(raw).digest("hex");
+      const aiPolicy = typeof manifest.ai_policy === "string" ? manifest.ai_policy : "none";
+      const runtime = typeof manifest.runtime === "string" ? manifest.runtime : "aws_bridge";
+      const entryPath = path.join(shimsDir, entry.name, "index.mjs");
+      const hasJsBundle = runtime === "amplify_js" && fs.existsSync(entryPath);
+      const isZeroCred = isZeroCredentialShim(shimName);
+      const isReadyOnBoot = isZeroCred || hasJsBundle;
+
+      state.shimVersions.set(shimVersionId, {
+        shim_version_id: shimVersionId,
+        tenant_id: "default",
+        shim_name: shimName,
+        version,
+        zip_sha256: sha,
+        ai_policy: aiPolicy,
+        status: "published",
+        manifest_json: manifest,
+        permission_diff_json: {},
+        s3_bundle_key: null,
+        published_at: nowIso,
+        origin: "builtin",
+        is_customized: false,
+        baseline_sha256: sha,
+        revision: 1,
+        last_modified_by: "system",
+        last_diff_json: { summary: "Seeded from repository manifest" },
+        modified_at: nowIso,
+        unpublished_at: null,
+        readiness_status: isReadyOnBoot ? "ready" : "needs_secrets",
+        readiness_report_json: isReadyOnBoot
+          ? { state: "ready", ready: true, summary: "Ready in AI Studio mode" }
+          : { state: "needs_secrets", ready: false, summary: "Requires environment key before running" },
+        readiness_checked_at: nowIso,
+      });
+
+      if (hasJsBundle) {
+        state.shimBundles.set(shimVersionId, {
+          shim_version_id: shimVersionId,
+          tenant_id: "default",
+          entrypoint: "index.mjs",
+          source_code: fs.readFileSync(entryPath, "utf-8"),
+          uploaded_by: "system",
+          s3_backup_key: null,
+          provisioning_status: "ready",
+          updated_at: nowIso,
+        });
+      }
+
+      const isOpenAnon = OPEN_ANON_SHIMS.has(shimName);
+      const isOpenAuth = OPEN_AUTH_SHIMS.has(shimName);
+      const isOpen = isOpenAnon || isOpenAuth;
+      state.shimPermissions.set(`default:${shimName}`, {
+        tenant_id: "default",
+        shim_name: shimName,
+        access_class: isOpen ? "open" : "protected",
+        min_role: isOpen ? "free" : "protected",
+        paid_min_role: isOpen ? "paid" : "protected",
+        allow_anonymous: isOpenAnon,
+        required_scopes: ["mcp:tools"],
+        notes: isOpenAnon
+          ? "Zero-credential tool available in open/anonymous mode"
+          : isOpenAuth
+            ? "Open tool requiring sign-in (free tier for signed-in users, paid tier for paid role)"
+            : "Requires protected/operator role when OAuth is enabled",
+        updated_by: "system",
+        updated_at: nowIso,
+      });
+    } catch {
+      // Ignore malformed manifests during seed
+    }
+  }
+}
+
+function seedDefaultState(): AiStudioState {
+  const nowIso = new Date().toISOString();
+  const state: AiStudioState = {
+    shimVersions: new Map(),
+    shimBundles: new Map(),
+    shimRevisions: [],
+    clientProfiles: new Map(),
+    jobs: new Map(),
+    artifacts: new Map(),
+    artifactBlobs: new Map(),
+    spendLedger: new Map(),
+    idempotency: new Map(),
+    shimPermissions: new Map(),
+    oauthPrincipals: new Map(),
+    oauthClients: new Map(),
+    oauthSettings: new Map(),
+    kbDocuments: new Map(),
+  };
+
+  seedBuiltinShims(state);
+
+  // client_profiles intentionally starts empty (matching Postgres): assistants are only recorded
+  // once they actually connect via /api/mcp or are restored from user sync.
+
+  const seededPrincipals: Array<Omit<OAuthPrincipalRow, "tenant_id" | "allowed_shims" | "denied_shims" | "allowed_scopes" | "enabled" | "updated_by" | "updated_at">> = [
+    {
+      principal_id: "prin_anonymous",
+      match_type: "anonymous",
+      match_value: "*",
+      role: "anonymous",
+      can_upload: false,
+      can_delegate: false,
+      notes: "Unauthenticated access for open zero-credential shims",
+    },
+    {
+      principal_id: "prin_default_viewer",
+      match_type: "default",
+      match_value: "*",
+      role: "viewer",
+      can_upload: false,
+      can_delegate: false,
+      notes: "Default signed-in role (read-only until granted a Cognito group)",
+    },
+    {
+      principal_id: "prin_group_viewer",
+      match_type: "group",
+      match_value: "shim-viewer",
+      role: "viewer",
+      can_upload: false,
+      can_delegate: false,
+      notes: "Read-only studio viewer group",
+    },
+    {
+      principal_id: "prin_group_free",
+      match_type: "group",
+      match_value: "shim-free",
+      role: "free",
+      can_upload: true,
+      can_delegate: false,
+      notes: "Free-tier open shim users",
+    },
+    {
+      principal_id: "prin_group_paid",
+      match_type: "group",
+      match_value: "shim-paid",
+      role: "paid",
+      can_upload: true,
+      can_delegate: false,
+      notes: "Paid-tier open shim users",
+    },
+    {
+      principal_id: "prin_group_protected",
+      match_type: "group",
+      match_value: "shim-protected",
+      role: "protected",
+      can_upload: true,
+      can_delegate: true,
+      notes: "Protected shim & delegation operators",
+    },
+    {
+      principal_id: "prin_group_admin",
+      match_type: "group",
+      match_value: "shim-admin",
+      role: "admin",
+      can_upload: true,
+      can_delegate: true,
+      notes: "Full workspace administrators",
+    },
+  ];
+
+  for (const p of seededPrincipals) {
+    state.oauthPrincipals.set(p.principal_id, {
+      ...p,
+      tenant_id: "default",
+      allowed_shims: [],
+      denied_shims: [],
+      allowed_scopes: ["mcp:tools"],
+      enabled: true,
+      updated_by: "system",
+      updated_at: nowIso,
+    });
+  }
+
+  state.oauthSettings.set("default", {
+    tenant_id: "default",
+    allowed_redirect_origins: [...INITIAL_CONNECTION_ORIGINS],
+    scopes_supported: ["mcp:tools"],
+    default_client_id: "claude",
+    access_token_ttl_sec: 86_400,
+    refresh_token_ttl_sec: 2_592_000,
+    updated_by: "system",
+    updated_at: nowIso,
+  });
+
+  return state;
+}
+
+export function getAiStudioState(): AiStudioState {
+  if (!globalThis.__shimshimmaAiStudioState) {
+    globalThis.__shimshimmaAiStudioState = seedDefaultState();
+  }
+  return globalThis.__shimshimmaAiStudioState;
+}
+
+export function resetAiStudioStateForTests(): void {
+  globalThis.__shimshimmaAiStudioState = seedDefaultState();
+}
+
+function makeResult<T extends QueryResultRow>(rows: T[], rowCount?: number): QueryResult<T> {
+  return {
+    command: "SELECT",
+    rowCount: rowCount ?? rows.length,
+    oid: 0,
+    fields: [],
+    rows,
+  };
+}
+
+function withinInterval(iso: string, ms: number): boolean {
+  const ts = Date.parse(iso);
+  return Number.isFinite(ts) && Date.now() - ts <= ms;
+}
+
+export async function executeAiStudioQuery<T extends QueryResultRow = QueryResultRow>(
+  rawSql: string,
+  params: unknown[] = [],
+): Promise<QueryResult<T>> {
+  const sql = rawSql.replace(/\s+/g, " ").trim();
+  const upper = sql.toUpperCase();
+  const state = getAiStudioState();
+  const nowIso = new Date().toISOString();
+
+  // Transaction & health / lock no-ops
+  if (
+    upper === "SELECT 1" ||
+    upper === "BEGIN" ||
+    upper === "COMMIT" ||
+    upper === "ROLLBACK" ||
+    upper.startsWith("SELECT PG_ADVISORY_XACT_LOCK")
+  ) {
+    return makeResult([{ "?column?": 1 } as unknown as T]);
+  }
+
+  // ---- SHIM VERSIONS ----
+  if (upper.includes("FROM PUBLIC.SHIM_VERSIONS SV") && upper.includes("WHERE SV.STATUS = ANY($1")) {
+    const allowed = new Set(asStringArray(params[0]));
+    const rows = Array.from(state.shimVersions.values())
+      .filter((sv) => allowed.has(sv.status))
+      .sort((a, b) => a.shim_name.localeCompare(b.shim_name) || b.version.localeCompare(a.version))
+      .map((sv) => {
+        const bundle = state.shimBundles.get(sv.shim_version_id);
+        return {
+          ...sv,
+          entrypoint: bundle?.entrypoint ?? null,
+          source_code: bundle?.source_code ?? null,
+          uploaded_by: bundle?.uploaded_by ?? null,
+          bundle_s3_backup_key: bundle?.s3_backup_key ?? null,
+          provisioning_status: bundle?.provisioning_status ?? "ready",
+        };
+      });
+    return makeResult(rows as unknown as T[]);
+  }
+
+  if (
+    upper.includes("FROM PUBLIC.SHIM_VERSIONS SV") &&
+    (upper.includes("SV.SHIM_VERSION_ID = $1") || upper.includes("SV.SHIM_VERSION_ID = $2"))
+  ) {
+    const idFirst = upper.includes("SV.SHIM_VERSION_ID = $1");
+    const shimVersionId = String(idFirst ? params[0] ?? "" : params[1] ?? "");
+    const tenantId = idFirst
+      ? upper.includes("SV.TENANT_ID = $2")
+        ? String(params[1] ?? "default")
+        : "default"
+      : String(params[0] ?? "default");
+    const sv = state.shimVersions.get(shimVersionId);
+    if (!sv || sv.tenant_id !== tenantId) return makeResult([]);
+    const bundle = state.shimBundles.get(shimVersionId);
+    return makeResult([
+      {
+        ...sv,
+        entrypoint: bundle?.entrypoint ?? null,
+        source_code: bundle?.source_code ?? null,
+        uploaded_by: bundle?.uploaded_by ?? null,
+        bundle_s3_backup_key: bundle?.s3_backup_key ?? null,
+        provisioning_status: bundle?.provisioning_status ?? "ready",
+      } as unknown as T,
+    ]);
+  }
+
+  if (upper.includes("FROM PUBLIC.SHIM_VERSIONS") && upper.includes("STATUS = 'PUBLISHED'") && upper.includes("SHIM_NAME = $2")) {
+    const tenantId = String(params[0] ?? "default");
+    const shimName = String(params[1] ?? "");
+    const matches = Array.from(state.shimVersions.values())
+      .filter((sv) => sv.tenant_id === tenantId && sv.shim_name === shimName && sv.status === "published")
+      .sort((a, b) => (b.published_at ?? "").localeCompare(a.published_at ?? "") || b.version.localeCompare(a.version));
+    return makeResult(matches.slice(0, 1) as unknown as T[]);
+  }
+
+  if (upper.includes("FROM PUBLIC.SHIM_VERSIONS") && upper.includes("WHERE SHIM_VERSION_ID = $1 AND TENANT_ID = $2")) {
+    const shimVersionId = String(params[0] ?? "");
+    const tenantId = String(params[1] ?? "default");
+    const sv = state.shimVersions.get(shimVersionId);
+    if (!sv || sv.tenant_id !== tenantId) return makeResult([]);
+    if (upper.includes("STATUS = 'PUBLISHED'") && sv.status !== "published") return makeResult([]);
+    return makeResult([sv as unknown as T]);
+  }
+
+  if (upper.includes("FROM PUBLIC.SHIM_VERSIONS") && upper.includes("WHERE TENANT_ID = $1 AND SHIM_VERSION_ID = $2")) {
+    const tenantId = String(params[0] ?? "default");
+    const shimVersionId = String(params[1] ?? "");
+    const sv = state.shimVersions.get(shimVersionId);
+    if (!sv || sv.tenant_id !== tenantId) return makeResult([]);
+    return makeResult([sv as unknown as T]);
+  }
+
+  if (upper.includes("FROM PUBLIC.SHIM_VERSIONS") && upper.includes("READINESS_STATUS = 'QUARANTINED'")) {
+    const tenantId = upper.includes("TENANT_ID = $1") ? String(params[0] ?? "default") : "default";
+    const rows = Array.from(state.shimVersions.values()).filter((sv) => {
+      if (sv.tenant_id !== tenantId || sv.status !== "published") return false;
+      if (sv.readiness_status === "quarantined") return true;
+      const tiers = sv.readiness_report_json?.tiers as
+        | { free?: { quarantined?: boolean }; paid?: { quarantined?: boolean } }
+        | undefined;
+      return Boolean(tiers?.free?.quarantined || tiers?.paid?.quarantined);
+    });
+    return makeResult(rows as unknown as T[]);
+  }
+
+  if (upper.includes("FROM PUBLIC.SHIM_VERSIONS") && upper.includes("WHERE TENANT_ID = $1 AND STATUS = 'PUBLISHED'")) {
+    const tenantId = String(params[0] ?? "default");
+    const rows = Array.from(state.shimVersions.values())
+      .filter((sv) => sv.tenant_id === tenantId && sv.status === "published")
+      .sort((a, b) => a.shim_name.localeCompare(b.shim_name) || b.version.localeCompare(a.version));
+    return makeResult(rows as unknown as T[]);
+  }
+
+  if (upper.startsWith("SELECT") && upper.includes("FROM PUBLIC.SHIM_VERSIONS") && upper.includes("WHERE TENANT_ID = $1")) {
+    const tenantId = String(params[0] ?? "default");
+    const rows = Array.from(state.shimVersions.values())
+      .filter((sv) => sv.tenant_id === tenantId)
+      .sort((a, b) => a.shim_name.localeCompare(b.shim_name) || b.version.localeCompare(a.version));
+    return makeResult(rows as unknown as T[]);
+  }
+
+  if (upper.startsWith("INSERT INTO PUBLIC.SHIM_VERSIONS")) {
+    const shimVersionId = String(params[0] ?? "");
+    const existing = state.shimVersions.get(shimVersionId);
+    const next: ShimVersionRow = {
+      shim_version_id: shimVersionId,
+      tenant_id: String(params[1] ?? "default"),
+      shim_name: String(params[2] ?? ""),
+      version: String(params[3] ?? "1.0.0"),
+      zip_sha256: String(params[4] ?? ""),
+      ai_policy: String(params[5] ?? "none"),
+      status: "published",
+      manifest_json: parseJsonParam(params[6]),
+      permission_diff_json: parseJsonParam(params[7]),
+      s3_bundle_key: (params[8] as string | null) ?? existing?.s3_bundle_key ?? null,
+      published_at: nowIso,
+      origin: String(params[9] ?? existing?.origin ?? "custom"),
+      is_customized: Boolean(params[10]),
+      baseline_sha256: existing?.baseline_sha256 ?? String(params[11] ?? params[4] ?? ""),
+      revision: Number(params[12] ?? 1),
+      last_modified_by: String(params[13] ?? "operator"),
+      last_diff_json: parseJsonParam(params[14]),
+      modified_at: nowIso,
+      unpublished_at: null,
+      readiness_status: String(params[15] ?? "ready"),
+      readiness_report_json: parseJsonParam(params[16]),
+      readiness_checked_at: nowIso,
+    };
+    state.shimVersions.set(shimVersionId, next);
+    return makeResult([], 1);
+  }
+
+  if (upper.startsWith("UPDATE PUBLIC.SHIM_VERSIONS")) {
+    if (upper.includes("SET READINESS_STATUS = $3")) {
+      const tenantId = String(params[0] ?? "default");
+      const shimVersionId = String(params[1] ?? "");
+      const sv = state.shimVersions.get(shimVersionId);
+      if (sv && sv.tenant_id === tenantId) {
+        sv.readiness_status = String(params[2] ?? sv.readiness_status);
+        sv.readiness_report_json = parseJsonParam(params[3]);
+        sv.readiness_checked_at = nowIso;
+      }
+      return makeResult([], sv ? 1 : 0);
+    }
+    if (upper.includes("SET READINESS_REPORT_JSON = $3")) {
+      const tenantId = String(params[0] ?? "default");
+      const shimVersionId = String(params[1] ?? "");
+      const sv = state.shimVersions.get(shimVersionId);
+      if (sv && sv.tenant_id === tenantId) {
+        sv.readiness_report_json = parseJsonParam(params[2]);
+        sv.readiness_checked_at = nowIso;
+      }
+      return makeResult([], sv ? 1 : 0);
+    }
+    if (upper.includes("SET STATUS = 'UNPUBLISHED'")) {
+      const shimVersionId = String(params[0] ?? "");
+      const tenantId = String(params[4] ?? "default");
+      const sv = state.shimVersions.get(shimVersionId);
+      if (sv && sv.tenant_id === tenantId) {
+        sv.status = "unpublished";
+        sv.unpublished_at = nowIso;
+        sv.last_modified_by = String(params[1] ?? "operator");
+        sv.last_diff_json = parseJsonParam(params[2]);
+        sv.revision = Number(params[3] ?? sv.revision + 1);
+        sv.modified_at = nowIso;
+        return makeResult([], 1);
+      }
+      return makeResult([], 0);
+    }
+    if (upper.includes("SET STATUS = 'REVOKED'")) {
+      const shimVersionId = String(params[0] ?? "");
+      const tenantId = String(params[1] ?? "default");
+      const sv = state.shimVersions.get(shimVersionId);
+      if (sv && sv.tenant_id === tenantId) {
+        sv.status = "revoked";
+        sv.unpublished_at = nowIso;
+        sv.modified_at = nowIso;
+        return makeResult([], 1);
+      }
+      return makeResult([], 0);
+    }
+    if (upper.includes("SET STATUS = 'PUBLISHED'")) {
+      const shimVersionId = String(params[0] ?? "");
+      const tenantId = String(params[9] ?? "default");
+      const sv = state.shimVersions.get(shimVersionId);
+      if (sv && sv.tenant_id === tenantId) {
+        sv.status = "published";
+        sv.zip_sha256 = String(params[1] ?? sv.zip_sha256);
+        sv.manifest_json = parseJsonParam(params[2]);
+        sv.ai_policy = String(params[3] ?? sv.ai_policy);
+        sv.is_customized = Boolean(params[4]);
+        sv.revision = Number(params[5] ?? sv.revision + 1);
+        sv.last_modified_by = String(params[6] ?? "operator");
+        sv.last_diff_json = parseJsonParam(params[7]);
+        sv.s3_bundle_key = (params[8] as string | null) ?? sv.s3_bundle_key;
+        sv.published_at = nowIso;
+        sv.unpublished_at = null;
+        sv.modified_at = nowIso;
+        return makeResult([], 1);
+      }
+      return makeResult([], 0);
+    }
+    if (upper.includes("SET REVISION = $2")) {
+      const shimVersionId = String(params[0] ?? "");
+      const tenantId = String(params[4] ?? "default");
+      const sv = state.shimVersions.get(shimVersionId);
+      if (sv && sv.tenant_id === tenantId) {
+        sv.revision = Number(params[1] ?? sv.revision + 1);
+        sv.last_modified_by = String(params[2] ?? "operator");
+        sv.last_diff_json = parseJsonParam(params[3]);
+        sv.modified_at = nowIso;
+        return makeResult([], 1);
+      }
+      return makeResult([], 0);
+    }
+    return makeResult([], 0);
+  }
+
+  // ---- SHIM BUNDLES & REVISIONS ----
+  if (upper.startsWith("INSERT INTO PUBLIC.SHIM_BUNDLES")) {
+    const shimVersionId = String(params[0] ?? "");
+    const existing = state.shimBundles.get(shimVersionId);
+    const shouldUpdateProvision = params.length >= 8 ? Boolean(params[7]) : true;
+    state.shimBundles.set(shimVersionId, {
+      shim_version_id: shimVersionId,
+      tenant_id: String(params[1] ?? "default"),
+      entrypoint: String(params[2] ?? "index.mjs"),
+      source_code: String(params[3] ?? ""),
+      uploaded_by: String(params[4] ?? "operator"),
+      s3_backup_key: (params[5] as string | null) ?? existing?.s3_backup_key ?? null,
+      provisioning_status: shouldUpdateProvision
+        ? String(params[6] ?? "ready")
+        : existing?.provisioning_status ?? String(params[6] ?? "ready"),
+      updated_at: nowIso,
+    });
+    return makeResult([], 1);
+  }
+
+  if (upper.startsWith("UPDATE PUBLIC.SHIM_BUNDLES")) {
+    const tenantId = String(params[0] ?? "default");
+    const shimVersionId = String(params[1] ?? "");
+    const bundle = state.shimBundles.get(shimVersionId);
+    if (bundle && bundle.tenant_id === tenantId) {
+      bundle.provisioning_status = String(params[2] ?? bundle.provisioning_status);
+      bundle.updated_at = nowIso;
+      return makeResult([], 1);
+    }
+    return makeResult([], 0);
+  }
+
+  if (upper.startsWith("DELETE FROM PUBLIC.SHIM_BUNDLES")) {
+    const shimVersionId = String(params[0] ?? "");
+    const tenantId = params.length >= 2 ? String(params[1] ?? "default") : "default";
+    const bundle = state.shimBundles.get(shimVersionId);
+    if (bundle && bundle.tenant_id === tenantId) {
+      state.shimBundles.delete(shimVersionId);
+      return makeResult([], 1);
+    }
+    return makeResult([], 0);
+  }
+
+  if (upper.includes("FROM PUBLIC.SHIM_BUNDLES")) {
+    const shimVersionId = String(params[0] ?? "");
+    const tenantId = params.length >= 2 ? String(params[1] ?? "default") : "default";
+    const bundle = state.shimBundles.get(shimVersionId);
+    return makeResult(bundle && bundle.tenant_id === tenantId ? [bundle as unknown as T] : []);
+  }
+
+  if (upper.startsWith("INSERT INTO PUBLIC.SHIM_REVISIONS")) {
+    const isUnpublish = upper.includes("'UNPUBLISH'");
+    const isRevoke = upper.includes("'REVOKE'");
+    if (isUnpublish || isRevoke) {
+      state.shimRevisions.push({
+        revision_id: String(params[0] ?? ""),
+        tenant_id: String(params[1] ?? "default"),
+        shim_version_id: String(params[2] ?? ""),
+        revision: Number(params[3] ?? 1),
+        action: isUnpublish ? "unpublish" : "revoke",
+        sha256: String(params[4] ?? ""),
+        manifest_json: parseJsonParam(params[5]),
+        entrypoint: (params[6] as string | null) ?? null,
+        source_code: (params[7] as string | null) ?? null,
+        diff_json: parseJsonParam(params[8]),
+        changed_by: String(params[9] ?? "operator"),
+        reason: (params[10] as string | null) ?? null,
+        s3_backup_key: null,
+        created_at: nowIso,
+      });
+    } else {
+      state.shimRevisions.push({
+        revision_id: String(params[0] ?? ""),
+        tenant_id: String(params[1] ?? "default"),
+        shim_version_id: String(params[2] ?? ""),
+        revision: Number(params[3] ?? 1),
+        action: String(params[4] ?? "publish"),
+        sha256: String(params[5] ?? ""),
+        manifest_json: parseJsonParam(params[6]),
+        entrypoint: (params[7] as string | null) ?? null,
+        source_code: (params[8] as string | null) ?? null,
+        diff_json: parseJsonParam(params[9]),
+        changed_by: String(params[10] ?? "operator"),
+        reason: (params[11] as string | null) ?? null,
+        s3_backup_key: (params[12] as string | null) ?? null,
+        created_at: nowIso,
+      });
+    }
+    return makeResult([], 1);
+  }
+
+  if (upper.includes("FROM PUBLIC.SHIM_REVISIONS")) {
+    if (upper.includes("SHIM_VERSION_ID = ANY($1")) {
+      const ids = new Set(asStringArray(params[0]));
+      const byId = new Map<string, ShimRevisionRow[]>();
+      for (const r of state.shimRevisions) {
+        if (!ids.has(r.shim_version_id)) continue;
+        const list = byId.get(r.shim_version_id) ?? [];
+        list.push(r);
+        byId.set(r.shim_version_id, list);
+      }
+      const out: ShimRevisionRow[] = [];
+      for (const list of byId.values()) {
+        list.sort((a, b) => b.revision - a.revision);
+        out.push(...list.slice(0, 10));
+      }
+      return makeResult(out as unknown as T[]);
+    }
+    if (upper.includes("REVISION = $3")) {
+      const shimVersionId = String(params[0] ?? "");
+      const tenantId = String(params[1] ?? "default");
+      const rev = Number(params[2] ?? 0);
+      const hit = state.shimRevisions.find(
+        (r) => r.shim_version_id === shimVersionId && r.tenant_id === tenantId && r.revision === rev,
+      );
+      return makeResult(hit ? [hit as unknown as T] : []);
+    }
+    return makeResult([]);
+  }
+
+  // ---- CLIENT PROFILES ----
+  if (upper.includes("FROM PUBLIC.CLIENT_PROFILES")) {
+    if (upper.includes("COUNT(")) {
+      const tenantId = upper.includes("TENANT_ID = $1") ? String(params[0] ?? "default") : "default";
+      const count = Array.from(state.clientProfiles.values()).filter(
+        (cp) => cp.tenant_id === tenantId,
+      ).length;
+      return makeResult([{ cnt: String(count) } as unknown as T]);
+    }
+    if (upper.includes("CLIENT_ID = ANY($2")) {
+      const tenantId = String(params[0] ?? "default");
+      const ids = new Set(asStringArray(params[1]));
+      const rows = Array.from(state.clientProfiles.values()).filter(
+        (cp) => cp.tenant_id === tenantId && ids.has(cp.client_id),
+      );
+      return makeResult(rows as unknown as T[]);
+    }
+    if (upper.includes("CLIENT_ID = $2")) {
+      const tenantId = String(params[0] ?? "default");
+      const clientId = String(params[1] ?? "");
+      const cp = state.clientProfiles.get(`${tenantId}:${clientId}`);
+      return makeResult(cp ? [cp as unknown as T] : []);
+    }
+    const tenantId = upper.includes("TENANT_ID = $1") ? String(params[0] ?? "default") : "default";
+    const rows = Array.from(state.clientProfiles.values())
+      .filter((cp) => cp.tenant_id === tenantId)
+      .sort((a, b) => a.client_id.localeCompare(b.client_id));
+    return makeResult(rows as unknown as T[]);
+  }
+
+  if (upper.startsWith("INSERT INTO PUBLIC.CLIENT_PROFILES")) {
+    const tenantId = String(params[0] ?? "default");
+    const clientId = String(params[1] ?? "");
+    const key = `${tenantId}:${clientId}`;
+    const existing = state.clientProfiles.get(key);
+    const probePatch = parseJsonParam(params[2]);
+    if (existing) {
+      existing.probe_results_json = { ...existing.probe_results_json, ...probePatch };
+      existing.last_probed_at = nowIso;
+    } else {
+      state.clientProfiles.set(key, {
+        tenant_id: tenantId,
+        client_id: clientId,
+        verified_capabilities: ["prompt", "mcp"],
+        probe_results_json: {
+          display_name: clientId,
+          status: "online",
+          role: "both",
+          tier: "free",
+          ...probePatch,
+        },
+        last_probed_at: nowIso,
+      });
+    }
+    return makeResult([], 1);
+  }
+
+  if (upper.startsWith("UPDATE PUBLIC.CLIENT_PROFILES")) {
+    const tenantId = String(params[0] ?? "default");
+    const clientId = String(params[1] ?? "");
+    const patch = parseJsonParam(params[2]);
+    const cp = state.clientProfiles.get(`${tenantId}:${clientId}`);
+    if (!cp) return makeResult([], 0);
+    cp.probe_results_json = { ...cp.probe_results_json, ...patch };
+    cp.last_probed_at = nowIso;
+    return makeResult([cp as unknown as T], 1);
+  }
+
+  // ---- JOBS ----
+  if (upper.includes("COUNT(*)::TEXT AS TOTAL") && upper.includes("FROM PUBLIC.JOBS")) {
+    const all = Array.from(state.jobs.values()).filter((j) => j.tenant_id === "default");
+    const dayMs = 24 * 60 * 60 * 1000;
+    const row = {
+      total: String(all.length),
+      succeeded: String(all.filter((j) => j.state === "succeeded").length),
+      delegated: String(all.filter((j) => j.state === "delegated").length),
+      failed: String(all.filter((j) => j.state === "failed").length),
+      active: String(all.filter((j) => ["queued", "leased", "running", "held"].includes(j.state)).length),
+      expired: String(all.filter((j) => j.state === "expired").length),
+      last_24h: String(all.filter((j) => withinInterval(j.created_at, dayMs)).length),
+    };
+    return makeResult([row as unknown as T]);
+  }
+
+  if (upper.includes("FROM PUBLIC.JOBS J") && upper.includes("LEFT JOIN PUBLIC.ARTIFACTS A")) {
+    let rows = Array.from(state.jobs.values()).filter((j) => j.tenant_id === "default");
+    if (upper.includes("J.STATE = 'HELD'")) {
+      rows = rows
+        .filter((j) => j.state === "held")
+        .sort((a, b) => a.created_at.localeCompare(b.created_at))
+        .slice(0, 20);
+    } else {
+      let paramIdx = 0;
+      if (upper.includes("J.STATE IN ('QUEUED', 'LEASED', 'RUNNING', 'HELD')")) {
+        rows = rows.filter((j) => ["queued", "leased", "running", "held"].includes(j.state));
+      } else if (upper.includes("J.STATE = $")) {
+        const st = String(params[paramIdx++] ?? "");
+        rows = rows.filter((j) => j.state === st);
+      }
+      if (upper.includes("(J.CLIENT_ID = $")) {
+        const cid = String(params[paramIdx++] ?? "");
+        rows = rows.filter((j) => j.client_id === cid || j.target_client_id === cid);
+      }
+      if (upper.includes("J.SHIM_VERSION_ID = $")) {
+        const sv = String(params[paramIdx++] ?? "");
+        rows = rows.filter((j) => j.shim_version_id === sv);
+      }
+      const limit = Number(params[paramIdx] ?? 30);
+      rows = rows.sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, limit);
+    }
+    const enriched = rows.map((j) => {
+      const artCount = Array.from(state.artifacts.values()).filter(
+        (a) => a.source_job_id === j.job_id && a.tenant_id === j.tenant_id,
+      ).length;
+      return { ...j, artifact_count: String(artCount) };
+    });
+    return makeResult(enriched as unknown as T[]);
+  }
+
+  if (upper.startsWith("INSERT INTO PUBLIC.JOBS")) {
+    const colMatch = sql.match(/INSERT INTO public\.jobs\s*\(([^)]+)\)\s*VALUES\s*\(([^)]+)\)/i);
+    const job: JobRow = {
+      job_id: String(params[0] ?? ""),
+      tenant_id: "default",
+      parent_job_id: null,
+      request_id: "",
+      idempotency_key: "",
+      client_id: "amplify_ui",
+      target_client_id: null,
+      namespace: "default",
+      shim_version_id: "",
+      task_name: "",
+      runtime: "aws_bridge",
+      ai_policy: "none",
+      attestation: "bridge_verified",
+      state: "running",
+      attempt_count: 1,
+      delegation_token: null,
+      spend_entry_id: null,
+      s3_backup_key: null,
+      input_json: {},
+      result_json: {},
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    if (colMatch && colMatch[1] && colMatch[2]) {
+      const cols = colMatch[1].split(",").map((c) => c.trim().toLowerCase());
+      const vals = colMatch[2].split(",").map((v) => v.trim());
+      cols.forEach((col, i) => {
+        const rawVal = vals[i] ?? "";
+        let resolved: unknown;
+        const pMatch = rawVal.match(/^\$(\d+)/);
+        if (pMatch) {
+          resolved = params[Number(pMatch[1]) - 1];
+        } else if (rawVal.startsWith("'") && rawVal.endsWith("'")) {
+          resolved = rawVal.slice(1, -1);
+        } else if (rawVal.toUpperCase() === "NULL") {
+          resolved = null;
+        }
+        if (resolved !== undefined) {
+          if (col === "input_json" || col === "result_json") {
+            (job as unknown as Record<string, unknown>)[col] = parseJsonParam(resolved);
+          } else {
+            (job as unknown as Record<string, unknown>)[col] = resolved;
+          }
+        }
+      });
+    }
+    state.jobs.set(job.job_id, job);
+    return makeResult([], 1);
+  }
+
+  if (upper.startsWith("UPDATE PUBLIC.JOBS")) {
+    // Bulk stale-delegation expiry sweep (lib/delegation.ts)
+    if (upper.includes("SET STATE = 'EXPIRED'") && upper.includes("WHERE TENANT_ID = $1")) {
+      const tenantId = String(params[0] ?? "default");
+      const patch = parseJsonParam(params[1]);
+      const hours = Number(params[2] ?? 24);
+      const cutoffMs = Date.now() - Math.max(0, hours) * 60 * 60 * 1000;
+      const expiredRows: Array<Record<string, unknown>> = [];
+      for (const j of state.jobs.values()) {
+        if (j.tenant_id === tenantId && j.state === "delegated" && Date.parse(j.updated_at) < cutoffMs) {
+          j.state = "expired";
+          j.result_json = { ...j.result_json, ...patch };
+          j.updated_at = nowIso;
+          expiredRows.push({
+            job_id: j.job_id,
+            parent_job_id: j.parent_job_id,
+            client_id: j.client_id,
+            target_client_id: j.target_client_id,
+          });
+        }
+      }
+      return makeResult(expiredRows as unknown as T[], expiredRows.length);
+    }
+
+    const jobId = String(params[0] ?? "");
+    const job = state.jobs.get(jobId);
+    if (!job) return makeResult([], 0);
+
+    // Atomic state-guarded held-job claim/reject (prevent double approve/reject)
+    if (upper.includes("AND STATE = 'HELD'")) {
+      const tenantId = upper.includes("AND TENANT_ID = $2") ? String(params[1] ?? "default") : "default";
+      if (job.tenant_id !== tenantId || job.state !== "held") {
+        return makeResult([], 0);
+      }
+    }
+
+    if (upper.includes("SET SPEND_ENTRY_ID = $2")) {
+      job.spend_entry_id = String(params[1] ?? "");
+    } else if (upper.includes("SET STATE = $2, S3_BACKUP_KEY = $3, RESULT_JSON = $4")) {
+      job.state = String(params[1] ?? job.state);
+      job.s3_backup_key = (params[2] as string | null) ?? job.s3_backup_key;
+      job.result_json = parseJsonParam(params[3]);
+      job.updated_at = nowIso;
+    } else if (upper.includes("SET STATE = $2, RESULT_JSON = $3")) {
+      job.state = String(params[1] ?? job.state);
+      job.result_json = parseJsonParam(params[2]);
+      job.updated_at = nowIso;
+    } else if (upper.includes("SET STATE = 'SUCCEEDED'")) {
+      job.state = "succeeded";
+      job.result_json = parseJsonParam(params[1]);
+      job.updated_at = nowIso;
+    } else if (upper.includes("SET STATE = 'FAILED'")) {
+      job.state = "failed";
+      if (upper.includes("S3_BACKUP_KEY = $2")) {
+        job.s3_backup_key = (params[1] as string | null) ?? job.s3_backup_key;
+      }
+      const resultParam = upper.includes("RESULT_JSON = $3") ? params[2] : params[1];
+      job.result_json = parseJsonParam(resultParam);
+      job.updated_at = nowIso;
+    } else if (upper.includes("SET STATE = 'RUNNING'")) {
+      job.state = "running";
+      job.updated_at = nowIso;
+    } else if (upper.includes("SET STATE = 'EXPIRED'")) {
+      job.state = "expired";
+      job.updated_at = nowIso;
+    }
+    return makeResult([job as unknown as T], 1);
+  }
+
+  if (upper.includes("FROM PUBLIC.JOBS")) {
+    if (upper.includes("WHERE PARENT_JOB_ID = $1")) {
+      const parentId = String(params[0] ?? "");
+      const tenantId = String(params[1] ?? "default");
+      const rows = Array.from(state.jobs.values())
+        .filter((j) => j.parent_job_id === parentId && j.tenant_id === tenantId)
+        .sort((a, b) => a.created_at.localeCompare(b.created_at));
+      return makeResult(rows as unknown as T[]);
+    }
+    if (upper.includes("WHERE TARGET_CLIENT_ID = $2") || upper.includes("AND TARGET_CLIENT_ID = $2")) {
+      const tenantId = String(params[0] ?? "default");
+      const target = String(params[1] ?? "");
+      const rows = Array.from(state.jobs.values())
+        .filter((j) => j.tenant_id === tenantId && j.target_client_id === target && j.state === "delegated")
+        .sort((a, b) => a.created_at.localeCompare(b.created_at))
+        .slice(0, 25);
+      return makeResult(rows as unknown as T[]);
+    }
+    if (upper.includes("AND CLIENT_ID = $2") && upper.includes("RUNTIME = 'CLIENT_SHIM'")) {
+      const tenantId = String(params[0] ?? "default");
+      const cid = String(params[1] ?? "");
+      const dayMs = 24 * 60 * 60 * 1000;
+      const rows = Array.from(state.jobs.values())
+        .filter(
+          (j) =>
+            j.tenant_id === tenantId &&
+            j.client_id === cid &&
+            j.runtime === "client_shim" &&
+            ["succeeded", "failed", "expired"].includes(j.state) &&
+            withinInterval(j.updated_at, dayMs),
+        )
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+        .slice(0, 20);
+      return makeResult(rows as unknown as T[]);
+    }
+    if (upper.includes("WHERE TENANT_ID = $1 AND JOB_ID = $2")) {
+      const tenantId = String(params[0] ?? "default");
+      const jobId = String(params[1] ?? "");
+      const job = state.jobs.get(jobId);
+      return makeResult(job && job.tenant_id === tenantId ? [job as unknown as T] : []);
+    }
+    if (upper.includes("WHERE JOB_ID = $1 AND TENANT_ID = $2")) {
+      const jobId = String(params[0] ?? "");
+      const tenantId = String(params[1] ?? "default");
+      const job = state.jobs.get(jobId);
+      return makeResult(job && job.tenant_id === tenantId ? [job as unknown as T] : []);
+    }
+    if (upper.includes("WHERE JOB_ID = $1")) {
+      const jobId = String(params[0] ?? "");
+      const job = state.jobs.get(jobId);
+      return makeResult(job ? [job as unknown as T] : []);
+    }
+    return makeResult([]);
+  }
+
+  // ---- ARTIFACTS & BLOBS ----
+  if (upper.startsWith("INSERT INTO PUBLIC.ARTIFACTS")) {
+    const row: ArtifactRow = {
+      artifact_id: String(params[0] ?? ""),
+      tenant_id: String(params[1] ?? "default"),
+      namespace: String(params[2] ?? "default"),
+      sha256: String(params[3] ?? ""),
+      s3_key: String(params[4] ?? ""),
+      s3_backup_key: (params[5] as string | null) ?? null,
+      mime_type: String(params[6] ?? "application/octet-stream"),
+      byte_size: Number(params[7] ?? 0),
+      retention_class: "keep",
+      attestation: String(params[8] ?? "bridge_verified"),
+      source_job_id: (params[9] as string | null) ?? null,
+      derived_from: [],
+      created_at: nowIso,
+    };
+    state.artifacts.set(row.artifact_id, row);
+    return makeResult([], 1);
+  }
+
+  if (upper.startsWith("INSERT INTO PUBLIC.ARTIFACT_BLOBS")) {
+    const row: ArtifactBlobRow = {
+      artifact_id: String(params[0] ?? ""),
+      tenant_id: String(params[1] ?? "default"),
+      content_type: String(params[2] ?? "application/octet-stream"),
+      data_base64: String(params[3] ?? ""),
+    };
+    state.artifactBlobs.set(row.artifact_id, row);
+    return makeResult([], 1);
+  }
+
+  if (upper.includes("FROM PUBLIC.ARTIFACTS A") && upper.includes("LEFT JOIN PUBLIC.ARTIFACT_BLOBS B")) {
+    const artifactId = String(params[0] ?? "");
+    const tenantId = upper.includes("A.TENANT_ID = $2") ? String(params[1] ?? "default") : "default";
+    const art = state.artifacts.get(artifactId);
+    if (!art || art.tenant_id !== tenantId) return makeResult([]);
+    const blob = state.artifactBlobs.get(artifactId);
+    return makeResult([
+      {
+        ...art,
+        content_type: blob?.content_type ?? art.mime_type,
+        data_base64: blob?.data_base64 ?? null,
+      } as unknown as T,
+    ]);
+  }
+
+  if (upper.includes("FROM PUBLIC.ARTIFACTS A") && upper.includes("LEFT JOIN PUBLIC.JOBS J")) {
+    const tenantId = String(params[0] ?? "default");
+    const limit = Number(params[1] ?? 80);
+    const rows = Array.from(state.artifacts.values())
+      .filter((a) => a.tenant_id === tenantId)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .slice(0, limit)
+      .map((a) => {
+        const job = a.source_job_id ? state.jobs.get(a.source_job_id) : undefined;
+        return {
+          artifact_id: a.artifact_id,
+          mime_type: a.mime_type,
+          byte_size: String(a.byte_size),
+          retention_class: a.retention_class,
+          created_at: a.created_at,
+          shim_version_id: job?.shim_version_id ?? null,
+          task_name: job?.task_name ?? null,
+          client_id: job?.client_id ?? null,
+          target_client_id: job?.target_client_id ?? null,
+          result_json: job?.result_json ?? null,
+        };
+      });
+    return makeResult(rows as unknown as T[]);
+  }
+
+  if (upper.includes("FROM PUBLIC.ARTIFACTS") && upper.includes("SOURCE_JOB_ID = ANY($2")) {
+    const tenantId = String(params[0] ?? "default");
+    const jobIds = new Set(asStringArray(params[1]));
+    const rows = Array.from(state.artifacts.values())
+      .filter((a) => a.tenant_id === tenantId && a.source_job_id && jobIds.has(a.source_job_id))
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      .map((a) => ({
+        ...a,
+        byte_size: String(a.byte_size),
+      }));
+    return makeResult(rows as unknown as T[]);
+  }
+
+  if (upper.includes("FROM PUBLIC.ARTIFACTS") && upper.includes("SOURCE_JOB_ID = $2")) {
+    const tenantId = String(params[0] ?? "default");
+    const jobId = String(params[1] ?? "");
+    const rows = Array.from(state.artifacts.values())
+      .filter((a) => a.tenant_id === tenantId && a.source_job_id === jobId)
+      .sort((a, b) => a.created_at.localeCompare(b.created_at))
+      .map((a) => ({
+        ...a,
+        byte_size: String(a.byte_size),
+      }));
+    return makeResult(rows as unknown as T[]);
+  }
+
+  // ---- SPEND LEDGER ----
+  if (upper.includes("FROM SPEND_LEDGER")) {
+    const tenantId = String(params[0] ?? "default");
+    const windowMs = upper.includes("30 DAYS") ? 30 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+    const rows = Array.from(state.spendLedger.values()).filter(
+      (e) =>
+        e.tenant_id === tenantId &&
+        (e.status === "pending" || e.status === "settled") &&
+        withinInterval(e.created_at, windowMs),
+    );
+    const sum = rows.reduce((acc, r) => acc + r.amount_usd, 0);
+    return makeResult([{ sum: String(sum), cnt: String(rows.length) } as unknown as T]);
+  }
+
+  if (upper.startsWith("INSERT INTO SPEND_LEDGER")) {
+    const entry: SpendLedgerRow = {
+      entry_id: String(params[0] ?? ""),
+      tenant_id: String(params[1] ?? "default"),
+      job_id: String(params[2] ?? ""),
+      shim_name: String(params[3] ?? ""),
+      amount_usd: Number(params[4] ?? 0),
+      status: "pending",
+      created_at: nowIso,
+    };
+    state.spendLedger.set(entry.entry_id, entry);
+    return makeResult([], 1);
+  }
+
+  if (upper.startsWith("UPDATE SPEND_LEDGER")) {
+    const entryId = String(params[0] ?? "");
+    const entry = state.spendLedger.get(entryId);
+    if (entry && entry.status !== "refunded") {
+      if (upper.includes("SET STATUS = 'SETTLED'")) {
+        entry.status = "settled";
+        entry.amount_usd = Number(params[1] ?? entry.amount_usd);
+      } else if (upper.includes("SET STATUS = 'REFUNDED'")) {
+        entry.status = "refunded";
+      }
+    }
+    return makeResult([], entry ? 1 : 0);
+  }
+
+  // ---- IDEMPOTENCY ----
+  if (upper.startsWith("INSERT INTO PUBLIC.IDEMPOTENCY_RESPONSES")) {
+    const tenantId = String(params[0] ?? "default");
+    const key = String(params[1] ?? "");
+    const k = `${tenantId}:${key}`;
+    if (!state.idempotency.has(k)) {
+      state.idempotency.set(k, {
+        tenant_id: tenantId,
+        idempotency_key: key,
+        operation: String(params[2] ?? ""),
+        request_hash: String(params[3] ?? ""),
+        response_json: parseJsonParam(params[4]),
+      });
+    }
+    return makeResult([], 1);
+  }
+
+  if (upper.includes("FROM PUBLIC.IDEMPOTENCY_RESPONSES")) {
+    const tenantId = String(params[0] ?? "default");
+    const key = String(params[1] ?? "");
+    const hit = state.idempotency.get(`${tenantId}:${key}`);
+    return makeResult(hit ? [{ response_json: hit.response_json } as unknown as T] : []);
+  }
+
+  // ---- PERMISSIONS & OAUTH ----
+  if (upper.includes("FROM PUBLIC.SHIM_PERMISSIONS")) {
+    const tenantId = String(params[0] ?? "default");
+    const rows = Array.from(state.shimPermissions.values())
+      .filter((r) => r.tenant_id === tenantId)
+      .sort((a, b) => a.shim_name.localeCompare(b.shim_name));
+    return makeResult(rows as unknown as T[]);
+  }
+
+  if (upper.startsWith("INSERT INTO PUBLIC.SHIM_PERMISSIONS")) {
+    const tenantId = String(params[0] ?? "default");
+    const shimName = String(params[1] ?? "");
+    state.shimPermissions.set(`${tenantId}:${shimName}`, {
+      tenant_id: tenantId,
+      shim_name: shimName,
+      access_class: String(params[2] ?? "protected"),
+      min_role: String(params[3] ?? "free"),
+      paid_min_role: String(params[4] ?? "paid"),
+      allow_anonymous: Boolean(params[5]),
+      required_scopes: asStringArray(params[6]),
+      notes: (params[7] as string | null) ?? null,
+      updated_by: String(params[8] ?? "operator"),
+      updated_at: nowIso,
+    });
+    return makeResult([], 1);
+  }
+
+  if (upper.includes("FROM PUBLIC.OAUTH_PRINCIPALS")) {
+    const tenantId = String(params[0] ?? "default");
+    const order: Record<string, number> = { sub: 1, email: 2, group: 3, anonymous: 4, default: 5 };
+    const rows = Array.from(state.oauthPrincipals.values())
+      .filter((r) => r.tenant_id === tenantId)
+      .sort(
+        (a, b) =>
+          (order[a.match_type] ?? 9) - (order[b.match_type] ?? 9) ||
+          a.match_value.localeCompare(b.match_value),
+      );
+    return makeResult(rows as unknown as T[]);
+  }
+
+  if (upper.startsWith("INSERT INTO PUBLIC.OAUTH_PRINCIPALS")) {
+    const principalId = String(params[0] ?? "");
+    const tenantId = String(params[1] ?? "default");
+    const matchType = String(params[2] ?? "group");
+    const matchValue = String(params[3] ?? "*");
+    const existing = Array.from(state.oauthPrincipals.values()).find(
+      (p) => p.tenant_id === tenantId && p.match_type === matchType && p.match_value === matchValue,
+    );
+    const id = existing?.principal_id ?? principalId;
+    state.oauthPrincipals.set(id, {
+      principal_id: id,
+      tenant_id: tenantId,
+      match_type: matchType,
+      match_value: matchValue,
+      role: String(params[4] ?? "free"),
+      can_upload: Boolean(params[5]),
+      can_delegate: Boolean(params[6]),
+      allowed_shims: asStringArray(params[7]),
+      denied_shims: asStringArray(params[8]),
+      allowed_scopes: asStringArray(params[9]),
+      enabled: Boolean(params[10]),
+      notes: (params[11] as string | null) ?? null,
+      updated_by: String(params[12] ?? "operator"),
+      updated_at: nowIso,
+    });
+    return makeResult([{ principal_id: id } as unknown as T], 1);
+  }
+
+  if (upper.startsWith("DELETE FROM PUBLIC.OAUTH_PRINCIPALS")) {
+    const tenantId = String(params[0] ?? "default");
+    const principalId = String(params[1] ?? "");
+    const p = state.oauthPrincipals.get(principalId);
+    if (p && p.tenant_id === tenantId) {
+      state.oauthPrincipals.delete(principalId);
+      return makeResult([], 1);
+    }
+    return makeResult([], 0);
+  }
+
+  if (upper.includes("FROM PUBLIC.OAUTH_CLIENTS")) {
+    const tenantId = String(params[0] ?? "default");
+    const rows = Array.from(state.oauthClients.values())
+      .filter((c) => c.tenant_id === tenantId)
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    return makeResult(rows as unknown as T[]);
+  }
+
+  if (upper.startsWith("INSERT INTO PUBLIC.OAUTH_CLIENTS")) {
+    const clientId = String(params[0] ?? "");
+    const existing = state.oauthClients.get(clientId);
+    state.oauthClients.set(clientId, {
+      client_id: clientId,
+      tenant_id: String(params[1] ?? "default"),
+      client_name: String(params[2] ?? "MCP Client"),
+      redirect_uris: asStringArray(params[3]),
+      allowed_scopes: existing?.allowed_scopes ?? ["mcp:tools"],
+      max_role: existing?.max_role ?? "admin",
+      enabled: existing?.enabled ?? true,
+      notes: existing?.notes ?? null,
+      created_at: existing?.created_at ?? nowIso,
+      updated_at: nowIso,
+    });
+    return makeResult([], 1);
+  }
+
+  if (upper.startsWith("UPDATE PUBLIC.OAUTH_CLIENTS")) {
+    const tenantId = String(params[0] ?? "default");
+    const clientId = String(params[1] ?? "");
+    const c = state.oauthClients.get(clientId);
+    if (c && c.tenant_id === tenantId) {
+      c.enabled = Boolean(params[2]);
+      c.max_role = String(params[3] ?? c.max_role);
+      c.allowed_scopes = asStringArray(params[4]);
+      c.notes = (params[5] as string | null) ?? null;
+      c.updated_at = nowIso;
+    }
+    return makeResult([], c ? 1 : 0);
+  }
+
+  if (upper.startsWith("DELETE FROM PUBLIC.OAUTH_CLIENTS")) {
+    const tenantId = String(params[0] ?? "default");
+    const clientId = String(params[1] ?? "");
+    const c = state.oauthClients.get(clientId);
+    if (c && c.tenant_id === tenantId) {
+      state.oauthClients.delete(clientId);
+      return makeResult([], 1);
+    }
+    return makeResult([], 0);
+  }
+
+  if (upper.includes("FROM PUBLIC.OAUTH_SETTINGS")) {
+    const tenantId = String(params[0] ?? "default");
+    const row = state.oauthSettings.get(tenantId);
+    return makeResult(row ? [row as unknown as T] : []);
+  }
+
+  if (upper.startsWith("INSERT INTO PUBLIC.OAUTH_SETTINGS")) {
+    const tenantId = String(params[0] ?? "default");
+    state.oauthSettings.set(tenantId, {
+      tenant_id: tenantId,
+      allowed_redirect_origins: asStringArray(params[1]),
+      scopes_supported: asStringArray(params[2]),
+      default_client_id: String(params[3] ?? "mcp"),
+      access_token_ttl_sec: Number(params[4] ?? 86_400),
+      refresh_token_ttl_sec: Number(params[5] ?? 2_592_000),
+      updated_by: String(params[6] ?? "operator"),
+      updated_at: nowIso,
+    });
+    return makeResult([], 1);
+  }
+
+  // ---- KB DOCUMENTS ----
+  if (upper.startsWith("INSERT INTO PUBLIC.KB_DOCUMENTS")) {
+    const docId = String(params[0] ?? "");
+    const tenantId = String(params[1] ?? "default");
+    const namespace = String(params[2] ?? "default");
+    const slug = String(params[3] ?? "");
+    const key = `${tenantId}:${namespace}:${slug}`;
+    const existing = state.kbDocuments.get(key);
+    const next: KbDocumentRow = {
+      doc_id: existing?.doc_id ?? docId,
+      tenant_id: tenantId,
+      namespace,
+      slug,
+      title: String(params[4] ?? slug),
+      content: String(params[5] ?? ""),
+      tags: asStringArray(params[6]),
+      metadata_json: parseJsonParam(params[7]),
+      sha256: String(params[8] ?? ""),
+      byte_size: Number(params[9] ?? 0),
+      s3_backup_key: (params[10] as string | null) ?? null,
+      version: existing ? existing.version + 1 : 1,
+      created_at: existing?.created_at ?? nowIso,
+      updated_at: nowIso,
+    };
+    state.kbDocuments.set(key, next);
+    return makeResult([
+      {
+        doc_id: next.doc_id,
+        version: next.version,
+        created_at: next.created_at,
+        updated_at: next.updated_at,
+      } as unknown as T,
+    ]);
+  }
+
+  if (upper.includes("FROM PUBLIC.KB_DOCUMENTS")) {
+    const tenantId = String(params[0] ?? "default");
+    if (upper.includes("AND SLUG = $3")) {
+      const namespace = String(params[1] ?? "default");
+      const slug = String(params[2] ?? "");
+      const doc = state.kbDocuments.get(`${tenantId}:${namespace}:${slug}`);
+      return makeResult(doc ? [doc as unknown as T] : []);
+    }
+    if (upper.includes("TS_RANK_CD")) {
+      const q = String(params[1] ?? "").trim().toLowerCase();
+      const tokens = q.split(/\s+/).filter((t) => t.length >= 2);
+      const nsMatch = upper.match(/AND NAMESPACE = \$(\d+)/);
+      const nsFilter = nsMatch && nsMatch[1] ? String(params[Number(nsMatch[1]) - 1] ?? "") : null;
+      const tagsMatch = upper.match(/AND TAGS && \$(\d+)/);
+      const tagsFilter =
+        tagsMatch && tagsMatch[1]
+          ? new Set(asStringArray(params[Number(tagsMatch[1]) - 1]).map((t) => t.toLowerCase()))
+          : null;
+      const limit = Number(params[params.length - 1] ?? 5);
+
+      const rows = Array.from(state.kbDocuments.values())
+        .filter((d) => {
+          if (d.tenant_id !== tenantId) return false;
+          if (nsFilter !== null && d.namespace !== nsFilter) return false;
+          if (tagsFilter && tagsFilter.size > 0 && !d.tags.some((t) => tagsFilter.has(t.toLowerCase()))) {
+            return false;
+          }
+          const haystack = `${d.title} ${d.content}`.toLowerCase();
+          if (q && haystack.includes(q)) return true;
+          return tokens.length > 0 && tokens.every((tok) => haystack.includes(tok));
+        })
+        .map((d) => {
+          const lowerTitle = d.title.toLowerCase();
+          const lowerContent = d.content.toLowerCase();
+          let score = 0.25;
+          if (q && lowerTitle.includes(q)) score = 0.95;
+          else if (q && lowerContent.includes(q)) score = 0.7;
+          else if (tokens.length > 0) {
+            const titleHits = tokens.filter((t) => lowerTitle.includes(t)).length;
+            score = 0.4 + (titleHits / tokens.length) * 0.4;
+          }
+          return { ...d, score };
+        })
+        .sort((a, b) => b.score - a.score || b.updated_at.localeCompare(a.updated_at))
+        .slice(0, limit);
+      return makeResult(rows as unknown as T[]);
+    }
+    const namespace = String(params[1] ?? "default");
+    const tagMatch = upper.match(/AND \$(\d+) = ANY\(TAGS\)/);
+    const tagFilter =
+      tagMatch && tagMatch[1] ? String(params[Number(tagMatch[1]) - 1] ?? "").toLowerCase() : null;
+    const limit = Number(params[params.length - 1] ?? 50);
+    const rows = Array.from(state.kbDocuments.values())
+      .filter(
+        (d) =>
+          d.tenant_id === tenantId &&
+          d.namespace === namespace &&
+          (!tagFilter || d.tags.some((t) => t.toLowerCase() === tagFilter)),
+      )
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      .slice(0, limit);
+    return makeResult(rows as unknown as T[]);
+  }
+
+  if (upper.startsWith("DELETE FROM PUBLIC.KB_DOCUMENTS")) {
+    const tenantId = String(params[0] ?? "default");
+    const namespace = String(params[1] ?? "default");
+    const slug = String(params[2] ?? "");
+    const key = `${tenantId}:${namespace}:${slug}`;
+    const existing = state.kbDocuments.get(key);
+    if (!existing) return makeResult([], 0);
+    state.kbDocuments.delete(key);
+    return makeResult([{ slug: existing.slug, s3_backup_key: existing.s3_backup_key } as unknown as T], 1);
+  }
+
+  if (upper.includes("SELECT COUNT(*)::TEXT AS CNT FROM PUBLIC.KB_DOCUMENTS")) {
+    return makeResult([{ cnt: String(state.kbDocuments.size) } as unknown as T]);
+  }
+
+  return makeResult([]);
+}
+
+export interface FirestoreRestorePayload {
+  clients?: Array<{
+    clientId: string;
+    displayName: string;
+    role: "consumer" | "provider" | "both";
+    tier: "free" | "paid";
+  }>;
+  permissions?: Array<{
+    shimName: string;
+    accessClass: "open" | "protected" | "disabled";
+    minRole: string;
+    paidMinRole: string;
+    allowAnonymous: boolean;
+  }>;
+  shims?: Array<{
+    shimVersionId: string;
+    shimName: string;
+    version: string;
+    status: "published" | "unpublished" | "revoked";
+    runtime: "amplify_js" | "aws_bridge" | "client_shim";
+    description?: string;
+    sourceCode?: string;
+  }>;
+  runs?: Array<{
+    jobId: string;
+    shimVersionId: string;
+    taskName: string;
+    clientId: string;
+    targetClientId?: string;
+    state: string;
+    summary?: string;
+  }>;
+}
+
+export function restoreFirestoreSnapshotToAiStudioStore(payload: FirestoreRestorePayload): {
+  clients: number;
+  permissions: number;
+  shims: number;
+  runs: number;
+} {
+  const state = getAiStudioState();
+  const nowIso = new Date().toISOString();
+  let clientsRestored = 0;
+  let permissionsRestored = 0;
+  let shimsRestored = 0;
+  let runsRestored = 0;
+
+  for (const c of payload.clients ?? []) {
+    const key = `default:${c.clientId}`;
+    const existing = state.clientProfiles.get(key);
+    const probePatch = {
+      display_name: c.displayName,
+      role: c.role,
+      tier: c.tier,
+      accepts_delegations: c.role === "both" || c.role === "provider",
+      can_request: c.role === "both" || c.role === "consumer",
+      status: "online",
+    };
+    if (existing) {
+      existing.probe_results_json = { ...existing.probe_results_json, ...probePatch };
+      existing.last_probed_at = nowIso;
+    } else {
+      state.clientProfiles.set(key, {
+        tenant_id: "default",
+        client_id: c.clientId,
+        verified_capabilities: ["prompt", "skill", "mcp"],
+        probe_results_json: {
+          accepted_action_types: ["prompt", "skill", "flow"],
+          ...probePatch,
+        },
+        last_probed_at: nowIso,
+      });
+    }
+    clientsRestored += 1;
+  }
+
+  for (const p of payload.permissions ?? []) {
+    const key = `default:${p.shimName}`;
+    const existing = state.shimPermissions.get(key);
+    state.shimPermissions.set(key, {
+      tenant_id: "default",
+      shim_name: p.shimName,
+      access_class: p.accessClass,
+      min_role: p.minRole,
+      paid_min_role: p.paidMinRole,
+      allow_anonymous: p.allowAnonymous,
+      required_scopes: existing?.required_scopes ?? ["mcp:tools"],
+      notes: existing?.notes ?? "Restored from Cloud Firestore",
+      updated_by: "firestore",
+      updated_at: nowIso,
+    });
+    permissionsRestored += 1;
+  }
+
+  for (const s of payload.shims ?? []) {
+    const existing = state.shimVersions.get(s.shimVersionId);
+    if (existing) {
+      existing.status = s.status;
+      existing.is_customized = true;
+      existing.modified_at = nowIso;
+      if (s.description) {
+        existing.manifest_json = { ...existing.manifest_json, description: s.description };
+      }
+      if (s.sourceCode) {
+        const existingBundle = state.shimBundles.get(s.shimVersionId);
+        state.shimBundles.set(s.shimVersionId, {
+          shim_version_id: s.shimVersionId,
+          tenant_id: "default",
+          entrypoint: existingBundle?.entrypoint ?? "index.mjs",
+          source_code: s.sourceCode,
+          uploaded_by: "firestore",
+          s3_backup_key: existingBundle?.s3_backup_key ?? null,
+          provisioning_status: "ready",
+          updated_at: nowIso,
+        });
+      }
+    } else if (s.runtime === "amplify_js" && s.sourceCode) {
+      const manifest: Record<string, unknown> = {
+        schema_version: "2.0",
+        name: s.shimName,
+        version: s.version,
+        description: s.description || "Restored custom tool from Cloud Firestore",
+        runtime: "amplify_js",
+        ai_policy: "none",
+        cost_class: "free",
+        entrypoint: "index.mjs",
+        tasks: [
+          {
+            name: "run",
+            description: "Run custom tool",
+            pace: "fast",
+            input_schema: { type: "object", properties: {} },
+          },
+        ],
+      };
+      const sha = crypto
+        .createHash("sha256")
+        .update(`${JSON.stringify(manifest)}\n${s.sourceCode}`)
+        .digest("hex");
+      state.shimVersions.set(s.shimVersionId, {
+        shim_version_id: s.shimVersionId,
+        tenant_id: "default",
+        shim_name: s.shimName,
+        version: s.version,
+        zip_sha256: sha,
+        ai_policy: "none",
+        status: s.status,
+        manifest_json: manifest,
+        permission_diff_json: {},
+        s3_bundle_key: null,
+        published_at: nowIso,
+        origin: "custom",
+        is_customized: true,
+        baseline_sha256: sha,
+        revision: 1,
+        last_modified_by: "firestore",
+        last_diff_json: { summary: "Restored from Cloud Firestore" },
+        modified_at: nowIso,
+        unpublished_at: s.status === "published" ? null : nowIso,
+        readiness_status: "ready",
+        readiness_report_json: { state: "ready", ready: true, summary: "Restored from Cloud Firestore" },
+        readiness_checked_at: nowIso,
+      });
+      state.shimBundles.set(s.shimVersionId, {
+        shim_version_id: s.shimVersionId,
+        tenant_id: "default",
+        entrypoint: "index.mjs",
+        source_code: s.sourceCode,
+        uploaded_by: "firestore",
+        s3_backup_key: null,
+        provisioning_status: "ready",
+        updated_at: nowIso,
+      });
+    }
+    shimsRestored += 1;
+  }
+
+  for (const r of payload.runs ?? []) {
+    if (state.jobs.has(r.jobId)) continue;
+    state.jobs.set(r.jobId, {
+      job_id: r.jobId,
+      tenant_id: "default",
+      parent_job_id: null,
+      request_id: `restored_${r.jobId}`,
+      idempotency_key: `restored_${r.jobId}`,
+      client_id: r.clientId,
+      target_client_id: r.targetClientId ?? null,
+      namespace: "default",
+      shim_version_id: r.shimVersionId,
+      task_name: r.taskName,
+      runtime: r.shimVersionId.startsWith("delegate@") ? "client_shim" : "aws_bridge",
+      ai_policy: "none",
+      attestation: "bridge_verified",
+      state: r.state,
+      attempt_count: 1,
+      delegation_token: null,
+      spend_entry_id: null,
+      s3_backup_key: null,
+      input_json: {},
+      result_json: r.summary ? { summary: r.summary } : {},
+      created_at: nowIso,
+      updated_at: nowIso,
+    });
+    runsRestored += 1;
+  }
+
+  return {
+    clients: clientsRestored,
+    permissions: permissionsRestored,
+    shims: shimsRestored,
+    runs: runsRestored,
+  };
+}
+
+export function createAiStudioPoolClient(): PoolClient {
+  const client = {
+    query: (sql: string | { text: string; values?: unknown[] }, values?: unknown[]) => {
+      if (typeof sql === "string") {
+        return executeAiStudioQuery(sql, values ?? []);
+      }
+      return executeAiStudioQuery(sql.text, sql.values ?? []);
+    },
+    release: () => undefined,
+  };
+  return client as unknown as PoolClient;
+}

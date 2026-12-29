@@ -1,0 +1,45 @@
+{
+  "schema_version": "2.0",
+  "name": "example-mjs-shim",
+  "version": "1.0.0",
+  "runtime": "amplify_js",
+  "ai_policy": "none",
+  "cost_class": "free",
+  "approval_rule": "auto",
+  "description": "Starter template for a custom JavaScript shim exporting ready(ctx) and run(input, ctx).",
+  "readiness": {
+    "strategy": "js_ready_hook",
+    "smoke_task": "echo",
+    "smoke_params": { "text": "ping" },
+    "notes": "Runs ready(ctx) before publishing and before the first task."
+  },
+  "network": [],
+  "secrets": [],
+  "tasks": [
+    {
+      "name": "echo",
+      "description": "Return the input text in uppercase along with its character count.",
+      "when_to_use": "Use as a quick smoke test or starter example when writing a new custom shim.",
+      "example_inputs": [
+        { "name": "text", "mode": "inline", "value": "hello shimshimma" }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000,
+            "description": "Text to return in uppercase (1 to 4,000 characters)."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["upper", "length"]
+      }
+    }
+  ]
+}

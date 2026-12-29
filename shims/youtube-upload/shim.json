@@ -1,0 +1,194 @@
+{
+  "schema_version": "2.0",
+  "name": "youtube-upload",
+  "version": "1.0.0",
+  "ai_policy": "none",
+  "runtime": "aws_bridge",
+  "cost_class": "free",
+  "approval_rule": "auto",
+  "description": "Check your YouTube channel, list recent videos, upload new videos, and edit titles, descriptions, or visibility.",
+  "readiness": {
+    "strategy": "bridge_probe",
+    "notes": "Checks YouTube OAuth credentials (YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN)."
+  },
+  "network": [],
+  "secrets": [],
+  "aws_bridge": {
+    "service": "youtube"
+  },
+  "tasks": [
+    {
+      "name": "channel_info",
+      "description": "Show details for the linked YouTube channel (name, handle, subscriber, video, and view counts).",
+      "when_to_use": "Use to confirm which YouTube channel is connected before uploading.",
+      "example_inputs": [],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["has_channel"]
+      }
+    },
+    {
+      "name": "list_videos",
+      "description": "List recent videos on the linked YouTube channel.",
+      "when_to_use": "Use to look up existing video IDs or confirm a new upload is live.",
+      "example_inputs": [
+        { "name": "max_results", "mode": "inline", "value": 10 }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 10,
+            "description": "Maximum number of recent videos to return (1 to 50, default: 10)."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["videos"]
+      }
+    },
+    {
+      "name": "upload_video",
+      "description": "Upload a video from a saved artifact, an S3 upload key, or small inline base64 data.",
+      "when_to_use": "Use to upload or dry-run check a video; defaults to private visibility and supports dry_run=true.",
+      "example_inputs": [
+        { "name": "title", "mode": "inline", "value": "Demo Upload" },
+        { "name": "description", "mode": "inline", "value": "Uploaded with ShimShimma." },
+        { "name": "s3_key", "mode": "inline", "value": "uploads/demo/claude/demo.mp4" },
+        { "name": "privacy_status", "mode": "inline", "value": "private" },
+        { "name": "dry_run", "mode": "inline", "value": true }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Video title (1 to 100 characters)."
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 5000,
+            "default": "",
+            "description": "Description shown under the video (up to 5,000 characters)."
+          },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string" },
+            "maxItems": 30,
+            "description": "Optional list of up to 30 tags."
+          },
+          "privacy_status": {
+            "type": "string",
+            "enum": ["private", "unlisted", "public"],
+            "default": "private",
+            "description": "Who can watch the video (default: 'private')."
+          },
+          "category_id": {
+            "type": "string",
+            "default": "22",
+            "description": "YouTube category ID (default: '22' People & Blogs; '28' Science & Tech)."
+          },
+          "made_for_kids": {
+            "type": "boolean",
+            "default": false,
+            "description": "Whether the video is made for kids under COPPA (default: false)."
+          },
+          "artifact_id": {
+            "type": "string",
+            "description": "Saved artifact ID (e.g. 'art_01...') from MCP upload_file or a previous job such as playwright."
+          },
+          "s3_key": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "Staged S3 object key returned by MCP upload_file (e.g. 'uploads/demo/claude/upl_.../video.mp4')."
+          },
+          "video_base64": {
+            "type": "string",
+            "maxLength": 20000000,
+            "description": "Small inline base64 video (<15 MB). Prefer upload_file (s3_key) or artifact_id for larger files."
+          },
+          "content_type": {
+            "type": "string",
+            "default": "video/mp4",
+            "description": "Video MIME type (default: 'video/mp4'; also supports 'video/webm')."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "Validate the video file and details without actually uploading."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["dry_run", "sha256", "byte_size"]
+      }
+    },
+    {
+      "name": "update_video",
+      "description": "Edit the title, description, tags, category, or visibility of an existing YouTube video.",
+      "when_to_use": "Use after uploading to publish a private video or update its details.",
+      "example_inputs": [
+        { "name": "video_id", "mode": "inline", "value": "dQw4w9WgXcQ" },
+        { "name": "privacy_status", "mode": "inline", "value": "unlisted" }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["video_id"],
+        "properties": {
+          "video_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "YouTube video ID from upload_video or list_videos."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "Optional new title (1 to 100 characters)."
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 5000,
+            "description": "Optional new description (up to 5,000 characters)."
+          },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string" },
+            "maxItems": 30,
+            "description": "Optional replacement tags (up to 30)."
+          },
+          "privacy_status": {
+            "type": "string",
+            "enum": ["private", "unlisted", "public"],
+            "description": "Optional new visibility level."
+          },
+          "category_id": {
+            "type": "string",
+            "description": "Optional new YouTube category ID (e.g. '22' or '28')."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["video_id", "watch_url"]
+      }
+    }
+  ]
+}

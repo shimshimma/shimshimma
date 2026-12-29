@@ -1,0 +1,204 @@
+{
+  "schema_version": "2.0",
+  "name": "playwright",
+  "version": "1.0.0",
+  "runtime": "aws_bridge",
+  "ai_policy": "none",
+  "cost_class": "free",
+  "approval_rule": "auto",
+  "description": "Open a webpage or run a Playwright script in headless Chromium and record playable MP4/WebM video plus a screenshot.",
+  "readiness": {
+    "strategy": "bridge_probe",
+    "notes": "Launches headless Chromium and reports browser version and video encoder status."
+  },
+  "network": [],
+  "secrets": [],
+  "aws_bridge": {
+    "service": "playwright"
+  },
+  "tasks": [
+    {
+      "name": "record_script",
+      "description": "Run a sandboxed Playwright script and return the recorded video (.mp4/.webm), optional final screenshot (.png), and logs.",
+      "when_to_use": "Use for custom multi-step browser actions (clicks, typing, waits) recorded to video.",
+      "example_inputs": [
+        { "name": "script", "mode": "inline", "value": "await page.goto('https://example.com', { waitUntil: 'domcontentloaded' }); log(await page.title()); await sleep(800);" },
+        { "name": "format", "mode": "inline", "value": "auto" },
+        { "name": "fps", "mode": "inline", "value": 12 }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["script"],
+        "properties": {
+          "script": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50000,
+            "description": "Async JavaScript body with globals: page, params, log(...args), and sleep(ms). Private and local URLs are blocked."
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "Optional public HTTP/HTTPS URL to open before your script runs."
+          },
+          "params": {
+            "type": "object",
+            "description": "Optional JSON object passed into your script as `params`."
+          },
+          "viewport_width": {
+            "type": "integer",
+            "minimum": 320,
+            "maximum": 1920,
+            "default": 1280,
+            "description": "Browser viewport width in pixels (320 to 1,920, default: 1280)."
+          },
+          "viewport_height": {
+            "type": "integer",
+            "minimum": 240,
+            "maximum": 1080,
+            "default": 720,
+            "description": "Browser viewport height in pixels (240 to 1,080, default: 720)."
+          },
+          "fps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30,
+            "default": 12,
+            "description": "Target video frame rate (1 to 30, default: 12)."
+          },
+          "format": {
+            "type": "string",
+            "enum": ["auto", "mp4", "webm"],
+            "default": "auto",
+            "description": "Video format: 'auto' (prefers MP4, falls back to WebM), 'mp4', or 'webm'."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 3000,
+            "maximum": 45000,
+            "default": 35000,
+            "description": "Maximum run time in milliseconds (3,000 to 45,000, default: 35,000)."
+          },
+          "show_actions": {
+            "type": "boolean",
+            "default": false,
+            "description": "Show subtle click and cursor highlights in the video (default: false)."
+          },
+          "capture_final_screenshot": {
+            "type": "boolean",
+            "default": true,
+            "description": "Save a final PNG screenshot alongside the video (default: true)."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["artifact_id", "download_url", "mime_type", "sha256", "encoder", "browser_version"]
+      }
+    },
+    {
+      "name": "record_url",
+      "description": "Record a guided walkthrough of a public URL with optional wait, scroll, and click/fill/press steps.",
+      "when_to_use": "Use for quick page captures or click-through demos without writing Playwright code.",
+      "example_inputs": [
+        { "name": "url", "mode": "inline", "value": "https://example.com" },
+        { "name": "wait_ms", "mode": "inline", "value": 1200 },
+        { "name": "scroll_to_bottom", "mode": "inline", "value": true }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "Public HTTP or HTTPS URL to record (private and local addresses are blocked)."
+          },
+          "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "default": 1500,
+            "description": "Milliseconds to pause after load (0 to 10,000, default: 1,500)."
+          },
+          "scroll_to_bottom": {
+            "type": "boolean",
+            "default": false,
+            "description": "Smoothly scroll down the page during the recording (default: false)."
+          },
+          "steps": {
+            "type": "array",
+            "maxItems": 20,
+            "description": "Optional list of up to 20 simple steps (click, fill, press, wait, scroll)."
+          },
+          "viewport_width": {
+            "type": "integer",
+            "minimum": 320,
+            "maximum": 1920,
+            "default": 1280,
+            "description": "Browser viewport width in pixels (320 to 1,920, default: 1280)."
+          },
+          "viewport_height": {
+            "type": "integer",
+            "minimum": 240,
+            "maximum": 1080,
+            "default": 720,
+            "description": "Browser viewport height in pixels (240 to 1,080, default: 720)."
+          },
+          "fps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30,
+            "default": 12,
+            "description": "Target video frame rate (1 to 30, default: 12)."
+          },
+          "format": {
+            "type": "string",
+            "enum": ["auto", "mp4", "webm"],
+            "default": "auto",
+            "description": "Video format: 'auto' (default), 'mp4', or 'webm'."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 3000,
+            "maximum": 45000,
+            "default": 35000,
+            "description": "Maximum run time in milliseconds (3,000 to 45,000, default: 35,000)."
+          },
+          "show_actions": {
+            "type": "boolean",
+            "default": false,
+            "description": "Show cursor and click highlights in the video (default: false)."
+          },
+          "capture_final_screenshot": {
+            "type": "boolean",
+            "default": true,
+            "description": "Save a final PNG screenshot alongside the video (default: true)."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["artifact_id", "download_url", "mime_type", "sha256", "encoder", "browser_version"]
+      }
+    },
+    {
+      "name": "browser_info",
+      "description": "Check headless Chromium status and report its version, platform, launch time, and video encoder.",
+      "when_to_use": "Use as a quick check to see which browser binary and video encoder are available.",
+      "example_inputs": [],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["ok", "executable_path_source", "arch", "platform", "encoder_hint"]
+      }
+    }
+  ]
+}

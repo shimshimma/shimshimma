@@ -1,0 +1,621 @@
+// app/api/mcp/oauth/authorize/route.ts
+// Authorization, sign-in, forced password change, and consent page for ShimShimma Connector.
+// Uses Amazon Cognito Hosted UI when COGNITO_* env vars are configured, or
+// falls back to OPERATOR_AUTH_PASSWORD / shimshimma_session (including forced password updates).
+// Pure inline-styled Signal Cobalt + Slate HTML with zero client scripts (strict CSP-safe).
+import crypto from "node:crypto";
+import { NextResponse } from "next/server";
+import { pool } from "@/aws/db";
+import {
+  checkLoginRateLimit,
+  clearLoginFailures,
+  recordLoginFailure,
+} from "@/core/login-rate-limit";
+import {
+  createAuthorizationCode,
+  createCognitoStateToken,
+  createConsentCsrfToken,
+  getDefaultMcpClientId,
+  getPublicOrigin,
+  isMcpOAuthConfigured,
+  isMcpOAuthEnabled,
+  isRedirectUriAllowedForClient,
+  verifyConsentCsrfToken,
+  verifyDynamicClientId,
+} from "@/mcp/auth";
+import {
+  buildCognitoAuthorizeUrl,
+  isCognitoOAuthConfigured,
+} from "@/aws/cognito";
+import {
+  getOAuthClientRule,
+  loadPermissionsSnapshot,
+} from "@/mcp/permissions-store";
+import {
+  completeOperatorPasswordChange,
+  completeOperatorPasswordChangeFromChallenge,
+  createPasswordChangeChallengeToken,
+  isHeaderStoreOperatorAuthorized,
+  isOperatorPasswordAuthEnabled,
+  isOperatorPasswordChangeRequired,
+  verifyOperatorCredentials,
+  verifyPasswordChangeChallengeToken,
+} from "@/core/operator-auth";
+
+export const dynamic = "force-dynamic";
+
+const CONSENT_HTML_HEADERS = {
+  "Content-Type": "text/html; charset=utf-8",
+  "Cache-Control": "no-store",
+  "X-Frame-Options": "DENY",
+  "Content-Security-Policy":
+    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+};
+
+async function loadRegisteredClientIds(): Promise<string[]> {
+  try {
+    const res = await pool.query<{ client_id: string }>(
+      `SELECT client_id FROM public.client_profiles WHERE tenant_id = 'default' ORDER BY client_id ASC LIMIT 100`,
+    );
+    return res.rows.map((r) => r.client_id).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+const SHARED_AUTH_STYLES = `
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; background: #eceff3; color: #0f172a; display: grid; place-items: center; min-height: 100vh; padding: 24px; box-sizing: border-box; }
+  main { width: 100%; max-width: 440px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 28px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06); }
+  .eyebrow { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: #4b5563; margin-bottom: 6px; }
+  h1 { margin: 0 0 8px; font-weight: 600; font-size: 24px; letter-spacing: -0.02em; color: #0f172a; }
+  p { margin: 0 0 16px; color: #334155; font-size: 14px; line-height: 1.5; }
+  .hint { background: #e2e7ee; border: 1px solid #cbd5e1; border-radius: 7px; padding: 10px 12px; color: #0f172a; font-size: 13px; }
+  .warn { background: #fef3c7; border: 1px solid #f59e0b; border-radius: 7px; padding: 10px 12px; color: #92400e; font-size: 13px; margin-bottom: 14px; }
+  .err { background: #fee2e2; border: 1px solid #fca5a5; color: #b91c1c; border-radius: 7px; padding: 10px 12px; font-size: 13px; margin-bottom: 14px; }
+  .rules { margin: 0 0 14px; padding: 10px 12px 10px 26px; background: #f5f7fa; border: 1px solid #cbd5e1; border-radius: 7px; color: #334155; font-size: 12.5px; line-height: 1.6; }
+  form { display: grid; gap: 12px; }
+  label { display: grid; gap: 5px; font-size: 13px; font-weight: 500; color: #0f172a; }
+  input, select { width: 100%; box-sizing: border-box; padding: 9px 11px; border: 1px solid #94a3b8; border-radius: 7px; background: #ffffff; font-size: 14px; color: #0f172a; }
+  input:focus { outline: 2px solid #1d4ed8; outline-offset: 1px; border-color: #1d4ed8; }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+  button { padding: 9px 16px; border-radius: 7px; font-size: 13.5px; font-weight: 600; cursor: pointer; border: 1px solid #94a3b8; background: #ffffff; color: #0f172a; min-height: 40px; }
+  button.primary { background: #1d4ed8; border-color: #1d4ed8; color: #ffffff; }
+  button.primary:hover { background: #1e40af; border-color: #1e40af; }
+  .meta { margin-top: 14px; font-size: 12px; color: #4b5563; word-break: break-all; }
+`;
+
+function renderConsentPage(params: {
+  clientName: string;
+  clientId: string;
+  redirectUri: string;
+  state: string;
+  codeChallenge: string;
+  codeChallengeMethod: string;
+  scope: string;
+  csrf: string;
+  useCognito: boolean;
+  alreadySignedIn: boolean;
+  defaultChatClientId: string;
+  registeredClientIds: string[];
+  forcePasswordChange?: boolean;
+  error?: string;
+}): string {
+  const errBlock = params.error
+    ? `<div class="err" role="alert">${escapeHtml(params.error)}</div>`
+    : "";
+  const forceHint = params.forcePasswordChange
+    ? `<div class="warn" role="status">A temporary password is active. Sign in below to set your permanent password and finish connecting.</div>`
+    : "";
+  const authBlock = params.useCognito
+    ? `<p class="hint">Sign in with <strong>Amazon Cognito</strong> to apply your workspace permissions. If you have a temporary password, Cognito will prompt you to set a new password during sign-in.</p>`
+    : params.alreadySignedIn && !params.forcePasswordChange
+      ? `<p class="hint">Signed in as workspace admin. Click Authorize to link this connector.</p>`
+      : `<label>Username<input name="username" autocomplete="username" placeholder="Admin username" required /></label>
+         <label>${params.forcePasswordChange ? "Temporary password" : "Password"}<input name="password" type="password" autocomplete="current-password" placeholder="${params.forcePasswordChange ? "Temporary password" : "Password"}" required /></label>`;
+
+  const datalistHtml = params.registeredClientIds
+    .map((id) => `<option value="${escapeHtml(id)}"></option>`)
+    .join("");
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Sign in — ShimShimma Connector</title>
+  <style>${SHARED_AUTH_STYLES}</style>
+</head>
+<body>
+  <main>
+    <div class="eyebrow">ShimShimma Connector</div>
+    <h1>Connect ${escapeHtml(params.clientName)}</h1>
+    <p>Sign in to grant access to your ShimShimma tools according to your workspace permissions.</p>
+    ${forceHint}
+    ${errBlock}
+    <form method="POST" action="/api/mcp/oauth/authorize">
+      <input type="hidden" name="step" value="authorize" />
+      <input type="hidden" name="client_id" value="${escapeHtml(params.clientId)}" />
+      <input type="hidden" name="redirect_uri" value="${escapeHtml(params.redirectUri)}" />
+      <input type="hidden" name="state" value="${escapeHtml(params.state)}" />
+      <input type="hidden" name="code_challenge" value="${escapeHtml(params.codeChallenge)}" />
+      <input type="hidden" name="code_challenge_method" value="${escapeHtml(params.codeChallengeMethod)}" />
+      <input type="hidden" name="scope" value="${escapeHtml(params.scope)}" />
+      <input type="hidden" name="csrf" value="${escapeHtml(params.csrf)}" />
+      <input type="hidden" name="force_password_change" value="${params.forcePasswordChange ? "1" : ""}" />
+      <label>Assistant profile
+        <input name="chat_client_id" list="client-choices" value="${escapeHtml(params.defaultChatClientId)}" maxlength="64" required />
+        <datalist id="client-choices">${datalistHtml}</datalist>
+      </label>
+      ${authBlock}
+      <div class="actions">
+        <button type="submit" name="decision" value="deny">Cancel</button>
+        <button type="submit" name="decision" value="allow" class="primary">${params.useCognito ? "Continue to sign in" : params.forcePasswordChange ? "Continue to password update" : "Sign in & connect"}</button>
+      </div>
+    </form>
+    <div class="meta">Return destination: ${escapeHtml(params.redirectUri)}</div>
+  </main>
+</body>
+</html>`;
+}
+
+function renderPasswordChangePage(params: {
+  clientName: string;
+  clientId: string;
+  redirectUri: string;
+  state: string;
+  codeChallenge: string;
+  codeChallengeMethod: string;
+  scope: string;
+  csrf: string;
+  chatClientId: string;
+  username: string;
+  challengeToken?: string;
+  requireCurrentPassword?: boolean;
+  error?: string;
+}): string {
+  const errBlock = params.error
+    ? `<div class="err" role="alert">${escapeHtml(params.error)}</div>`
+    : "";
+  const currentFields = params.requireCurrentPassword
+    ? `<label>Username<input name="username" autocomplete="username" value="${escapeHtml(params.username)}" placeholder="Admin username" required /></label>
+       <label>Current or temporary password<input name="current_password" type="password" autocomplete="current-password" required /></label>`
+    : `<input type="hidden" name="username" value="${escapeHtml(params.username)}" />
+       <input type="hidden" name="challenge_token" value="${escapeHtml(params.challengeToken ?? "")}" />`;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Change Password — ShimShimma Connector</title>
+  <style>${SHARED_AUTH_STYLES}</style>
+</head>
+<body>
+  <main>
+    <div class="eyebrow">ShimShimma Connector · Security Update</div>
+    <h1>Set a new password</h1>
+    <p>Update your temporary password before connecting <strong>${escapeHtml(params.clientName)}</strong>.</p>
+    ${errBlock}
+    <ul class="rules">
+      <li>At least 12 characters long</li>
+      <li>Include uppercase, lowercase, a number, and a symbol</li>
+      <li>Must be different from your temporary password</li>
+    </ul>
+    <form method="POST" action="/api/mcp/oauth/authorize">
+      <input type="hidden" name="step" value="change_password" />
+      <input type="hidden" name="client_id" value="${escapeHtml(params.clientId)}" />
+      <input type="hidden" name="redirect_uri" value="${escapeHtml(params.redirectUri)}" />
+      <input type="hidden" name="state" value="${escapeHtml(params.state)}" />
+      <input type="hidden" name="code_challenge" value="${escapeHtml(params.codeChallenge)}" />
+      <input type="hidden" name="code_challenge_method" value="${escapeHtml(params.codeChallengeMethod)}" />
+      <input type="hidden" name="scope" value="${escapeHtml(params.scope)}" />
+      <input type="hidden" name="csrf" value="${escapeHtml(params.csrf)}" />
+      <input type="hidden" name="chat_client_id" value="${escapeHtml(params.chatClientId)}" />
+      ${currentFields}
+      <label>New password
+        <input name="new_password" type="password" autocomplete="new-password" minlength="12" required />
+      </label>
+      <label>Confirm new password
+        <input name="confirm_password" type="password" autocomplete="new-password" minlength="12" required />
+      </label>
+      <div class="actions">
+        <button type="submit" name="decision" value="deny">Cancel</button>
+        <button type="submit" name="decision" value="allow" class="primary">Update password &amp; connect</button>
+      </div>
+    </form>
+    <div class="meta">Account: ${escapeHtml(params.username || "Admin")} · Destination: ${escapeHtml(params.redirectUri)}</div>
+  </main>
+</body>
+</html>`;
+}
+
+export async function GET(request: Request) {
+  if (!isMcpOAuthEnabled()) {
+    return NextResponse.json(
+      { error: "oauth_disabled", error_description: "Connector sign-in is currently disabled." },
+      { status: 404 },
+    );
+  }
+  const useCognito = isCognitoOAuthConfigured();
+  if (!isMcpOAuthConfigured() || (!useCognito && !isOperatorPasswordAuthEnabled())) {
+    return NextResponse.json(
+      {
+        error: "server_error",
+        error_description:
+          "Connector sign-in requires a signing secret plus either Amazon Cognito or opt-in password auth (OPERATOR_PASSWORD_AUTH_ENABLED=true).",
+      },
+      { status: 503 },
+    );
+  }
+
+  const url = new URL(request.url);
+  const responseType = url.searchParams.get("response_type") ?? "";
+  const clientId = url.searchParams.get("client_id") ?? "";
+  const redirectUri = url.searchParams.get("redirect_uri") ?? "";
+  const state = url.searchParams.get("state") ?? "";
+  const codeChallenge = url.searchParams.get("code_challenge") ?? "";
+  const codeChallengeMethod = url.searchParams.get("code_challenge_method") ?? "";
+  const forcePasswordChangeParam =
+    url.searchParams.get("force_password_change") === "1" ||
+    url.searchParams.get("challenge") === "NEW_PASSWORD_REQUIRED";
+  const { oauthSettings } = await loadPermissionsSnapshot("default");
+  const scope = url.searchParams.get("scope") ?? oauthSettings.scopes_supported.join(" ");
+
+  if (responseType !== "code") {
+    return NextResponse.json({ error: "unsupported_response_type" }, { status: 400 });
+  }
+  const client = verifyDynamicClientId(clientId);
+  if (!client) {
+    return NextResponse.json({ error: "invalid_client" }, { status: 400 });
+  }
+  const dbClientRule = await getOAuthClientRule("default", clientId);
+  if (dbClientRule && !dbClientRule.enabled) {
+    return NextResponse.json(
+      { error: "access_denied", error_description: "Connected app has been disabled by an admin." },
+      { status: 403 },
+    );
+  }
+  if (!isRedirectUriAllowedForClient(client, redirectUri, oauthSettings.allowed_redirect_origins)) {
+    return NextResponse.json({ error: "invalid_redirect_uri" }, { status: 400 });
+  }
+  if (!codeChallenge || codeChallengeMethod !== "S256") {
+    return NextResponse.json(
+      { error: "invalid_request", error_description: "S256 code_challenge is required." },
+      { status: 400 },
+    );
+  }
+
+  const csrf = createConsentCsrfToken() ?? "";
+  const defaultChatClientId = getDefaultMcpClientId(oauthSettings.default_client_id);
+  const forcePasswordChange = !useCognito && (forcePasswordChangeParam || isOperatorPasswordChangeRequired());
+
+  if (!useCognito && forcePasswordChangeParam) {
+    const html = renderPasswordChangePage({
+      clientName: client.name,
+      clientId,
+      redirectUri,
+      state,
+      codeChallenge,
+      codeChallengeMethod,
+      scope,
+      csrf,
+      chatClientId: defaultChatClientId,
+      username: "",
+      requireCurrentPassword: true,
+    });
+    return new NextResponse(html, { status: 200, headers: CONSENT_HTML_HEADERS });
+  }
+
+  const registeredClientIds = await loadRegisteredClientIds();
+  const html = renderConsentPage({
+    clientName: client.name,
+    clientId,
+    redirectUri,
+    state,
+    codeChallenge,
+    codeChallengeMethod,
+    scope,
+    csrf,
+    useCognito,
+    alreadySignedIn: !useCognito && isHeaderStoreOperatorAuthorized(request.headers),
+    defaultChatClientId,
+    registeredClientIds,
+    forcePasswordChange,
+  });
+
+  return new NextResponse(html, {
+    status: 200,
+    headers: CONSENT_HTML_HEADERS,
+  });
+}
+
+export async function POST(request: Request) {
+  if (!isMcpOAuthEnabled()) {
+    return NextResponse.json(
+      { error: "oauth_disabled", error_description: "Connector sign-in is currently disabled." },
+      { status: 404 },
+    );
+  }
+  const useCognito = isCognitoOAuthConfigured();
+  if (!isMcpOAuthConfigured() || (!useCognito && !isOperatorPasswordAuthEnabled())) {
+    return NextResponse.json({ error: "server_error" }, { status: 503 });
+  }
+
+  const form = await request.formData();
+  const str = (k: string) => {
+    const v = form.get(k);
+    return typeof v === "string" ? v : "";
+  };
+
+  const step = str("step") || "authorize";
+  const clientId = str("client_id");
+  const redirectUri = str("redirect_uri");
+  const state = str("state");
+  const codeChallenge = str("code_challenge");
+  const codeChallengeMethod = str("code_challenge_method");
+  const { oauthSettings } = await loadPermissionsSnapshot("default");
+  const scope = str("scope") || oauthSettings.scopes_supported.join(" ");
+  const csrf = str("csrf");
+  const decision = str("decision");
+  const forcePasswordChangeFlag = str("force_password_change") === "1";
+  const chatClientId =
+    str("chat_client_id").trim() || getDefaultMcpClientId(oauthSettings.default_client_id);
+
+  const client = verifyDynamicClientId(clientId);
+  if (!client || !isRedirectUriAllowedForClient(client, redirectUri, oauthSettings.allowed_redirect_origins)) {
+    return NextResponse.json({ error: "invalid_client" }, { status: 400 });
+  }
+  const dbClientRule = await getOAuthClientRule("default", clientId);
+  if (dbClientRule && !dbClientRule.enabled) {
+    return NextResponse.json(
+      { error: "access_denied", error_description: "Connected app has been disabled by an admin." },
+      { status: 403 },
+    );
+  }
+  if (!verifyConsentCsrfToken(csrf)) {
+    return NextResponse.json(
+      { error: "invalid_request", error_description: "Expired sign-in form. Please retry from your assistant." },
+      { status: 400 },
+    );
+  }
+
+  if (decision === "deny") {
+    const target = new URL(redirectUri);
+    target.searchParams.set("error", "access_denied");
+    if (state) target.searchParams.set("state", state);
+    return NextResponse.redirect(target, 302);
+  }
+
+  // Handle Step 2: Forced password change submission
+  if (!useCognito && step === "change_password") {
+    const challengeToken = str("challenge_token");
+    const username = str("username").trim();
+    const currentPassword = str("current_password");
+    const newPassword = str("new_password");
+    const confirmPassword = str("confirm_password");
+
+    const rerenderError = (error: string, status = 400) => {
+      const html = renderPasswordChangePage({
+        clientName: client.name,
+        clientId,
+        redirectUri,
+        state,
+        codeChallenge,
+        codeChallengeMethod,
+        scope,
+        csrf: createConsentCsrfToken() ?? "",
+        chatClientId,
+        username,
+        challengeToken: challengeToken || undefined,
+        requireCurrentPassword: !challengeToken,
+        error,
+      });
+      return new NextResponse(html, { status, headers: CONSENT_HTML_HEADERS });
+    };
+
+    if (newPassword !== confirmPassword) {
+      return rerenderError("New password and confirmation do not match.");
+    }
+
+    if (challengeToken) {
+      const verified = verifyPasswordChangeChallengeToken(challengeToken);
+      if (
+        !verified ||
+        verified.clientId !== clientId ||
+        verified.redirectUri !== redirectUri
+      ) {
+        return rerenderError("Your password update session expired. Please restart sign-in.", 401);
+      }
+      const res = completeOperatorPasswordChangeFromChallenge(verified.username, newPassword);
+      if (!res.ok) {
+        return rerenderError(res.reason);
+      }
+    } else {
+      const ip =
+        request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+        request.headers.get("x-real-ip")?.trim() ||
+        "local";
+      const rateKey = `mcp_oauth:${ip}:${username.toLowerCase()}`;
+      const limit = checkLoginRateLimit(rateKey);
+      if (!limit.allowed) {
+        return rerenderError("Too many failed attempts. Please wait a few minutes and try again.", 429);
+      }
+      const res = completeOperatorPasswordChange(username, currentPassword, newPassword);
+      if (!res.ok) {
+        if (res.reason.includes("incorrect")) recordLoginFailure(rateKey);
+        return rerenderError(res.reason, res.reason.includes("incorrect") ? 401 : 400);
+      }
+      clearLoginFailures(rateKey);
+    }
+
+    const code = createAuthorizationCode({
+      clientId,
+      redirectUri,
+      codeChallenge,
+      codeChallengeMethod,
+      chatClientId,
+      scope,
+      principal: { provider: "builtin", roles: ["admin"], groups: [] },
+    });
+    if (!code) {
+      return NextResponse.json({ error: "invalid_request" }, { status: 400 });
+    }
+    const target = new URL(redirectUri);
+    target.searchParams.set("code", code);
+    if (state) target.searchParams.set("state", state);
+    return NextResponse.redirect(target, 302);
+  }
+
+  // Amazon Cognito Hosted UI sign-in (Cognito natively handles NEW_PASSWORD_REQUIRED challenges)
+  if (useCognito) {
+    const origin = getPublicOrigin(request);
+    const cogRedirectUri = `${origin}/api/mcp/oauth/cognito/callback`;
+    const cogCodeVerifier = crypto.randomBytes(32).toString("base64url");
+    const cogCodeChallenge = crypto
+      .createHash("sha256")
+      .update(cogCodeVerifier, "utf-8")
+      .digest("base64url");
+
+    const cogState = createCognitoStateToken({
+      mcp_client_id: clientId,
+      mcp_redirect_uri: redirectUri,
+      mcp_state: state,
+      mcp_code_challenge: codeChallenge,
+      mcp_code_challenge_method: codeChallengeMethod,
+      mcp_scope: scope,
+      chat_client_id: chatClientId,
+      cog_redirect_uri: cogRedirectUri,
+      cog_code_verifier: cogCodeVerifier,
+    });
+    const authorizeUrl = cogState
+      ? buildCognitoAuthorizeUrl({
+          redirectUri: cogRedirectUri,
+          state: cogState,
+          codeChallenge: cogCodeChallenge,
+          scope: "openid email profile",
+        })
+      : null;
+
+    if (!authorizeUrl) {
+      return NextResponse.json(
+        { error: "server_error", error_description: "Unable to build sign-in URL." },
+        { status: 503 },
+      );
+    }
+    return NextResponse.redirect(authorizeUrl, 302);
+  }
+
+  // Built-in workspace password sign-in
+  const mustChangePassword = forcePasswordChangeFlag || isOperatorPasswordChangeRequired();
+  const alreadySignedIn = isHeaderStoreOperatorAuthorized(request.headers);
+  if (!alreadySignedIn || mustChangePassword) {
+    const ip =
+      request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      request.headers.get("x-real-ip")?.trim() ||
+      "local";
+    const username = str("username").trim();
+    const password = str("password");
+    const rateKey = `mcp_oauth:${ip}:${username.toLowerCase()}`;
+    const limit = checkLoginRateLimit(rateKey);
+    if (!limit.allowed) {
+      const html = renderConsentPage({
+        clientName: client.name,
+        clientId,
+        redirectUri,
+        state,
+        codeChallenge,
+        codeChallengeMethod,
+        scope,
+        csrf: createConsentCsrfToken() ?? "",
+        useCognito: false,
+        alreadySignedIn: false,
+        defaultChatClientId: chatClientId,
+        registeredClientIds: await loadRegisteredClientIds(),
+        forcePasswordChange: mustChangePassword,
+        error: "Too many failed attempts. Please wait a few minutes and try again.",
+      });
+      return new NextResponse(html, {
+        status: 429,
+        headers: CONSENT_HTML_HEADERS,
+      });
+    }
+
+    if (!verifyOperatorCredentials(username, password)) {
+      recordLoginFailure(rateKey);
+      const html = renderConsentPage({
+        clientName: client.name,
+        clientId,
+        redirectUri,
+        state,
+        codeChallenge,
+        codeChallengeMethod,
+        scope,
+        csrf: createConsentCsrfToken() ?? "",
+        useCognito: false,
+        alreadySignedIn: false,
+        defaultChatClientId: chatClientId,
+        registeredClientIds: await loadRegisteredClientIds(),
+        forcePasswordChange: mustChangePassword,
+        error: "Incorrect username or password.",
+      });
+      return new NextResponse(html, {
+        status: 401,
+        headers: CONSENT_HTML_HEADERS,
+      });
+    }
+    clearLoginFailures(rateKey);
+
+    if (mustChangePassword) {
+      const challengeToken = createPasswordChangeChallengeToken({
+        username,
+        clientId,
+        redirectUri,
+      });
+      const html = renderPasswordChangePage({
+        clientName: client.name,
+        clientId,
+        redirectUri,
+        state,
+        codeChallenge,
+        codeChallengeMethod,
+        scope,
+        csrf: createConsentCsrfToken() ?? "",
+        chatClientId,
+        username,
+        challengeToken: challengeToken ?? undefined,
+        requireCurrentPassword: !challengeToken,
+      });
+      return new NextResponse(html, {
+        status: 200,
+        headers: CONSENT_HTML_HEADERS,
+      });
+    }
+  }
+
+  const code = createAuthorizationCode({
+    clientId,
+    redirectUri,
+    codeChallenge,
+    codeChallengeMethod,
+    chatClientId,
+    scope,
+    principal: { provider: "builtin", roles: ["admin"], groups: [] },
+  });
+  if (!code) {
+    return NextResponse.json({ error: "invalid_request" }, { status: 400 });
+  }
+
+  const target = new URL(redirectUri);
+  target.searchParams.set("code", code);
+  if (state) target.searchParams.set("state", state);
+  return NextResponse.redirect(target, 302);
+}

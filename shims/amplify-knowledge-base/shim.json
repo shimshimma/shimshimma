@@ -1,0 +1,218 @@
+{
+  "schema_version": "2.0",
+  "name": "amplify-knowledge-base",
+  "version": "1.0.0",
+  "runtime": "aws_bridge",
+  "ai_policy": "hosted_api",
+  "cost_class": "low",
+  "approval_rule": "auto",
+  "description": "Save, search, read, list, and delete Markdown knowledge-base documents in your shared Amplify knowledge base.",
+  "readiness": {
+    "strategy": "bridge_probe",
+    "notes": "Checks database connectivity and optional S3 backup status."
+  },
+  "network": [],
+  "secrets": [],
+  "aws_bridge": {
+    "service": "kb"
+  },
+  "tasks": [
+    {
+      "name": "write_kb",
+      "description": "Save a new Markdown knowledge-base document or update an existing one by slug, making it searchable across connected chats.",
+      "when_to_use": "Use to save specs, decisions, reference docs, or notes that other chats should find later with query_kb.",
+      "example_inputs": [
+        { "name": "slug", "mode": "inline", "value": "project-overview" },
+        { "name": "title", "mode": "inline", "value": "Project Overview" },
+        { "name": "content", "mode": "inline", "value": "Key decisions and open questions for this week." },
+        { "name": "tags", "mode": "inline", "value": ["kb", "planning"] }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "content"],
+        "properties": {
+          "slug": {
+            "type": "string",
+            "maxLength": 96,
+            "description": "Optional URL-safe note ID (generated from the title if omitted); reusing a slug updates that note."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240,
+            "description": "Note title (1 to 240 characters)."
+          },
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100000,
+            "description": "Markdown body text indexed for full-text search (up to 100,000 characters)."
+          },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string" },
+            "maxItems": 20,
+            "description": "Optional list of up to 20 short tags for filtering."
+          },
+          "metadata": {
+            "type": "object",
+            "description": "Optional extra JSON metadata stored with the note."
+          },
+          "corpus_dir": {
+            "type": "string",
+            "description": "Legacy optional label kept for compatibility; ignored."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["slug", "title", "sha256", "byte_size", "version"]
+      }
+    },
+    {
+      "name": "query_kb",
+      "description": "Search the Amplify knowledge base with full-text search and return the best matching excerpts.",
+      "when_to_use": "Use to look up stored knowledge-base entries or facts by keyword or topic.",
+      "example_inputs": [
+        { "name": "query", "mode": "inline", "value": "launch checklist decisions" },
+        { "name": "top_k", "mode": "inline", "value": 5 }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "Search phrase or keywords (1 to 1,000 characters)."
+          },
+          "top_k": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 25,
+            "default": 5,
+            "description": "Maximum number of matching excerpts to return (1 to 25, default: 5)."
+          },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string" },
+            "maxItems": 20,
+            "description": "Optional tag filter to match notes carrying at least one listed tag."
+          },
+          "all_namespaces": {
+            "type": "boolean",
+            "default": false,
+            "description": "Search across all namespaces instead of only the current one (default: false)."
+          },
+          "knowledge_base_id": {
+            "type": "string",
+            "description": "Legacy optional identifier kept for compatibility."
+          },
+          "corpus_dir": {
+            "type": "string",
+            "description": "Legacy optional label kept for compatibility."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["chunks"]
+      }
+    },
+    {
+      "name": "get_kb",
+      "description": "Fetch the full Markdown content and metadata of one knowledge-base document by slug.",
+      "when_to_use": "Use when you already have a document slug from list_kb or query_kb and need the full text.",
+      "example_inputs": [
+        { "name": "slug", "mode": "inline", "value": "project-overview" }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["slug"],
+        "properties": {
+          "slug": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "Exact note slug from write_kb, list_kb, or query_kb."
+          },
+          "corpus_dir": {
+            "type": "string",
+            "description": "Legacy optional label kept for compatibility."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["slug", "title", "content", "sha256"]
+      }
+    },
+    {
+      "name": "list_kb",
+      "description": "List knowledge-base document titles and slugs, optionally filtered by a tag.",
+      "when_to_use": "Use to see what entries exist in the knowledge base without running a search query.",
+      "example_inputs": [
+        { "name": "limit", "mode": "inline", "value": 20 }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "tag": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Optional tag filter (e.g. 'planning')."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50,
+            "description": "Maximum number of notes to return (1 to 100, default: 50)."
+          },
+          "corpus_dir": {
+            "type": "string",
+            "description": "Legacy optional label kept for compatibility."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["documents"]
+      }
+    },
+    {
+      "name": "delete_kb",
+      "description": "Remove a knowledge-base document from active search results by slug.",
+      "when_to_use": "Use to clean up an outdated or duplicate knowledge-base entry.",
+      "example_inputs": [
+        { "name": "slug", "mode": "inline", "value": "old-draft" }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["slug"],
+        "properties": {
+          "slug": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "description": "Exact slug of the note to delete."
+          },
+          "corpus_dir": {
+            "type": "string",
+            "description": "Legacy optional label kept for compatibility."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["slug", "deleted"]
+      }
+    }
+  ]
+}

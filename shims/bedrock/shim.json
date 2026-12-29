@@ -1,0 +1,160 @@
+{
+  "schema_version": "2.0",
+  "name": "bedrock",
+  "version": "1.0.0",
+  "ai_policy": "hosted_api",
+  "runtime": "aws_bridge",
+  "cost_class": "low",
+  "approval_rule": "auto",
+  "description": "List, ask, and compare up to 50 Amazon Bedrock models side by side.",
+  "readiness": {
+    "strategy": "bridge_probe",
+    "notes": "Checks Amazon Bedrock region and credentials."
+  },
+  "network": [],
+  "secrets": [],
+  "aws_bridge": {
+    "service": "bedrock"
+  },
+  "tasks": [
+    {
+      "name": "list_models",
+      "description": "List active Amazon Bedrock models available for on-demand calls in your AWS region.",
+      "when_to_use": "Use before ask_model or compare_models to find exact Bedrock model IDs.",
+      "example_inputs": [
+        { "name": "live", "mode": "inline", "value": true },
+        { "name": "open_only", "mode": "inline", "value": true }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "live": {
+            "type": "boolean",
+            "default": true,
+            "description": "Query Amazon Bedrock live (true, default) or return the built-in starter list (false)."
+          },
+          "open_only": {
+            "type": "boolean",
+            "default": false,
+            "description": "Return only open-weight model families (Llama, DeepSeek, Qwen, Gemma, Mistral, etc.)."
+          },
+          "provider": {
+            "type": "string",
+            "description": "Optional provider or model-ID filter (e.g. 'DeepSeek', 'Meta', 'Qwen', 'Amazon')."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["models", "count", "bedrock_region"]
+      }
+    },
+    {
+      "name": "ask_model",
+      "description": "Send a prompt to one Amazon Bedrock model and return the reply, timing, and token counts.",
+      "when_to_use": "Use when you want a quick answer from one specific Bedrock model ID.",
+      "example_inputs": [
+        { "name": "model_id", "mode": "inline", "value": "us.amazon.nova-micro-v1:0" },
+        { "name": "prompt", "mode": "inline", "value": "Summarize three benefits of row-level security in one short paragraph." },
+        { "name": "max_tokens", "mode": "inline", "value": 256 }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["prompt"],
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "default": "us.amazon.nova-micro-v1:0",
+            "description": "Bedrock model or inference profile ID (default: 'us.amazon.nova-micro-v1:0'). Use list_models to check available IDs."
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32000,
+            "description": "Prompt text sent to the model (1 to 32,000 characters)."
+          },
+          "system": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "Optional system instruction for tone, role, or format (up to 4,000 characters)."
+          },
+          "temperature": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Optional sampling temperature from 0 (steady) to 1 (more varied)."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8192,
+            "default": 512,
+            "description": "Maximum tokens to generate (1 to 8,192, default: 512)."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["results", "succeeded_count", "failed_count", "bedrock_region"]
+      }
+    },
+    {
+      "name": "compare_models",
+      "description": "Run the same prompt across up to 50 Amazon Bedrock models in parallel and return side-by-side replies.",
+      "when_to_use": "Use to compare answer quality, speed, and token usage across multiple Bedrock models at once.",
+      "example_inputs": [
+        { "name": "model_ids", "mode": "inline", "value": ["us.amazon.nova-micro-v1:0", "us.amazon.nova-lite-v1:0"] },
+        { "name": "prompt", "mode": "inline", "value": "Explain idempotency keys in two short sentences." },
+        { "name": "max_tokens", "mode": "inline", "value": 256 }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["prompt"],
+        "properties": {
+          "model_ids": {
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 1,
+            "maxItems": 50,
+            "default": [
+              "us.amazon.nova-micro-v1:0",
+              "us.amazon.nova-lite-v1:0"
+            ],
+            "description": "List of 1 to 50 Bedrock model or inference profile IDs to compare."
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32000,
+            "description": "Shared prompt sent to every selected model (1 to 32,000 characters)."
+          },
+          "system": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "Optional shared system instruction (up to 4,000 characters)."
+          },
+          "temperature": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Optional sampling temperature from 0 (steady) to 1 (more varied)."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8192,
+            "default": 512,
+            "description": "Maximum tokens per model (1 to 8,192, default: 512)."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["results", "succeeded_count", "failed_count", "bedrock_region"]
+      }
+    }
+  ]
+}

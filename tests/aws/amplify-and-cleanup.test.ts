@@ -1,0 +1,267 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import {
+  buildAmplifyVarCommand,
+  getAppEnvironment,
+  getAppName,
+  getConfiguredAppOrigin,
+  getRuntimeMode,
+  getStorageBackendLabel,
+  hasPostgresEnvConfig,
+  isAiStudioMode,
+  isAmplifyMode,
+  isAmplifyRelayConfigured,
+} from "@/core/app-config";
+import { isBedrockConfigured, isPollyBridgeConfigured } from "@/aws/bridge";
+import { isPostgresConfigured, isUsingAiStudioStore } from "@/aws/db";
+import { isMcpAuthRequired, isMcpOpenAccessEnabled } from "@/mcp/auth";
+import { detectMissingShimEnvVars } from "@/runtime/store";
+import {
+  INITIAL_CONNECTION_ORIGINS,
+  SHIM_CATEGORIES,
+  ZERO_CREDENTIAL_SHIMS,
+  friendlyReadinessLabel,
+  isZeroCredentialShim,
+} from "@/core/ui-labels";
+import { getMissingYouTubeEnvVars, isYouTubeConfigured } from "@/runtime/engines/youtube";
+
+function withEnv(overrides: Record<string, string | undefined>, fn: () => void): void {
+  const prev = new Map<string, string | undefined>();
+  for (const [k, v] of Object.entries(overrides)) {
+    prev.set(k, process.env[k]);
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  try {
+    fn();
+  } finally {
+    for (const [k, v] of prev.entries()) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+describe("Amplify Gen 3 configuration & runtime parity", () => {
+  it("enforces amplify.jsonc, standalone Next.js output, and strict Amplify CSP contract", () => {
+    const amplifyCfg = JSON.parse(
+      fs.readFileSync(path.join(process.cwd(), "amplify.jsonc"), "utf-8"),
+    ) as {
+      name: string;
+      deploy: { install: string; build: string; output_directory: string };
+    };
+    assert.equal(amplifyCfg.name, "shim");
+    assert.equal(amplifyCfg.deploy.build, "npx @aws-amplifygen3/adapter-nextjs");
+    assert.equal(amplifyCfg.deploy.output_directory, ".amplify");
+
+    const nextConfigSrc = fs.readFileSync(path.join(process.cwd(), "next.config.ts"), "utf-8");
+    const middlewareSrc = fs.readFileSync(path.join(process.cwd(), "src", "middleware.ts"), "utf-8");
+    assert.ok(nextConfigSrc.includes('output: "standalone"'));
+    assert.ok(middlewareSrc.includes("AMPLIFY_CSP_HEADER"));
+    assert.ok(middlewareSrc.includes("AISTUDIO_CSP_HEADER"));
+    assert.ok(middlewareSrc.includes("isAiStudioMode"));
+  });
+
+  it("defaults to Amplify mode with fail-closed auth and Managed Postgres storage", () => {
+    withEnv(
+      {
+        SHIMSHIMMA_MODE: undefined,
+        NEXT_PUBLIC_SHIMSHIMMA_MODE: undefined,
+        K_SERVICE: undefined,
+        AMPLIFY_APP_NAME: "shim",
+        AMPLIFY_ENVIRONMENT_NAME: "production",
+        AMPLIFY_APP_ORIGIN: undefined,
+        AMPLIFY_BACKEND_BRANCH_ARN: "arn:aws:amplify:us-east-1:123456789012:apps/app/branches/main",
+        AMPLIFY_DATABASE_HOST: undefined,
+        DATABASE_URL: undefined,
+        AMPLIFY_DATABASE_URL: undefined,
+        DB_CONNECTION_STRING: undefined,
+        PGHOST: undefined,
+        MCP_REQUIRE_AUTH: undefined,
+      },
+      () => {
+        assert.equal(getRuntimeMode(), "amplify");
+        assert.equal(isAmplifyMode(), true);
+        assert.equal(isAiStudioMode(), false);
+        assert.equal(isAmplifyRelayConfigured(), true);
+        assert.equal(hasPostgresEnvConfig(), true);
+        assert.equal(isPostgresConfigured(), true);
+        assert.equal(isUsingAiStudioStore(), false);
+        assert.equal(getStorageBackendLabel(), "postgres");
+        assert.equal(getAppName(), "shim");
+        assert.equal(getAppEnvironment(), "production");
+        assert.equal(getConfiguredAppOrigin(), "https://shim.amplify.app");
+        assert.equal(isMcpAuthRequired(), true);
+        assert.equal(isMcpOpenAccessEnabled(), false);
+        assert.equal(
+          buildAmplifyVarCommand("OPENROUTER_API_KEY", { secret: true }),
+          "aws amplifygen3 var set OPENROUTER_API_KEY --secret -e production --app shim",
+        );
+      },
+    );
+  });
+
+  it("supports DB_CONNECTION_STRING and switches cleanly between AI Studio store and Postgres", () => {
+    withEnv(
+      {
+        SHIMSHIMMA_MODE: "aistudio",
+        NEXT_PUBLIC_SHIMSHIMMA_MODE: undefined,
+        AMPLIFY_BACKEND_BRANCH_ARN: undefined,
+        AMPLIFY_DATABASE_HOST: undefined,
+        DATABASE_URL: undefined,
+        AMPLIFY_DATABASE_URL: undefined,
+        DB_CONNECTION_STRING: undefined,
+        PGHOST: undefined,
+        MCP_REQUIRE_AUTH: undefined,
+        MCP_OAUTH_SECRET: undefined,
+        MCP_BEARER_TOKEN: undefined,
+        COGNITO_USER_POOL_ID: undefined,
+      },
+      () => {
+        assert.equal(getRuntimeMode(), "aistudio");
+        assert.equal(hasPostgresEnvConfig(), false);
+        assert.equal(isUsingAiStudioStore(), true);
+        assert.equal(getStorageBackendLabel(), "firestore_aistudio");
+        assert.equal(isMcpOpenAccessEnabled(), true);
+      },
+    );
+
+    withEnv(
+      {
+        SHIMSHIMMA_MODE: "aistudio",
+        AMPLIFY_BACKEND_BRANCH_ARN: undefined,
+        AMPLIFY_DATABASE_HOST: undefined,
+        DATABASE_URL: undefined,
+        AMPLIFY_DATABASE_URL: undefined,
+        DB_CONNECTION_STRING: "postgres://user:pass@db.example.com:5432/shimshimma",
+        PGHOST: undefined,
+      },
+      () => {
+        assert.equal(hasPostgresEnvConfig(), true);
+        assert.equal(isPostgresConfigured(), true);
+        assert.equal(isUsingAiStudioStore(), false);
+        assert.equal(getStorageBackendLabel(), "postgres");
+      },
+    );
+  });
+});
+
+describe("Missing environment key detection & AWS/YouTube bridge helpers", () => {
+  it("reports missing keys for env-dependent built-in and custom shims, and clears when configured", () => {
+    withEnv(
+      {
+        MOCK_AWS_BRIDGE: undefined,
+        OPENROUTER_API_KEY: undefined,
+        BEDROCK_REGION: undefined,
+        BEDROCK_BRIDGE_ACCESS_KEY_ID: undefined,
+        BEDROCK_BRIDGE_SECRET_ACCESS_KEY: undefined,
+        POLLY_USE_IAM_ROLE: undefined,
+        POLLY_BRIDGE_ACCESS_KEY_ID: undefined,
+        POLLY_BRIDGE_SECRET_ACCESS_KEY: undefined,
+        YOUTUBE_CLIENT_ID: undefined,
+        YOUTUBE_CLIENT_SECRET: undefined,
+        YOUTUBE_REFRESH_TOKEN: undefined,
+      },
+      () => {
+        assert.equal(friendlyReadinessLabel("needs_secrets"), "Needs key");
+        assert.deepEqual(detectMissingShimEnvVars("openrouter"), ["OPENROUTER_API_KEY"]);
+        assert.deepEqual(detectMissingShimEnvVars("bedrock"), ["BEDROCK_REGION"]);
+        assert.deepEqual(detectMissingShimEnvVars("polly"), [
+          "POLLY_BRIDGE_ACCESS_KEY_ID",
+          "POLLY_BRIDGE_SECRET_ACCESS_KEY",
+        ]);
+        assert.deepEqual(detectMissingShimEnvVars("youtube-upload"), [
+          "YOUTUBE_CLIENT_ID",
+          "YOUTUBE_CLIENT_SECRET",
+          "YOUTUBE_REFRESH_TOKEN",
+        ]);
+        assert.deepEqual(getMissingYouTubeEnvVars(), [
+          "YOUTUBE_CLIENT_ID",
+          "YOUTUBE_CLIENT_SECRET",
+          "YOUTUBE_REFRESH_TOKEN",
+        ]);
+        assert.equal(isYouTubeConfigured(), false);
+        assert.equal(isBedrockConfigured(), false);
+        assert.equal(isPollyBridgeConfigured(), false);
+
+        // Zero-credential shims need no keys
+        for (const zeroSlug of ["amplify-knowledge-base", "delegate", "playwright"]) {
+          assert.equal(isZeroCredentialShim(zeroSlug), true);
+          assert.deepEqual(detectMissingShimEnvVars(zeroSlug), []);
+        }
+
+        // Custom shim with declared secret
+        assert.deepEqual(detectMissingShimEnvVars("custom-crm", ["CUSTOM_CRM_TOKEN_TEST"]), [
+          "CUSTOM_CRM_TOKEN_TEST",
+        ]);
+      },
+    );
+
+    // When configured (including POLLY_USE_IAM_ROLE=true on Amplify Gen 3), missing lists clear
+    withEnv(
+      {
+        MOCK_AWS_BRIDGE: undefined,
+        OPENROUTER_API_KEY: "test-openrouter-val",
+        BEDROCK_REGION: "us-east-1",
+        POLLY_USE_IAM_ROLE: "true",
+        YOUTUBE_CLIENT_ID: "yt-id",
+        YOUTUBE_CLIENT_SECRET: "yt-secret",
+        YOUTUBE_REFRESH_TOKEN: "yt-refresh",
+        CUSTOM_CRM_TOKEN_TEST: "crm-ok",
+      },
+      () => {
+        assert.equal(isBedrockConfigured(), true);
+        assert.equal(isPollyBridgeConfigured(), true);
+        assert.equal(isYouTubeConfigured(), true);
+        assert.deepEqual(detectMissingShimEnvVars("openrouter"), []);
+        assert.deepEqual(detectMissingShimEnvVars("bedrock"), []);
+        assert.deepEqual(detectMissingShimEnvVars("polly"), []);
+        assert.deepEqual(detectMissingShimEnvVars("youtube-upload"), []);
+        assert.deepEqual(detectMissingShimEnvVars("custom-crm", ["CUSTOM_CRM_TOKEN_TEST"]), []);
+      },
+    );
+  });
+});
+
+describe("Code cleanup, deduplication & UI contract invariants", () => {
+  it("eliminates duplicated ZERO_CRED_SHIMS / allowed_redirect_origins in aistudio store and preserves Postgres empty client_profiles parity", () => {
+    const storeSrc = fs.readFileSync(path.join(process.cwd(), "src", "aistudio", "store.ts"), "utf-8");
+    assert.ok(!storeSrc.includes("const ZERO_CRED_SHIMS"), "src/aistudio/store.ts must reuse isZeroCredentialShim");
+    assert.ok(storeSrc.includes("INITIAL_CONNECTION_ORIGINS"), "src/aistudio/store.ts must reuse INITIAL_CONNECTION_ORIGINS");
+    assert.ok(!storeSrc.includes("const canonicalClients"), "src/aistudio/store.ts must not pre-seed fake connected assistants");
+    assert.ok(ZERO_CREDENTIAL_SHIMS.has("playwright"));
+    assert.ok(ZERO_CREDENTIAL_SHIMS.has("delegate"));
+    assert.ok(ZERO_CREDENTIAL_SHIMS.has("amplify-knowledge-base"));
+    assert.equal(INITIAL_CONNECTION_ORIGINS.length, 15);
+  });
+
+  it("keeps Shims categories alphabetical, gates Protected pills on authProtected, and removes Connector Tool Catalog copy", () => {
+    const labels = SHIM_CATEGORIES.map((c) => c.label);
+    assert.deepEqual(labels, [...labels].sort((a, b) => a.localeCompare(b)));
+
+    const workshopSrc = fs.readFileSync(
+      path.join(process.cwd(), "src", "app", "components", "WorkshopPanel.tsx"),
+      "utf-8",
+    );
+    assert.ok(!workshopSrc.includes("Connector Tool Catalog"));
+    assert.ok(!workshopSrc.includes(">Workspace<"));
+    assert.ok(!workshopSrc.includes("Connect assistant"));
+    assert.ok(workshopSrc.includes('aria-label="Show active or all shims"'));
+    assert.ok(workshopSrc.includes("Active <span"));
+    assert.ok(workshopSrc.includes("All <span"));
+    assert.ok(workshopSrc.includes("authProtected && effPerm?.access_class === \"protected\""));
+    assert.ok(workshopSrc.includes('data-selected={isSelected ? "true" : undefined}'));
+
+    const migrationSrc = fs.readFileSync(
+      path.join(process.cwd(), "migrations", "20261227000000_init_shimshimma.sql"),
+      "utf-8",
+    );
+    assert.ok(/ENABLE ROW LEVEL SECURITY/i.test(migrationSrc));
+    assert.ok(migrationSrc.includes("https://amazon.com"));
+    assert.ok(migrationSrc.includes("https://muse.amazon.com"));
+    assert.ok(migrationSrc.includes("https://gemini.google.com"));
+    assert.ok(migrationSrc.includes("https://quicksight.aws.amazon.com"));
+  });
+});

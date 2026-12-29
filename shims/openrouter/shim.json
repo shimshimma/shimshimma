@@ -1,0 +1,224 @@
+{
+  "schema_version": "2.0",
+  "name": "openrouter",
+  "version": "1.0.0",
+  "ai_policy": "hosted_api",
+  "runtime": "aws_bridge",
+  "cost_class": "low",
+  "approval_rule": "auto",
+  "description": "Browse, ask, and compare up to 25 AI models on OpenRouter, and check API key balance.",
+  "readiness": {
+    "strategy": "bridge_probe",
+    "notes": "Checks that OPENROUTER_API_KEY is configured."
+  },
+  "network": ["https://openrouter.ai"],
+  "secrets": ["OPENROUTER_API_KEY"],
+  "aws_bridge": {
+    "service": "openrouter"
+  },
+  "tasks": [
+    {
+      "name": "list_models",
+      "description": "List available OpenRouter models with optional free-tier, provider, search, and limit filters.",
+      "when_to_use": "Use first to find exact OpenRouter model slugs (including ':free' models) before calling ask_model or compare_models.",
+      "example_inputs": [
+        { "name": "free_only", "mode": "inline", "value": true },
+        { "name": "limit", "mode": "inline", "value": 20 }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "live": {
+            "type": "boolean",
+            "default": true,
+            "description": "Fetch the live model list from OpenRouter (true, default) or use the built-in fallback list (false)."
+          },
+          "free_only": {
+            "type": "boolean",
+            "default": false,
+            "description": "Show only free (':free') models when true."
+          },
+          "provider": {
+            "type": "string",
+            "description": "Optional provider prefix filter (e.g. 'deepseek', 'google', 'meta-llama', 'openai', 'qwen')."
+          },
+          "search": {
+            "type": "string",
+            "description": "Optional case-insensitive text filter matched against model ID, name, or provider."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "default": 100,
+            "description": "Maximum number of models to return (1 to 500, default: 100)."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["models", "count", "source"]
+      }
+    },
+    {
+      "name": "ask_model",
+      "description": "Send a prompt or chat history to one OpenRouter model and return the reply, timing, tokens, and cost.",
+      "when_to_use": "Use when you want one answer from any OpenRouter model (or 'openrouter/auto').",
+      "example_inputs": [
+        { "name": "model", "mode": "inline", "value": "openrouter/auto" },
+        { "name": "prompt", "mode": "inline", "value": "Give a 2-sentence summary of HTTP 206 Partial Content." },
+        { "name": "max_tokens", "mode": "inline", "value": 256 }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "type": "string",
+            "default": "openrouter/auto",
+            "description": "OpenRouter model slug (e.g. 'deepseek/deepseek-chat-v3-0324', 'google/gemma-3-27b-it:free', default: 'openrouter/auto')."
+          },
+          "model_id": {
+            "type": "string",
+            "description": "Optional alias for 'model'."
+          },
+          "tier": {
+            "type": "string",
+            "enum": ["free", "paid"],
+            "description": "Optional billing tier: 'free' (uses ':free' models only, zero spend) or 'paid' (uses paid credits). Auto-detected from model slug when omitted."
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64000,
+            "description": "Single prompt text (provide either 'prompt' or 'messages')."
+          },
+          "messages": {
+            "type": "array",
+            "description": "Optional chat messages array of { role: 'system'|'user'|'assistant', content: string }.",
+            "items": {
+              "type": "object",
+              "required": ["role", "content"],
+              "properties": {
+                "role": { "type": "string", "enum": ["system", "user", "assistant"] },
+                "content": { "type": "string" }
+              }
+            }
+          },
+          "system": {
+            "type": "string",
+            "maxLength": 8000,
+            "description": "Optional system instruction added before the prompt or messages."
+          },
+          "temperature": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 2,
+            "description": "Optional sampling temperature from 0 (steady) to 2 (more varied)."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16384,
+            "default": 512,
+            "description": "Maximum tokens to generate (1 to 16,384, default: 512)."
+          },
+          "top_p": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Optional nucleus sampling threshold (0 to 1)."
+          },
+          "response_format": {
+            "type": "object",
+            "description": "Optional structured output format (e.g. { type: 'json_object' })."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["results", "succeeded_count", "failed_count", "base_url"]
+      }
+    },
+    {
+      "name": "compare_models",
+      "description": "Run the same prompt across up to 25 OpenRouter models in parallel and return replies, timing, tokens, and cost.",
+      "when_to_use": "Use to compare quality, speed, and price across several OpenRouter models at once.",
+      "example_inputs": [
+        { "name": "models", "mode": "inline", "value": ["google/gemma-3-27b-it:free", "meta-llama/llama-3.3-70b-instruct:free"] },
+        { "name": "prompt", "mode": "inline", "value": "List 3 differences between SQLite and Postgres." },
+        { "name": "max_tokens", "mode": "inline", "value": 256 }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["prompt"],
+        "properties": {
+          "models": {
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 1,
+            "maxItems": 25,
+            "description": "List of 1 to 25 OpenRouter model slugs to compare (or use 'model_ids')."
+          },
+          "model_ids": {
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 1,
+            "maxItems": 25,
+            "description": "Optional alias for 'models'."
+          },
+          "tier": {
+            "type": "string",
+            "enum": ["free", "paid"],
+            "description": "Optional billing tier: 'free' (uses ':free' models only, zero spend) or 'paid' (uses paid credits). Auto-detected from model slugs when omitted."
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64000,
+            "description": "Shared prompt sent to every selected model."
+          },
+          "system": {
+            "type": "string",
+            "maxLength": 8000,
+            "description": "Optional shared system instruction."
+          },
+          "temperature": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 2,
+            "description": "Optional sampling temperature (0 to 2)."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16384,
+            "default": 512,
+            "description": "Maximum tokens per model (1 to 16,384, default: 512)."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["results", "succeeded_count", "failed_count", "base_url"]
+      }
+    },
+    {
+      "name": "key_status",
+      "description": "Check OpenRouter API key status, usage, remaining credits, and rate limits without exposing the key.",
+      "when_to_use": "Use to confirm OPENROUTER_API_KEY is working and has budget before running model comparisons.",
+      "example_inputs": [],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["configured"]
+      }
+    }
+  ]
+}

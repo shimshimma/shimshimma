@@ -1,0 +1,159 @@
+// lib/library.ts
+// Read-only gallery query returning created files (videos, voice clips, PDFs,
+// images, notes) with plain-English titles and safe inline preview URLs.
+// Never selects raw bytes, delegation tokens, or credentials.
+import { pool } from "@/aws/db";
+import { friendlyClientName, friendlyShimName, friendlyTaskName } from "@/core/ui-labels";
+
+export type AssetCategory = "video" | "audio" | "document" | "image" | "note" | "file";
+
+export interface LibraryAsset {
+  artifact_id: string;
+  title: string;
+  category: AssetCategory;
+  mime_type: string;
+  byte_size: number;
+  created_at: string;
+  retention_class: string;
+  inline_url: string;
+  download_url: string;
+  source_tool: string;
+  source_task: string;
+  source_client: string;
+  target_client: string | null;
+  summary: string | null;
+  watch_url: string | null;
+}
+
+export function classifyAssetCategory(mimeType: string): AssetCategory {
+  const ct = (mimeType || "").toLowerCase();
+  if (ct.startsWith("video/")) return "video";
+  if (ct.startsWith("audio/")) return "audio";
+  if (ct === "image/svg+xml" || ct.startsWith("image/")) {
+    return ct === "image/svg+xml" ? "document" : "image";
+  }
+  if (ct === "application/pdf" || ct === "text/html" || ct === "application/xhtml+xml") {
+    return "document";
+  }
+  if (
+    ct.startsWith("text/") ||
+    ct === "application/json" ||
+    ct === "application/x-yaml" ||
+    ct === "application/yaml"
+  ) {
+    return "note";
+  }
+  return "file";
+}
+
+function categoryNoun(category: AssetCategory): string {
+  switch (category) {
+    case "video":
+      return "Video clip";
+    case "audio":
+      return "Voice clip";
+    case "document":
+      return "Document";
+    case "image":
+      return "Image";
+    case "note":
+      return "Note";
+    default:
+      return "File";
+  }
+}
+
+export function buildFriendlyAssetTitle(args: {
+  summary?: string | null;
+  shimVersionId?: string | null;
+  taskName?: string | null;
+  category: AssetCategory;
+}): string {
+  const rawSummary = (args.summary ?? "").trim();
+  if (
+    rawSummary.length >= 4 &&
+    rawSummary.length <= 72 &&
+    !/^(job_|art_|req_)/i.test(rawSummary) &&
+    !/^delegated to /i.test(rawSummary)
+  ) {
+    return rawSummary.replace(/[.]+$/, "");
+  }
+  const tool = args.shimVersionId ? friendlyShimName(args.shimVersionId) : "";
+  const task = args.taskName ? friendlyTaskName(args.taskName) : "";
+  if (tool && task) return `${tool} · ${categoryNoun(args.category)}`;
+  if (tool) return `${tool} · ${categoryNoun(args.category)}`;
+  return categoryNoun(args.category);
+}
+
+function safeHttpsUrl(val: unknown): string | null {
+  return typeof val === "string" && val.startsWith("https://") ? val : null;
+}
+
+export async function loadLibraryAssets(options?: {
+  limit?: number;
+  tenantId?: string;
+}): Promise<LibraryAsset[]> {
+  const tenantId = options?.tenantId ?? "default";
+  const limit = Math.min(Math.max(Math.floor(options?.limit ?? 80), 1), 120);
+
+  const { rows } = await pool.query<{
+    artifact_id: string;
+    mime_type: string;
+    byte_size: string;
+    retention_class: string;
+    created_at: string | Date;
+    shim_version_id: string | null;
+    task_name: string | null;
+    client_id: string | null;
+    target_client_id: string | null;
+    result_json: Record<string, unknown> | null;
+  }>(
+    `SELECT
+       a.artifact_id,
+       a.mime_type,
+       a.byte_size::text,
+       a.retention_class,
+       a.created_at,
+       j.shim_version_id,
+       j.task_name,
+       j.client_id,
+       j.target_client_id,
+       j.result_json
+     FROM public.artifacts a
+     LEFT JOIN public.jobs j
+       ON j.job_id = a.source_job_id AND j.tenant_id = a.tenant_id
+     WHERE a.tenant_id = $1
+     ORDER BY a.created_at DESC
+     LIMIT $2`,
+    [tenantId, limit],
+  );
+
+  return rows.map((r) => {
+    const category = classifyAssetCategory(r.mime_type);
+    const res = r.result_json ?? {};
+    const summary = typeof res.summary === "string" ? res.summary : null;
+    const downloadUrl = `/api/artifacts/${r.artifact_id}/download`;
+    return {
+      artifact_id: r.artifact_id,
+      title: buildFriendlyAssetTitle({
+        summary,
+        shimVersionId: r.shim_version_id,
+        taskName: r.task_name,
+        category,
+      }),
+      category,
+      mime_type: r.mime_type || "application/octet-stream",
+      byte_size: Number(r.byte_size ?? "0"),
+      created_at: new Date(r.created_at).toISOString(),
+      retention_class: r.retention_class,
+      inline_url: `${downloadUrl}?inline=1`,
+      download_url: downloadUrl,
+      source_tool: r.shim_version_id ? friendlyShimName(r.shim_version_id) : "ShimShimma",
+      source_task: r.task_name ? friendlyTaskName(r.task_name) : "Created file",
+      source_client: r.client_id ? friendlyClientName(r.client_id) : "Dashboard",
+      target_client: r.target_client_id ? friendlyClientName(r.target_client_id) : null,
+      summary,
+      watch_url: safeHttpsUrl(res.watch_url),
+    };
+  });
+}

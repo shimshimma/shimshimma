@@ -1,0 +1,193 @@
+{
+  "schema_version": "2.0",
+  "name": "delegate",
+  "version": "1.0.0",
+  "runtime": "client_shim",
+  "ai_policy": "hosted_api",
+  "cost_class": "free",
+  "approval_rule": "auto",
+  "description": "Pass prompts, skills, and AWS Quick flows directly to another connected chat so they run natively there.",
+  "readiness": {
+    "strategy": "client_registry",
+    "notes": "Checks client protocol metadata and counts registered chats."
+  },
+  "network": [],
+  "secrets": [],
+  "client_protocol": {
+    "discovery": {
+      "mcp_tools": ["list_tasks", "get_task", "list_tools", "submit_task", "complete_task", "get_result"],
+      "registration_note": "Clients connect via Remote MCP (/api/mcp) with OAuth 2.1 + PKCE (and optional Amazon Cognito RBAC). Roles ('consumer', 'provider', or 'both') and tiers ('free' or 'paid') are managed in Postgres and Settings & status."
+    },
+    "startup_check_flow": [
+      "1. When invoked simply as 'shimshimma' with no specific task, FIRST call MCP list_tasks to check pending delegated tasks assigned to your client.",
+      "2. For each pending task, call get_task(job_id), execute the requested prompt/skill/flow/tool verbatim (following passthrough_policy and receiver_flow), and call complete_task(job_id, outcome, summary, output).",
+      "3. Share any recently finished requests returned by list_tasks directly with the user.",
+      "4. If no pending assignments or completions exist, tell the user clearly and ask what task to run."
+    ],
+    "passthrough_policy": {
+      "remote_skills_and_flows": "Requests to call a skill in another chat client (e.g. muse, gemini, codex) or run an AWS Quick flow ('quick') are pure passthrough delegations. Never execute, emulate, or simulate them locally, and do not reject a request just because the individual remote skill or flow name is not listed in list_tools.",
+      "prompt_filling": "Senders must pass all user-provided values verbatim in action_inputs and repeat them clearly inside prompt. Receivers must map action_inputs and context from prompt accurately into required skill/flow/template inputs, derive unambiguous values cleanly, and never run with literal placeholders ({{...}}, <...>, TBD) or fabricated data. If a truly required input cannot be safely inferred, reply via complete_task with outcome: 'needs_input' and missing_inputs.",
+      "aws_quick_rule": "In AWS Quick ('quick'), flows and any platform action that might pop an interactive confirmation must be dispatched through a background task with the delegation's exact values passed straight in verbatim — never run inline from the live chat turn."
+    },
+    "sender_flow": [
+      "1. Confirm the target_client_id (e.g. 'muse', 'gemini', 'quick', 'codex'). Individual remote skill or AWS Quick flow names do not need to appear in list_tools.",
+      "2. Call MCP submit_task for delegate@1.0.0 task 'delegate_task' (or 'delegate_fanout') with target_client_id, optional target_tier ('free' or 'paid'), capability ('skill', 'flow', 'tool', or 'text_prompt'), prompt, and optional action_type, target_action, action_inputs, and execution_mode ('passthrough' for remote skills/flows).",
+      "3. ShimShimma records the delegated job (and child jobs for fanout) and returns the job_id.",
+      "4. Later, call MCP get_result({ job_id }) to fetch the completion result and S3 download links."
+    ],
+    "receiver_flow": [
+      "1. Call MCP list_tasks to find pending tasks assigned to your client.",
+      "2. Call MCP get_task({ job_id }) to read execution_mode, action_type, target_action, action_inputs, capability, prompt, and inputs.",
+      "3. When action_type is 'skill', 'flow', or 'tool' (or execution_mode is 'passthrough'), invoke your actual native skill/flow/tool — never simulate it. Map action_inputs and details from prompt verbatim into required fields; never leave literal placeholders or fabricate missing data.",
+      "4. Call MCP complete_task with outcome ('succeeded', 'needs_input' with missing_inputs, or 'failed'), summary, and output."
+    ],
+    "complete_delegation_template": {
+      "protocol_version": "1.0",
+      "message_type": "request",
+      "request_id": "req_<new_req_id>",
+      "idempotency_key": "<uuid-v4>",
+      "operation": "complete_delegation",
+      "namespace": "demo",
+      "payload": {
+        "job_id": "<job_id>",
+        "delegation_token": "<delegation_token>",
+        "outcome": "succeeded",
+        "summary": "<short summary of completed work>",
+        "outputs": [
+          {
+            "name": "reply",
+            "mode": "inline",
+            "mime_type": "text/plain",
+            "value": "<result text (or use mode: 'inline_base64' for binary outputs like image/png)>"
+          }
+        ]
+      }
+    }
+  },
+  "tasks": [
+    {
+      "name": "delegate_task",
+      "description": "Send a prompt, skill call, or AWS Quick flow straight to one target chat as a passthrough task.",
+      "when_to_use": "Use whenever someone asks to run a skill in another chat (like muse, gemini, or codex), run an AWS Quick flow, or use a feature your current chat does not have.",
+      "example_inputs": [
+        { "name": "target_client_id", "mode": "inline", "value": "muse" },
+        { "name": "capability", "mode": "inline", "value": "skill" },
+        { "name": "action_type", "mode": "inline", "value": "skill" },
+        { "name": "target_action", "mode": "inline", "value": "research-brief" },
+        { "name": "action_inputs", "mode": "inline", "value": { "topic": "AWS Amplify Gen 3" } },
+        { "name": "execution_mode", "mode": "inline", "value": "passthrough" },
+        { "name": "prompt", "mode": "inline", "value": "Run your native skill 'research-brief' with topic: 'AWS Amplify Gen 3' and return the resulting brief." }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["target_client_id", "capability", "prompt"],
+        "properties": {
+          "target_client_id": {
+            "type": "string",
+            "description": "Target chat ID (e.g. 'gemini', 'gemini-paid', 'muse', 'quick', 'codex', 'claude')."
+          },
+          "target_tier": {
+            "type": "string",
+            "enum": ["free", "paid"],
+            "description": "Optional client tier ('free' or 'paid') to route to the matching tier variant (e.g. 'gemini' vs 'gemini-paid')."
+          },
+          "capability": {
+            "type": "string",
+            "description": "Kind of work requested (e.g. 'skill', 'flow', 'tool', 'text_prompt', 'image_generation', 'code')."
+          },
+          "prompt": {
+            "type": "string",
+            "maxLength": 16000,
+            "description": "Self-contained instruction repeating all exact user values verbatim (up to 16,000 characters)."
+          },
+          "action_type": {
+            "type": "string",
+            "enum": ["prompt", "skill", "flow", "tool"],
+            "default": "prompt",
+            "description": "Execution type: 'skill' for a chat skill, 'flow' for an AWS Quick flow, 'tool' for a native tool, or 'prompt' for plain text."
+          },
+          "target_action": {
+            "type": "string",
+            "maxLength": 240,
+            "description": "Exact name or ID of the skill, AWS Quick flow, or tool to run natively on the target chat."
+          },
+          "action_inputs": {
+            "type": "object",
+            "description": "Key-value inputs passed verbatim for the target skill, flow, or template to fill cleanly."
+          },
+          "execution_mode": {
+            "type": "string",
+            "enum": ["passthrough", "direct"],
+            "description": "Use 'passthrough' to run the target chat's native skill, flow, or tool verbatim rather than simulating it."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["state", "outputs"]
+      }
+    },
+    {
+      "name": "delegate_fanout",
+      "description": "Send the same prompt, skill call, or AWS Quick flow to several connected chats at once and track each reply.",
+      "when_to_use": "Use when you want parallel answers or native runs from two or more connected chats (e.g. muse, gemini, quick).",
+      "example_inputs": [
+        { "name": "targets", "mode": "inline", "value": ["gemini", "muse"] },
+        { "name": "capability", "mode": "inline", "value": "text_prompt" },
+        { "name": "prompt", "mode": "inline", "value": "Review this launch checklist and flag the top risk." }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["targets", "capability", "prompt"],
+        "properties": {
+          "targets": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string" },
+            "description": "List of target chat IDs (e.g. ['gemini', 'muse', 'claude'])."
+          },
+          "target_tier": {
+            "type": "string",
+            "enum": ["free", "paid"],
+            "description": "Optional client tier ('free' or 'paid') to route to the matching tier variant (e.g. 'gemini' vs 'gemini-paid')."
+          },
+          "capability": {
+            "type": "string",
+            "description": "Kind of work requested from each chat (e.g. 'skill', 'flow', 'tool', 'text_prompt', 'image_generation', 'code')."
+          },
+          "prompt": {
+            "type": "string",
+            "maxLength": 16000,
+            "description": "Shared instruction sent to every target chat with exact values verbatim (up to 16,000 characters)."
+          },
+          "action_type": {
+            "type": "string",
+            "enum": ["prompt", "skill", "flow", "tool"],
+            "default": "prompt",
+            "description": "Execution type: 'skill', 'flow', 'tool', or 'prompt'."
+          },
+          "target_action": {
+            "type": "string",
+            "maxLength": 240,
+            "description": "Exact name or ID of the skill, AWS Quick flow, or tool to run natively on each target chat."
+          },
+          "action_inputs": {
+            "type": "object",
+            "description": "Key-value inputs passed verbatim to each target chat."
+          },
+          "execution_mode": {
+            "type": "string",
+            "enum": ["passthrough", "direct"],
+            "description": "Use 'passthrough' to run each chat's native skill, flow, or tool verbatim."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": ["state", "children"]
+      }
+    }
+  ]
+}

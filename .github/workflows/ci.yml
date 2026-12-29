@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run verify
+
+  postgres-migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: shimshimma
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: shimshimma
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: shimshimma
+      PGPASSWORD: ci_password
+      PGDATABASE: shimshimma
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply migrations cleanly
+        run: |
+          for f in $(ls migrations/*.sql | sort); do
+            echo "Applying $f"
+            psql -v ON_ERROR_STOP=1 -f "$f"
+          done
+      - name: Verify RLS enabled on all public tables & delegate passthrough manifest
+        run: |
+          UNPROTECTED=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND rowsecurity = false;")
+          if [ "$UNPROTECTED" != "0" ]; then
+            echo "FAIL: Found $UNPROTECTED public table(s) without RLS enabled"
+            exit 1
+          fi
+          HAS_PASSTHROUGH=$(psql -tAc "SELECT (manifest_json->'client_protocol' ? 'passthrough_policy')::text FROM public.shim_versions WHERE shim_version_id = 'delegate@1.0.0';")
+          if [ "$HAS_PASSTHROUGH" != "true" ]; then
+            echo "FAIL: delegate@1.0.0 is missing client_protocol.passthrough_policy"
+            exit 1
+          fi
+          echo "PASS: All public tables have RLS enabled and delegate@1.0.0 passthrough manifest applied."
