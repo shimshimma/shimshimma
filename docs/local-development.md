@@ -9,9 +9,9 @@
 1. **Install dependencies:** `npm ci` (requires Node `>=22`).
 2. **Run dev server:**
    ```bash
-   SHIMSHIMMA_MODE=aistudio NEXT_PUBLIC_SHIMSHIMMA_MODE=aistudio npm run dev
+   npm run dev
    ```
-   By default in `aistudio` mode (`SHIMSHIMMA_LAB_MODE` unset → `true`), `/` opens the minimal zero-DB **Shim Lab** (`src/aistudio/ShimLabView.tsx`), reading `shims/<slug>/{shim.json,index.mjs}` directly from disk, running tasks inside `node:vm`, previewing HTML/SVG/media/JSON live, and offering one-click `.zip` downloads via `/api/lab/download?shim=<slug>`.
+   `npm run dev` defaults `SHIMSHIMMA_MODE` and `NEXT_PUBLIC_SHIMSHIMMA_MODE` to `aistudio` when unset or empty (and AI Studio preview `APP_URL` / Cloud Run hosts also auto-detect as `aistudio`). By default in `aistudio` mode (`SHIMSHIMMA_LAB_MODE` unset → `true`), `/` opens the minimal zero-DB **Shim Lab** (`src/aistudio/ShimLabView.tsx`), reading `shims/<slug>/{shim.json,index.mjs}` directly from disk, running tasks inside `node:vm`, previewing HTML/SVG/media/JSON live, and offering one-click `.zip` downloads via `/api/lab/download?shim=<slug>`.
 3. **Full Studio inside AI Studio mode:** Pass `SHIMSHIMMA_LAB_MODE=false` to boot the full 3-workspace Studio (**Runs**, **Shims**, **Settings**) with the in-process store (`src/aistudio/store.ts`) and Cloud Firestore sync.
 
 ### Option B: Amplify / Local Postgres Mode
@@ -24,7 +24,7 @@
 3. **Environment:** Export variables in your shell (or temporarily copy [`.env.example`](../.env.example) to `.env.local` outside CI) with `SHIMSHIMMA_MODE=amplify`, `DATABASE_URL`, `MCP_OAUTH_SECRET`, and either Cognito (`COGNITO_*`) or opt-in password auth (`OPERATOR_PASSWORD_AUTH_ENABLED=true` + `OPERATOR_AUTH_PASSWORD`). Optionally set `MOCK_AWS_BRIDGE=true` to run Polly and Bedrock offline. To run without OAuth locally, set `MCP_OAUTH_ENABLED=false` and `MCP_REQUIRE_AUTH=false`.
 4. **Run dev server:**
    ```bash
-   npm run dev
+   SHIMSHIMMA_MODE=amplify NEXT_PUBLIC_SHIMSHIMMA_MODE=amplify npm run dev
    ```
    The Studio UI and `/api/mcp` listen on port **`3000`**.
 

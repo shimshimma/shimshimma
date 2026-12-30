@@ -34,6 +34,7 @@ describe("Shim Lab mode (SHIMSHIMMA_LAB_MODE)", () => {
         SHIMSHIMMA_MODE: "amplify",
         NEXT_PUBLIC_SHIMSHIMMA_MODE: undefined,
         K_SERVICE: undefined,
+        APP_URL: undefined,
         SHIMSHIMMA_LAB_MODE: undefined,
       },
       () => {
@@ -121,5 +122,20 @@ describe("Shim Lab mode (SHIMSHIMMA_LAB_MODE)", () => {
       "utf-8",
     );
     assert.ok(!viewSrc.includes("style={{"));
+  });
+
+  it("defaults npm run dev and .env.example to aistudio mode with no bun.lock in root", () => {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(process.cwd(), "package.json"), "utf-8"),
+    ) as { scripts: { dev: string } };
+    assert.ok(pkg.scripts.dev.includes("SHIMSHIMMA_MODE=${SHIMSHIMMA_MODE:-aistudio}"));
+    assert.ok(
+      pkg.scripts.dev.includes("NEXT_PUBLIC_SHIMSHIMMA_MODE=${NEXT_PUBLIC_SHIMSHIMMA_MODE:-aistudio}"),
+    );
+
+    const envExample = fs.readFileSync(path.join(process.cwd(), ".env.example"), "utf-8");
+    assert.match(envExample, /^SHIMSHIMMA_MODE=aistudio$/m);
+    assert.match(envExample, /^NEXT_PUBLIC_SHIMSHIMMA_MODE=aistudio$/m);
+    assert.equal(fs.existsSync(path.join(process.cwd(), "bun.lock")), false);
   });
 });

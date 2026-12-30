@@ -1,6 +1,6 @@
 // app/health/route.ts
 import { NextResponse } from "next/server";
-import { getRuntimeMode, isAiStudioMode } from "@/core/app-config";
+import { getRuntimeMode, isAiStudioMode, isShimLabMode } from "@/core/app-config";
 import { isUsingAiStudioStore, pool } from "@/aws/db";
 import { getRecentErrors } from "@/core/error-log";
 import { maybeRunHousekeeping } from "@/core/housekeeping";
@@ -14,6 +14,7 @@ export async function GET(request: Request) {
   const started = Date.now();
   const authorized = isRequestOperatorAuthorized(request);
   const runtimeMode = getRuntimeMode();
+  const labMode = isShimLabMode();
   const modeLabel = isAiStudioMode() ? "aistudio" : "amplify_self_contained";
   const storage = isUsingAiStudioStore() ? "firestore_aistudio" : "postgres";
   const oauthEnabled = isMcpOAuthEnabled();
@@ -28,6 +29,7 @@ export async function GET(request: Request) {
           status: "ok",
           mode: modeLabel,
           runtime_mode: runtimeMode,
+          lab_mode: labMode,
           storage,
           oauth_enabled: oauthEnabled,
           oauth_open_access: oauthOpenAccess,
@@ -83,6 +85,7 @@ export async function GET(request: Request) {
         status: "ok",
         mode: modeLabel,
         runtime_mode: runtimeMode,
+        lab_mode: labMode,
         storage,
         oauth_enabled: oauthEnabled,
         oauth_open_access: oauthOpenAccess,

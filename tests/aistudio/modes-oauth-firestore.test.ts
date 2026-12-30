@@ -47,6 +47,7 @@ describe("runtime modes (amplify default vs aistudio)", () => {
         SHIMSHIMMA_MODE: undefined,
         NEXT_PUBLIC_SHIMSHIMMA_MODE: undefined,
         K_SERVICE: undefined,
+        APP_URL: undefined,
         SHIMSHIMMA_ENV: undefined,
         AMPLIFY_APP_NAME: undefined,
         AMPLIFY_ENVIRONMENT_NAME: undefined,
@@ -161,6 +162,75 @@ describe("runtime modes (amplify default vs aistudio)", () => {
         SHIMSHIMMA_MODE: "amplify",
         NEXT_PUBLIC_SHIMSHIMMA_MODE: undefined,
         K_SERVICE: "shimshimma-web",
+        DATABASE_URL: undefined,
+        AMPLIFY_APP_NAME: undefined,
+      },
+      () => {
+        assert.equal(getRuntimeMode(), "amplify");
+      },
+    );
+  });
+
+  it("auto-detects AI Studio preview APP_URL hosts as aistudio unless overridden or Postgres/Amplify is configured", () => {
+    for (const appUrl of [
+      "https://ais-dev-demo.us-west1.run.app",
+      "https://demo.usercontent.goog",
+    ]) {
+      withEnv(
+        {
+          SHIMSHIMMA_MODE: undefined,
+          NEXT_PUBLIC_SHIMSHIMMA_MODE: undefined,
+          K_SERVICE: undefined,
+          APP_URL: appUrl,
+          AMPLIFY_APP_NAME: undefined,
+          AMPLIFY_BACKEND_BRANCH_ARN: undefined,
+          AMPLIFY_DATABASE_HOST: undefined,
+          DATABASE_URL: undefined,
+          AMPLIFY_DATABASE_URL: undefined,
+          DB_CONNECTION_STRING: undefined,
+          PGHOST: undefined,
+        },
+        () => {
+          assert.equal(getRuntimeMode(), "aistudio");
+          assert.equal(getStorageBackendLabel(), "firestore_aistudio");
+        },
+      );
+    }
+
+    withEnv(
+      {
+        SHIMSHIMMA_MODE: undefined,
+        NEXT_PUBLIC_SHIMSHIMMA_MODE: undefined,
+        K_SERVICE: undefined,
+        APP_URL: "https://ais-dev-demo.us-west1.run.app",
+        DATABASE_URL: "postgres://localhost:5432/shim",
+        AMPLIFY_APP_NAME: undefined,
+      },
+      () => {
+        assert.equal(getRuntimeMode(), "amplify");
+      },
+    );
+
+    withEnv(
+      {
+        SHIMSHIMMA_MODE: undefined,
+        NEXT_PUBLIC_SHIMSHIMMA_MODE: undefined,
+        K_SERVICE: undefined,
+        APP_URL: "https://ais-dev-demo.us-west1.run.app",
+        DATABASE_URL: undefined,
+        AMPLIFY_APP_NAME: "shim",
+      },
+      () => {
+        assert.equal(getRuntimeMode(), "amplify");
+      },
+    );
+
+    withEnv(
+      {
+        SHIMSHIMMA_MODE: "amplify",
+        NEXT_PUBLIC_SHIMSHIMMA_MODE: undefined,
+        K_SERVICE: undefined,
+        APP_URL: "https://ais-dev-demo.us-west1.run.app",
         DATABASE_URL: undefined,
         AMPLIFY_APP_NAME: undefined,
       },

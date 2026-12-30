@@ -19,6 +19,22 @@ function hasControlChars(value: string): boolean {
   return false;
 }
 
+function isAiStudioHostUrl(raw: string | undefined): boolean {
+  const trimmed = raw?.trim();
+  if (!trimmed) return false;
+  try {
+    const host = new URL(trimmed).hostname.toLowerCase();
+    return (
+      host.endsWith(".run.app") ||
+      host.endsWith(".usercontent.goog") ||
+      host.endsWith(".aistudio.google.com") ||
+      host.endsWith(".cloudshell.dev")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function getRuntimeMode(): RuntimeMode {
   const raw = (
     process.env.SHIMSHIMMA_MODE?.trim() ||
@@ -31,9 +47,11 @@ export function getRuntimeMode(): RuntimeMode {
   if (raw === "amplify") {
     return "amplify";
   }
-  const onCloudRun = Boolean(process.env.K_SERVICE?.trim());
+  const onAiStudioRuntime =
+    Boolean(process.env.K_SERVICE?.trim()) ||
+    isAiStudioHostUrl(process.env.APP_URL);
   const hasAmplifyApp = Boolean(process.env.AMPLIFY_APP_NAME?.trim());
-  if (onCloudRun && !hasPostgresEnvConfig() && !hasAmplifyApp) {
+  if (onAiStudioRuntime && !hasPostgresEnvConfig() && !hasAmplifyApp) {
     return "aistudio";
   }
   return "amplify";

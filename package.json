@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=1024\" next dev -p 3000 -H 0.0.0.0",
+    "dev": "SHIMSHIMMA_MODE=${SHIMSHIMMA_MODE:-aistudio} NEXT_PUBLIC_SHIMSHIMMA_MODE=${NEXT_PUBLIC_SHIMSHIMMA_MODE:-aistudio} NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=1024\" next dev -p 3000 -H 0.0.0.0",
     "build": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=1024\" next build",
     "start": "next start -p ${PORT:-3000} -H 0.0.0.0",
     "typecheck": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=1024\" tsc --noEmit",
