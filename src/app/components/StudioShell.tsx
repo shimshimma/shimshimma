@@ -24,9 +24,10 @@ import type {
 } from "@/core/workspace-status";
 import FirebaseErrorBoundary from "@/aistudio/FirebaseErrorBoundary";
 import FirebaseProvider, { useFirebaseWorkspace } from "@/aistudio/FirebaseProvider";
+import { BrandEmblem, ThemeToggleButton } from "./BrandMarks";
 import HomeDesk from "./HomeDesk";
 import SettingsWorkspace from "./SettingsWorkspace";
-import SignInModal, { BrandEmblem } from "./SignInModal";
+import SignInModal from "./SignInModal";
 import { notifyStudioRefresh, useStudioSync } from "./useStudioSync";
 import WorkshopPanel from "./WorkshopPanel";
 
@@ -309,69 +310,17 @@ function StudioShellInner(
       : "cs-shell";
 
   return (
-    <main className={shellClass}>
-      {popout ? (
-        <header className="cs-popout-bar" aria-label="Companion display bar">
-          <div className="cs-popout-title">
-            <span className="cs-dot cs-dot-ok" aria-hidden="true" />
-            <span>
-              <strong>ShimShimma</strong> · {popoutTitle}
-            </span>
-          </div>
-          <div className="cs-inline-actions">
-            <button
-              type="button"
-              className="cs-icon-btn"
-              onClick={() => handleChangeTheme(theme === "light" ? "dark" : "light")}
-              aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-              title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-            >
-              {theme === "light" ? (
-                <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <path
-                    d="M16.8 12.1A7 7 0 0 1 7.9 3.2a7 7 0 1 0 8.9 8.9Z"
-                    stroke="currentColor"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              ) : (
-                <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <circle cx="10" cy="10" r="3.6" stroke="currentColor" strokeWidth="1.6" />
-                  <path
-                    d="M10 2.5V4.2M10 15.8V17.5M17.5 10H15.8M4.2 10H2.5M15.3 4.7L14.1 5.9M5.9 14.1L4.7 15.3M15.3 15.3L14.1 14.1M5.9 5.9L4.7 4.7"
-                    stroke="currentColor"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              )}
-            </button>
-            <a
-              href={buildStudioUrl({
-                tab,
-                section: settingsSection,
-                shim: selectedShimId,
-                mode: shimMode,
-                popout: false,
-              })}
-              className="cs-link-btn"
-            >
-              Main window
-            </a>
-          </div>
-        </header>
-      ) : (
-        <>
-          <header className="cs-masthead">
+    <>
+      {!popout && (
+        <header className="cs-topbar">
+          <div className={tab === "shims" ? "cs-topbar-inner cs-topbar-wide" : "cs-topbar-inner"}>
             <button
               type="button"
               className="cs-wordmark"
               onClick={() => navigateTab("runs")}
               aria-label="ShimShimma — go to Runs"
             >
-              <BrandEmblem size={20} />
+              <BrandEmblem size={30} />
               <span className="cs-wordmark-text">
                 <span>Shim</span>
                 <em>Shimma</em>
@@ -387,7 +336,10 @@ function StudioShellInner(
               >
                 <span>Runs</span>
                 {runsAlertCount > 0 && (
-                  <span className="cs-nav-badge cs-tabular" aria-label={`${runsAlertCount} active or waiting`}>
+                  <span
+                    className="cs-nav-badge cs-tabular"
+                    aria-label={`${runsAlertCount} active or waiting`}
+                  >
                     {runsAlertCount}
                   </span>
                 )}
@@ -464,35 +416,10 @@ function StudioShellInner(
                   </span>
                 </button>
               )}
-              <button
-                type="button"
-                className="cs-icon-btn"
-                onClick={() => handleChangeTheme(theme === "light" ? "dark" : "light")}
-                aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-                title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
-              >
-                {theme === "light" ? (
-                  <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <path
-                      d="M16.8 12.1A7 7 0 0 1 7.9 3.2a7 7 0 1 0 8.9 8.9Z"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                ) : (
-                  <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    <circle cx="10" cy="10" r="3.6" stroke="currentColor" strokeWidth="1.6" />
-                    <path
-                      d="M10 2.5V4.2M10 15.8V17.5M17.5 10H15.8M4.2 10H2.5M15.3 4.7L14.1 5.9M5.9 14.1L4.7 15.3M15.3 15.3L14.1 14.1M5.9 5.9L4.7 4.7"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                )}
-              </button>
+              <ThemeToggleButton
+                theme={theme}
+                onToggle={() => handleChangeTheme(theme === "light" ? "dark" : "light")}
+              />
               {!canEdit && canSignIn && (
                 <button
                   type="button"
@@ -513,9 +440,40 @@ function StudioShellInner(
                 </button>
               )}
             </div>
-          </header>
+          </div>
+        </header>
+      )}
 
-          {!canEdit && (
+      <main className={shellClass}>
+        {popout ? (
+          <header className="cs-popout-bar" aria-label="Companion display bar">
+            <div className="cs-popout-title">
+              <span className="cs-dot cs-dot-ok" aria-hidden="true" />
+              <span>
+                <strong>ShimShimma</strong> · {popoutTitle}
+              </span>
+            </div>
+            <div className="cs-inline-actions">
+              <ThemeToggleButton
+                theme={theme}
+                onToggle={() => handleChangeTheme(theme === "light" ? "dark" : "light")}
+              />
+              <a
+                href={buildStudioUrl({
+                  tab,
+                  section: settingsSection,
+                  shim: selectedShimId,
+                  mode: shimMode,
+                  popout: false,
+                })}
+                className="cs-link-btn"
+              >
+                Main window
+              </a>
+            </div>
+          </header>
+        ) : (
+          !canEdit && (
             <div className="cs-top-bars">
               <div className="cs-banner-readonly">
                 <span>
@@ -544,9 +502,8 @@ function StudioShellInner(
                 )}
               </div>
             </div>
-          )}
-        </>
-      )}
+          )
+        )}
 
       {tab === "runs" &&
         (runsData ? (
@@ -620,9 +577,12 @@ function StudioShellInner(
 
       {!popout && (
         <footer className="cs-footer">
-          <span>
-            ShimShimma · Cloud connector ·{" "}
-            {runtimeMode === "aistudio" ? "AI Studio (Firestore)" : "AWS Amplify Gen 3"}
+          <span className="cs-footer-brand">
+            <BrandEmblem size={18} />
+            <span>
+              ShimShimma · Cloud connector ·{" "}
+              {runtimeMode === "aistudio" ? "AI Studio (Firestore)" : "AWS Amplify Gen 3"}
+            </span>
           </span>
           <Link href="/privacy">Privacy</Link>
         </footer>
@@ -639,7 +599,8 @@ function StudioShellInner(
           }}
         />
       )}
-    </main>
+      </main>
+    </>
   );
 }
 

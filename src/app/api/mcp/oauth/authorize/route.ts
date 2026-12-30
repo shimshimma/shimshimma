@@ -2,7 +2,7 @@
 // Authorization, sign-in, forced password change, and consent page for ShimShimma Connector.
 // Uses Amazon Cognito Hosted UI when COGNITO_* env vars are configured, or
 // falls back to OPERATOR_AUTH_PASSWORD / shimshimma_session (including forced password updates).
-// Pure inline-styled Signal Cobalt + Slate HTML with zero client scripts (strict CSP-safe).
+// Pure inline-styled warm ShimShimma HTML with zero client scripts (strict CSP-safe).
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { pool } from "@/aws/db";
@@ -72,25 +72,28 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, "&#39;");
 }
 
+const WEDGE_MARK_SVG = `<svg viewBox="0 0 36 28" width="26" height="20" fill="none" aria-hidden="true"><path d="M2 24L32 5L34 24H2Z" fill="#e65c24" stroke="#191614" stroke-width="2.5" stroke-linejoin="round"/><path d="M10 19H31M16 14.5H31.5M22 10H32" stroke="#191614" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+
 const SHARED_AUTH_STYLES = `
-  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; background: #eceff3; color: #0f172a; display: grid; place-items: center; min-height: 100vh; padding: 24px; box-sizing: border-box; }
-  main { width: 100%; max-width: 440px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 28px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06); }
-  .eyebrow { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: #4b5563; margin-bottom: 6px; }
-  h1 { margin: 0 0 8px; font-weight: 600; font-size: 24px; letter-spacing: -0.02em; color: #0f172a; }
-  p { margin: 0 0 16px; color: #334155; font-size: 14px; line-height: 1.5; }
-  .hint { background: #e2e7ee; border: 1px solid #cbd5e1; border-radius: 7px; padding: 10px 12px; color: #0f172a; font-size: 13px; }
-  .warn { background: #fef3c7; border: 1px solid #f59e0b; border-radius: 7px; padding: 10px 12px; color: #92400e; font-size: 13px; margin-bottom: 14px; }
-  .err { background: #fee2e2; border: 1px solid #fca5a5; color: #b91c1c; border-radius: 7px; padding: 10px 12px; font-size: 13px; margin-bottom: 14px; }
-  .rules { margin: 0 0 14px; padding: 10px 12px 10px 26px; background: #f5f7fa; border: 1px solid #cbd5e1; border-radius: 7px; color: #334155; font-size: 12.5px; line-height: 1.6; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; background-color: #f6eedb; background-image: radial-gradient(rgba(25, 22, 20, 0.05) 1px, transparent 1px); background-size: 16px 16px; color: #191614; display: grid; place-items: center; min-height: 100vh; padding: 24px; box-sizing: border-box; }
+  main { width: 100%; max-width: 440px; background: #fffdf7; border: 1px solid #ddd0b6; border-radius: 12px; padding: 28px; box-shadow: 0 1px 2px rgba(25, 22, 20, 0.07); }
+  .brand { display: flex; align-items: center; gap: 9px; margin-bottom: 10px; }
+  .eyebrow { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: #6b5f52; }
+  h1 { margin: 0 0 8px; font-weight: 600; font-size: 24px; letter-spacing: -0.02em; color: #191614; }
+  p { margin: 0 0 16px; color: #473f36; font-size: 14px; line-height: 1.5; }
+  .hint { background: #ece0c4; border: 1px solid #ddd0b6; border-radius: 7px; padding: 10px 12px; color: #191614; font-size: 13px; }
+  .warn { background: #fef4d3; border: 1px solid #f3c94c; border-radius: 7px; padding: 10px 12px; color: #9a5b08; font-size: 13px; margin-bottom: 14px; }
+  .err { background: #fde8e6; border: 1px solid #f2b8b5; color: #b42318; border-radius: 7px; padding: 10px 12px; font-size: 13px; margin-bottom: 14px; }
+  .rules { margin: 0 0 14px; padding: 10px 12px 10px 26px; background: #fbf5e6; border: 1px solid #ddd0b6; border-radius: 7px; color: #473f36; font-size: 12.5px; line-height: 1.6; }
   form { display: grid; gap: 12px; }
-  label { display: grid; gap: 5px; font-size: 13px; font-weight: 500; color: #0f172a; }
-  input, select { width: 100%; box-sizing: border-box; padding: 9px 11px; border: 1px solid #94a3b8; border-radius: 7px; background: #ffffff; font-size: 14px; color: #0f172a; }
-  input:focus { outline: 2px solid #1d4ed8; outline-offset: 1px; border-color: #1d4ed8; }
+  label { display: grid; gap: 5px; font-size: 13px; font-weight: 500; color: #191614; }
+  input, select { width: 100%; box-sizing: border-box; padding: 9px 11px; border: 1px solid #bfae8e; border-radius: 7px; background: #fffdf7; font-size: 14px; color: #191614; }
+  input:focus { outline: 2px solid #c94a17; outline-offset: 1px; border-color: #c94a17; }
   .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
-  button { padding: 9px 16px; border-radius: 7px; font-size: 13.5px; font-weight: 600; cursor: pointer; border: 1px solid #94a3b8; background: #ffffff; color: #0f172a; min-height: 40px; }
-  button.primary { background: #1d4ed8; border-color: #1d4ed8; color: #ffffff; }
-  button.primary:hover { background: #1e40af; border-color: #1e40af; }
-  .meta { margin-top: 14px; font-size: 12px; color: #4b5563; word-break: break-all; }
+  button { padding: 9px 16px; border-radius: 7px; font-size: 13.5px; font-weight: 600; cursor: pointer; border: 1px solid #bfae8e; background: #fffdf7; color: #191614; min-height: 40px; }
+  button.primary { background: #c94a17; border-color: #c94a17; color: #fffdf7; }
+  button.primary:hover { background: #a93c11; border-color: #a93c11; }
+  .meta { margin-top: 14px; font-size: 12px; color: #6b5f52; word-break: break-all; }
 `;
 
 function renderConsentPage(params: {
@@ -131,14 +134,14 @@ function renderConsentPage(params: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Sign in — ShimShimma Connector</title>
+  <title>Sign in — Shim Shimma</title>
   <style>${SHARED_AUTH_STYLES}</style>
 </head>
 <body>
   <main>
-    <div class="eyebrow">ShimShimma Connector</div>
+    <div class="brand">${WEDGE_MARK_SVG}<div class="eyebrow">Shim Shimma</div></div>
     <h1>Connect ${escapeHtml(params.clientName)}</h1>
-    <p>Sign in to grant access to your ShimShimma tools according to your workspace permissions.</p>
+    <p>Sign in to grant access to your Shim Shimma tools according to your workspace permissions.</p>
     ${forceHint}
     ${errBlock}
     <form method="POST" action="/api/mcp/oauth/authorize">
@@ -196,12 +199,12 @@ function renderPasswordChangePage(params: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Change Password — ShimShimma Connector</title>
+  <title>Change Password — Shim Shimma</title>
   <style>${SHARED_AUTH_STYLES}</style>
 </head>
 <body>
   <main>
-    <div class="eyebrow">ShimShimma Connector · Security Update</div>
+    <div class="brand">${WEDGE_MARK_SVG}<div class="eyebrow">Shim Shimma · Security Update</div></div>
     <h1>Set a new password</h1>
     <p>Update your temporary password before connecting <strong>${escapeHtml(params.clientName)}</strong>.</p>
     ${errBlock}

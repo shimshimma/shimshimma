@@ -20,7 +20,6 @@ export {
 export {
   approveHeldJobAction,
   delegateTaskAction,
-  getSignedArtifactLinkAction,
   rejectHeldJobAction,
 } from "./delegation";
 export {

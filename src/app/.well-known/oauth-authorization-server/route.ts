@@ -39,6 +39,7 @@ export async function GET(request: Request) {
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["none"],
       scopes_supported: oauthSettings.scopes_supported,
+      service_documentation: "https://shimshimma.github.io/",
     },
     { headers: { ...CORS_HEADERS, "Cache-Control": "no-store" } },
   );

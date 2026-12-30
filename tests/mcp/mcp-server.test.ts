@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { normalizeClientIdAlias } from "@/core/envelope-normalizer";
 import { validateShimSecretsPolicy } from "@/runtime/js-runner";
@@ -213,11 +215,25 @@ describe("mcp streamable http json-rpc server", () => {
     );
     assert.equal(init.status, 200);
     const initResult = init.body?.result as {
-      serverInfo: { name: string };
+      serverInfo: { name: string; title: string };
       capabilities: { tools?: unknown; prompts?: unknown };
       instructions?: string;
     };
     assert.equal(initResult.serverInfo.name, "shimshimma");
+    assert.equal(initResult.serverInfo.title, "Shim Shimma");
+
+    const prmRoute = fs.readFileSync(
+      path.join(process.cwd(), "src/app/.well-known/oauth-protected-resource/route.ts"),
+      "utf8",
+    );
+    assert.ok(prmRoute.includes('resource_name: "Shim Shimma"'));
+    assert.ok(prmRoute.includes('resource_documentation: "https://shimshimma.github.io/"'));
+
+    const asRoute = fs.readFileSync(
+      path.join(process.cwd(), "src/app/.well-known/oauth-authorization-server/route.ts"),
+      "utf8",
+    );
+    assert.ok(asRoute.includes('service_documentation: "https://shimshimma.github.io/"'));
     assert.ok(initResult.capabilities.prompts);
     assert.ok(initResult.instructions?.includes("list_tasks"));
     assert.ok(initResult.instructions?.includes("passthrough"));

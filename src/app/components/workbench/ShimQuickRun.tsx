@@ -80,7 +80,6 @@ export default function ShimQuickRun({
   onSplitPercentChange,
 }: {
   shim: InstalledShim;
-  defaultOpen?: boolean;
   layoutMode?: "split" | "stack";
   splitPercent?: number;
   onSplitPercentChange?: (pct: number) => void;

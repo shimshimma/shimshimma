@@ -2299,6 +2299,7 @@ export async function handleMcpJsonRpcMessage(
           },
           serverInfo: {
             name: "shimshimma",
+            title: "Shim Shimma",
             version: "1.0.0",
           },
           instructions: MCP_SERVER_INSTRUCTIONS,

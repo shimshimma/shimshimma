@@ -67,11 +67,11 @@ _(AI Generated)_
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | Stack, runtime modes (`amplify` default / `aistudio`), repository map, all 16 HTTP routes, MCP tools/resources/prompts, 3-pace task model, 8-shim catalog, tiers, quarantine & spend controls |
 | [docs/auth-and-database.md](docs/auth-and-database.md) | Cognito-default Studio sign-in, optional single-URL `/api/mcp` step-up OAuth, Cognito AuthN vs Postgres AuthZ, single flattened v1 migration (14 RLS-protected tables), and Cloud Firestore sync |
-| [docs/deploy-amplify.md](docs/deploy-amplify.md) | AWS Amplify Gen 3 setup, `npm run configure`, S3/Bedrock integrations, complete env var & secret reference, Cognito URLs, deploy, logs & smoke tests |
+| [docs/deploy-amplify.md](docs/deploy-amplify.md) | AWS Amplify Gen 3 setup, `npm run configure`, S3/Bedrock integrations, complete env var & secret reference, Cognito setup & OAuth user provisioning, deploy, logs & smoke tests |
 | [docs/local-development.md](docs/local-development.md) | Running in AI Studio mode (port 3000, zero Postgres required, Cloud Firestore sync) or Amplify/Postgres mode, verification commands (`npm run lint:rules`) & clean-room `.env` rule |
 | [docs/coding-practices.md](docs/coding-practices.md) | Lazy DB pool, client/server boundary, HSTS/CSP/Edge middleware, 4-way shim parity, `node:vm` sandbox, anti-regression guards, forking & MITNC-1.0 rules |
 
-Additional repo guides: [AGENTS.md](AGENTS.md) · [SECURITY.md](docs/SECURITY.md) · [CHANGELOG.md](docs/CHANGELOG.md)
+Additional repo guides: [Documentation Site (shimshimma.github.io)](https://shimshimma.github.io/) · [AGENTS.md](AGENTS.md) · [SECURITY.md](docs/SECURITY.md) · [CHANGELOG.md](docs/CHANGELOG.md)
 
 ### Runtime Modes, Optional OAuth & Cloud Firestore
 
@@ -94,3 +94,5 @@ npm run verify
 aws amplifygen3 deploy                                   # preview (default)
 aws amplifygen3 deploy -e production --region us-east-1  # confirm before running
 ```
+
+After deploying with Cognito enabled, [create your OAuth users and set permanent passwords](docs/deploy-amplify.md#create-oauth-users--set-permanent-passwords) using the AWS Cognito Users API (`aws cognito-idp admin-create-user`, `admin-add-user-to-group`, and `admin-set-user-password --permanent`) so accounts move from `FORCE_CHANGE_PASSWORD` to `CONFIRMED`.

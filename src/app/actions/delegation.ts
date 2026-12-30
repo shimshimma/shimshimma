@@ -5,10 +5,6 @@ import { revalidatePath } from "next/cache";
 import { ulid } from "ulid";
 import { approveHeldJob, rejectHeldJob } from "@/core/delegation";
 import { processEnvelope } from "@/core/envelope-processor";
-import {
-  isOperatorAuthConfigured,
-  signArtifactDownloadToken,
-} from "@/core/operator-auth";
 import { authorizeAction, type ActionResult } from "./shared";
 
 const JOB_ID_RE = /^job_[0-9A-Za-z_-]{6,64}$/;
@@ -134,29 +130,6 @@ export async function delegateTaskAction(input: {
       ok: true,
       jobId,
       message: `Delegated ${jobId ?? reqId} → ${targetClientId} (${input.actionType}${input.targetAction?.trim() ? `:${input.targetAction.trim()}` : ""}).`,
-    };
-  });
-}
-
-export async function getSignedArtifactLinkAction(input: {
-  artifactId: string;
-}): Promise<{ ok: boolean; url?: string; message?: string }> {
-  return authorizeAction("Failed to create download link.", async () => {
-    const id = input.artifactId.trim();
-    if (!/^art_[0-9A-Za-z_-]{6,64}$/.test(id)) {
-      return { ok: false, message: "Invalid file ID." };
-    }
-    const basePath = `/api/artifacts/${id}/download`;
-    if (!isOperatorAuthConfigured()) {
-      return { ok: true, url: basePath };
-    }
-    const token = signArtifactDownloadToken(id, 3600);
-    if (!token) {
-      return { ok: true, url: basePath };
-    }
-    return {
-      ok: true,
-      url: `${basePath}?exp=${token.exp}&sig=${encodeURIComponent(token.sig)}`,
     };
   });
 }

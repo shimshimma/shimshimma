@@ -118,6 +118,54 @@ When enabling Amazon Cognito authentication (default for both Studio sign-in and
 - **Sign-out URL:** `https://<your-origin>/`
 - **Groups matching default `public.oauth_principals` rows:** `shim-viewer`, `shim-free`, `shim-paid`, `shim-protected`, `shim-admin` (`shim-admin` unlocks Studio management).
 
+### Create OAuth Users & Set Permanent Passwords
+
+Use the AWS Cognito Users API (`aws cognito-idp`) to provision users, assign their RBAC group, and replace each user's expiring temporary password with a permanent password so they start in `CONFIRMED` status:
+
+1. **Create the RBAC groups** in your User Pool (at minimum `shim-admin`, plus any of `shim-viewer`, `shim-free`, `shim-paid`, `shim-protected` you plan to assign):
+   ```bash
+   aws cognito-idp create-group \
+     --user-pool-id <USER_POOL_ID> \
+     --region us-east-1 \
+     --group-name shim-admin
+   ```
+
+2. **Create each OAuth user** (`--message-action SUPPRESS` skips sending a temporary-password email):
+   ```bash
+   aws cognito-idp admin-create-user \
+     --user-pool-id <USER_POOL_ID> \
+     --region us-east-1 \
+     --username <user@example.com> \
+     --user-attributes Name=email,Value=<user@example.com> Name=email_verified,Value=true \
+     --message-action SUPPRESS
+   ```
+
+3. **Assign the user to a group** (`shim-admin` for Studio management and full MCP access, or `shim-free` / `shim-paid` / `shim-protected` / `shim-viewer` for scoped clients):
+   ```bash
+   aws cognito-idp admin-add-user-to-group \
+     --user-pool-id <USER_POOL_ID> \
+     --region us-east-1 \
+     --username <user@example.com> \
+     --group-name shim-admin
+   ```
+
+4. **Convert the temporary password to a permanent password** using `AdminSetUserPassword` (`--permanent`). Newly created Cognito users start in `FORCE_CHANGE_PASSWORD` status with an expiring temporary password; `--permanent` moves them directly to `CONFIRMED` so OAuth and Studio sign-in work immediately without a forced password-change prompt:
+   ```bash
+   aws cognito-idp admin-set-user-password \
+     --user-pool-id <USER_POOL_ID> \
+     --region us-east-1 \
+     --username <user@example.com> \
+     --password '<STRONG_PASSWORD>' \
+     --permanent
+   ```
+   - Keep the password in single quotes so shell characters such as `!` or `$` are passed literally, and ensure it satisfies the pool password policy (default: at least 8 characters with uppercase, lowercase, a number, and a symbol).
+   - If your pool assigns UUID usernames (`sub`), look up the exact `Username` and confirm every user now shows `"UserStatus": "CONFIRMED"` and `"Enabled": true`:
+     ```bash
+     aws cognito-idp list-users \
+       --user-pool-id <USER_POOL_ID> \
+       --region us-east-1
+     ```
+
 ## Deploy, Monitor & Smoke Test
 
 Always verify locally first, then deploy (`-e production` **requires explicit user confirmation**):

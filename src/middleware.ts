@@ -137,14 +137,19 @@ export function middleware(request: NextRequest) {
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>ShimShimma — Paused</title>
   <style>
-    body { margin: 0; font-family: ui-sans-serif, system-ui, sans-serif; background: #eceff3; color: #0f172a; display: grid; place-items: center; min-height: 100vh; padding: 24px; }
-    main { max-width: 460px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 12px; padding: 32px; text-align: center; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06); }
-    h1 { margin: 0 0 10px; font-size: 24px; font-weight: 600; color: #0f172a; }
-    p { margin: 0; color: #334155; line-height: 1.55; }
+    body { margin: 0; font-family: ui-sans-serif, system-ui, sans-serif; background-color: #f6eedb; background-image: radial-gradient(rgba(25, 22, 20, 0.05) 1px, transparent 1px); background-size: 16px 16px; color: #191614; display: grid; place-items: center; min-height: 100vh; padding: 24px; }
+    main { max-width: 460px; background: #fffdf7; border: 1px solid #ddd0b6; border-radius: 12px; padding: 32px; text-align: center; box-shadow: 0 1px 2px rgba(25, 22, 20, 0.07); }
+    .mark { margin: 0 auto 14px; display: block; }
+    h1 { margin: 0 0 10px; font-size: 24px; font-weight: 600; color: #191614; }
+    p { margin: 0; color: #473f36; line-height: 1.55; }
   </style>
 </head>
 <body>
   <main>
+    <svg class="mark" viewBox="0 0 36 28" width="36" height="28" fill="none" aria-hidden="true">
+      <path d="M2 24L32 5L34 24H2Z" fill="#e65c24" stroke="#191614" stroke-width="2.5" stroke-linejoin="round" />
+      <path d="M10 19H31M16 14.5H31.5M22 10H32" stroke="#191614" stroke-width="1.8" stroke-linecap="round" />
+    </svg>
     <h1>ShimShimma is paused</h1>
     <p>This workspace is temporarily paused. Your data and connected files remain intact.</p>
   </main>
@@ -183,7 +188,9 @@ export function middleware(request: NextRequest) {
       pathname.startsWith("/.well-known/oauth-") ||
       pathname.startsWith("/_next/") ||
       pathname.startsWith("/vendor/") ||
-      pathname === "/favicon.ico";
+      pathname === "/favicon.ico" ||
+      pathname === "/favicon.svg" ||
+      pathname === "/shimmy-lab.webp";
 
     // Signed artifact URLs and session cookies are verified in the Node route handler
     const isSignedArtifactReq =

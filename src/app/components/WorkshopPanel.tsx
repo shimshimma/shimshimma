@@ -289,25 +289,21 @@ export default function WorkshopPanel({
     });
   };
 
-  const handleCopyPrompt = async (shim: InstalledShim, taskName: string) => {
+  const copyTaskSnippet = async (
+    kind: "prompt" | "mcp",
+    shim: InstalledShim,
+    taskName: string,
+  ) => {
     const inputs = extractExampleInputsObject(shim.manifest_json, taskName);
-    const text = buildChatPromptExample({ shimName: shim.shim_name, taskName, inputs });
+    const text =
+      kind === "prompt"
+        ? buildChatPromptExample({ shimName: shim.shim_name, taskName, inputs })
+        : buildMcpSubmitTaskPayload({ shimName: shim.shim_name, taskName, inputs });
+    const setCopied = kind === "prompt" ? setCopiedPromptTask : setCopiedMcpTask;
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedPromptTask(taskName);
-      setTimeout(() => setCopiedPromptTask(null), 1800);
-    } catch {
-      setBanner({ ok: false, message: "Clipboard isn't available in this browser context." });
-    }
-  };
-
-  const handleCopyMcpPayload = async (shim: InstalledShim, taskName: string) => {
-    const inputs = extractExampleInputsObject(shim.manifest_json, taskName);
-    const text = buildMcpSubmitTaskPayload({ shimName: shim.shim_name, taskName, inputs });
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedMcpTask(taskName);
-      setTimeout(() => setCopiedMcpTask(null), 1800);
+      setCopied(taskName);
+      setTimeout(() => setCopied(null), 1800);
     } catch {
       setBanner({ ok: false, message: "Clipboard isn't available in this browser context." });
     }
@@ -607,14 +603,14 @@ export default function WorkshopPanel({
                       <button
                         type="button"
                         className="cs-btn cs-btn-quiet"
-                        onClick={() => void handleCopyPrompt(resolvedShim, selectedPrimaryTask)}
+                        onClick={() => void copyTaskSnippet("prompt", resolvedShim, selectedPrimaryTask)}
                       >
                         {copiedPromptTask === selectedPrimaryTask ? "Prompt copied" : "Copy prompt"}
                       </button>
                       <button
                         type="button"
                         className="cs-btn cs-btn-quiet"
-                        onClick={() => void handleCopyMcpPayload(resolvedShim, selectedPrimaryTask)}
+                        onClick={() => void copyTaskSnippet("mcp", resolvedShim, selectedPrimaryTask)}
                       >
                         {copiedMcpTask === selectedPrimaryTask ? "JSON copied" : "Copy JSON"}
                       </button>
@@ -755,14 +751,14 @@ export default function WorkshopPanel({
                               <button
                                 type="button"
                                 className="cs-btn cs-btn-quiet"
-                                onClick={() => void handleCopyPrompt(resolvedShim, t.name)}
+                                onClick={() => void copyTaskSnippet("prompt", resolvedShim, t.name)}
                               >
                                 {copiedPromptTask === t.name ? "Copied" : "Copy prompt"}
                               </button>
                               <button
                                 type="button"
                                 className="cs-btn cs-btn-quiet"
-                                onClick={() => void handleCopyMcpPayload(resolvedShim, t.name)}
+                                onClick={() => void copyTaskSnippet("mcp", resolvedShim, t.name)}
                               >
                                 {copiedMcpTask === t.name ? "Copied" : "Request JSON"}
                               </button>

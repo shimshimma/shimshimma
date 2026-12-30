@@ -22,6 +22,7 @@ import {
 } from "@/core/ui-labels";
 import type { HealthCheckItem } from "@/core/workspace-status";
 import AssetsLibrary from "./AssetsLibrary";
+import { ShimmyAvatar } from "./BrandMarks";
 import HtmlArtifactPreview from "./HtmlArtifactPreview";
 import type { SettingsSectionId } from "./StudioShell";
 import { notifyStudioRefresh } from "./useStudioSync";
@@ -609,6 +610,9 @@ export default function HomeDesk({
           </div>
         ) : visibleRuns.length === 0 ? (
           <div className="cs-empty">
+            {runsData.runs.length === 0 && (
+              <ShimmyAvatar size={64} decorative className="cs-empty-mascot" />
+            )}
             <div className="cs-empty-heading">
               {runsData.runs.length === 0
                 ? "No runs recorded yet"

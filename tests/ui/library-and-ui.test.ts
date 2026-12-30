@@ -151,30 +151,36 @@ describe("ui formatting, canonical companions, MCP templates & anti-slop CSS gua
     assert.ok(prompt.startsWith("Use ShimShimma to run playwright.record_url"));
   });
 
-  it("keeps app/globals.css on the Pass 4 high-contrast Signal Cobalt palette and free of legacy tokens", () => {
+  it("keeps app/globals.css on the warm ShimShimma palette and free of legacy or dead classes", () => {
     const css = fs.readFileSync(path.join(process.cwd(), "src", "app", "globals.css"), "utf-8").toLowerCase();
     for (const banned of [
       "#0b1020",
       "#111933",
       "#223055",
       "#38bdf8",
-      "#f6f3ec",
-      "#fffcf7",
-      "#c84b31",
-      "radial-gradient",
+      "#eceff3",
+      "#1d4ed8",
       ".cs-pdf-sheet",
       ".cs-photo-motif",
       ".cs-waveform",
       ".cs-share-strip",
+      ".cs-maker-shell",
+      ".cs-starter-card",
+      ".cs-preview-md",
+      ".cs-settings-layout",
+      ".cs-drawer-backdrop",
     ]) {
-      assert.ok(!css.includes(banned), `Unexpected legacy style token '${banned}' in app/globals.css`);
+      assert.ok(!css.includes(banned), `Unexpected legacy or dead style token '${banned}' in app/globals.css`);
     }
-    assert.ok(css.includes("--paper: #eceff3"));
-    assert.ok(css.includes("--surface: #ffffff"));
-    assert.ok(css.includes("--accent: #1d4ed8"));
-    assert.ok(css.includes("--paper: #0b0f14"));
-    assert.ok(css.includes("--ink-3: #94a3b8"), "Dark mode --ink-3 must meet WCAG AA (#94a3b8)");
-    assert.ok(css.includes("--sage-ink: #0b0f14"), "Dark mode .cs-btn-ok must use high-contrast --sage-ink");
+    assert.ok(css.includes("--paper: #f6eedb"));
+    assert.ok(css.includes("--surface: #fffdf7"));
+    assert.ok(css.includes("--shim-orange: #e65c24"));
+    assert.ok(css.includes("--gold: #f3c94c"));
+    assert.ok(css.includes("--teal: #1d9a84"));
+    assert.ok(css.includes("--accent: #c94a17"));
+    assert.ok(css.includes("--paper: #161311"));
+    assert.ok(css.includes("--ink-3: #a69986"), "Dark mode --ink-3 must meet WCAG AA (#a69986)");
+    assert.ok(css.includes("--sage-ink: #161311"), "Dark mode .cs-btn-ok must use high-contrast --sage-ink");
     assert.ok(css.includes("data-theme=\"dark\""));
   });
 
@@ -254,11 +260,20 @@ describe("ui formatting, canonical companions, MCP templates & anti-slop CSS gua
     assert.ok(quickLookSrc.includes('"VIDEO"'));
     assert.ok(assetsLibSrc.includes('aria-modal="true"'));
 
-    // Zero inline style sprawl in playgrounds, privacy, and error boundary
+    // Zero inline style sprawl in playgrounds, auth forms, privacy, and error boundary
     for (const file of ["PlaywrightPlayground.tsx"]) {
       const src = fs.readFileSync(path.join(process.cwd(), "src", "app", "components", "workbench", file), "utf-8");
       assert.ok(!src.includes("style={{"), `${file} must not contain inline style={{...}}`);
     }
+    for (const file of ["SignInModal.tsx", "OperatorAuthForm.tsx"]) {
+      const src = fs.readFileSync(path.join(process.cwd(), "src", "app", "components", file), "utf-8");
+      assert.ok(!src.includes("style={{"), `${file} must not contain inline style={{...}}`);
+    }
+    const connLoginSrc = fs.readFileSync(
+      path.join(process.cwd(), "src", "app", "connector", "login", "ConnectorLoginClient.tsx"),
+      "utf-8",
+    );
+    assert.ok(!connLoginSrc.includes("style={{"), "ConnectorLoginClient.tsx must not contain inline style={{...}}");
     assert.ok(!privacySrc.includes("style={{"), "app/privacy/page.tsx must not contain inline styles");
     assert.ok(!privacySrc.includes("(`/api/mcp`)"), "app/privacy/page.tsx must use <code> instead of raw backticks");
     assert.ok(!boundarySrc.includes("style={{"), "FirebaseErrorBoundary must not contain inline styles");

@@ -31,6 +31,8 @@ export async function GET(request: Request) {
   return NextResponse.json(
     {
       resource: `${origin}/api/mcp`,
+      resource_name: "Shim Shimma",
+      resource_documentation: "https://shimshimma.github.io/",
       authorization_servers: [origin],
       scopes_supported: oauthSettings.scopes_supported,
       bearer_methods_supported: ["header"],

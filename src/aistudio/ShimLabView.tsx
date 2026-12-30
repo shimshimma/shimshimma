@@ -12,7 +12,7 @@ import {
 } from "react";
 import { reloadLabShimsAction, runLabShimAction } from "@/app/actions";
 import { localizeHtmlForPreview } from "@/app/components/HtmlArtifactPreview";
-import { BrandEmblem } from "@/app/components/SignInModal";
+import { BrandEmblem, ShimmyAvatar, ThemeToggleButton } from "@/app/components/BrandMarks";
 import type { LabRunOutput, LabRunResult, LabShimEntry } from "@/aistudio/lab";
 import {
   buildMcpSubmitTaskPayload,
@@ -334,9 +334,12 @@ export default function ShimLabView({
     <div className="cs-lab-shell">
       <header className="cs-lab-header">
         <div className="cs-lab-brand">
-          <BrandEmblem />
+          <BrandEmblem size={28} />
           <span className="cs-wordmark">
-            Shim<em>Shimma</em>
+            <span className="cs-wordmark-text">
+              <span>Shim</span>
+              <em>Shimma</em>
+            </span>
           </span>
           <span className="cs-lab-badge">Lab</span>
         </div>
@@ -374,14 +377,7 @@ export default function ShimLabView({
               Download .zip
             </a>
           )}
-          <button
-            type="button"
-            className="cs-btn cs-btn-compact"
-            onClick={toggleTheme}
-            aria-label="Toggle color theme"
-          >
-            {theme === "dark" ? "Light" : "Dark"}
-          </button>
+          <ThemeToggleButton theme={theme} onToggle={toggleTheme} />
         </div>
       </header>
 
@@ -397,14 +393,17 @@ export default function ShimLabView({
         ) : (
           <>
             <section className="cs-lab-intro">
-              <div className="cs-lab-intro-text">
-                <h1 className="cs-lab-title">
-                  {friendlyShimName(selectedShim.name)}{" "}
-                  <span className="cs-meta">v{selectedShim.version}</span>
-                </h1>
-                {selectedShim.description && (
-                  <p className="cs-meta cs-mb-0">{selectedShim.description}</p>
-                )}
+              <div className="cs-lab-intro-brand">
+                <ShimmyAvatar size={44} decorative />
+                <div className="cs-lab-intro-text">
+                  <h1 className="cs-lab-title">
+                    {friendlyShimName(selectedShim.name)}{" "}
+                    <span className="cs-meta">v{selectedShim.version}</span>
+                  </h1>
+                  {selectedShim.description && (
+                    <p className="cs-meta cs-mb-0">{selectedShim.description}</p>
+                  )}
+                </div>
               </div>
               <div className="cs-lab-hint">
                 Edit <code>shims/{selectedShim.slug}/</code> in AI Studio Build, then{" "}
