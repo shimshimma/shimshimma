@@ -6,7 +6,6 @@ import { executeAiStudioQuery, resetAiStudioStateForTests } from "@/aistudio/sto
 import { extensionForContentType } from "@/aws/s3";
 import { precheckJsShimSource } from "@/runtime/js-runner";
 import { handleMcpJsonRpcMessage } from "@/mcp/server";
-import { getSupportedTiersForShim, resolveShimTaskTier } from "@/runtime/tiers";
 import { classifyTaskPace } from "@/core/task-pace";
 import { UploadShimManifestSchema } from "@/core/zod-schemas";
 
@@ -66,14 +65,9 @@ describe("claymation shim manifest, sandbox, and metadata", () => {
     assert.equal(precheck.ok, true, precheck.ok ? undefined : precheck.errors.join("; "));
   });
 
-  it("registers claymation pace, dual-tier routing, and backup file extensions", () => {
+  it("registers claymation pace and backup file extensions", () => {
     assert.equal(classifyTaskPace({ shimName: "claymation", taskName: "generate_model" }).pace, "medium");
     assert.equal(classifyTaskPace({ shimName: "claymation", taskName: "build_model" }).pace, "fast");
-    assert.deepEqual(getSupportedTiersForShim("claymation"), { free: true, paid: true });
-    assert.equal(resolveShimTaskTier({ shimName: "claymation", taskName: "skill_guide", inputs: {} }), "free");
-    assert.equal(resolveShimTaskTier({ shimName: "claymation", taskName: "build_model", inputs: {} }), "free");
-    assert.equal(resolveShimTaskTier({ shimName: "claymation", taskName: "generate_model", inputs: { model: "google/gemini-2.5-flash" } }), "paid");
-    assert.equal(resolveShimTaskTier({ shimName: "claymation", taskName: "generate_model", inputs: { model: "meta-llama/llama-4-maverick:free" } }), "free");
     assert.equal(extensionForContentType("text/html; charset=utf-8"), "html");
     assert.equal(extensionForContentType("text/javascript; charset=utf-8"), "mjs");
   });

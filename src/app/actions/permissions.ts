@@ -9,14 +9,17 @@ import {
   upsertOAuthSettings,
   upsertShimPermission,
 } from "@/mcp/permissions-store";
-import type {
-  McpRole,
-  OAuthPrincipalMatchType,
-  ShimAccessClass,
+import {
+  serializeOAuthRedirectOriginEntries,
+  type McpRole,
+  type OAuthPrincipalMatchType,
+  type OAuthRedirectOriginEntry,
+  type ShimAccessClass,
 } from "@/mcp/policy";
 import { authorizeAction, type ActionResult } from "./shared";
+import { logInfo } from "@/core/logger";
 
-const VALID_ROLES = new Set<McpRole>(["anonymous", "viewer", "free", "paid", "protected", "admin"]);
+const VALID_ROLES = new Set<McpRole>(["anonymous", "viewer", "member", "protected", "admin"]);
 const VALID_ACCESS = new Set<ShimAccessClass>(["open", "protected", "disabled"]);
 const VALID_MATCH_TYPES = new Set<OAuthPrincipalMatchType>(["email", "sub", "group", "default", "anonymous"]);
 
@@ -33,7 +36,6 @@ export async function updateShimPermissionAction(input: {
   shimName: string;
   accessClass: ShimAccessClass;
   minRole: McpRole;
-  paidMinRole: McpRole;
   allowAnonymous?: boolean;
   requiredScopes?: string | string[];
   notes?: string | null;
@@ -44,7 +46,7 @@ export async function updateShimPermissionAction(input: {
     if (!VALID_ACCESS.has(input.accessClass)) {
       return { ok: false, message: "Invalid access class." };
     }
-    if (!VALID_ROLES.has(input.minRole) || !VALID_ROLES.has(input.paidMinRole)) {
+    if (!VALID_ROLES.has(input.minRole)) {
       return { ok: false, message: "Invalid role." };
     }
     const saved = await upsertShimPermission({
@@ -52,13 +54,20 @@ export async function updateShimPermissionAction(input: {
       shimName,
       accessClass: input.accessClass,
       minRole: input.minRole,
-      paidMinRole: input.paidMinRole,
       allowAnonymous: Boolean(input.allowAnonymous),
       requiredScopes: parseList(input.requiredScopes),
       notes: input.notes?.trim() || null,
       updatedBy: "operator",
     });
     revalidatePath("/");
+    logInfo("admin.permissions.updated", {
+      component: "admin.permissions",
+      target: "shim_permission",
+      shim: saved.shim_name,
+      access_class: saved.access_class,
+      min_role: saved.min_role,
+      allow_anonymous: saved.allow_anonymous,
+    });
     return {
       ok: true,
       message: `Saved MCP access for ${saved.shim_name}: ${saved.access_class}${saved.allow_anonymous ? " (no-auth allowed)" : ""} (min role: ${saved.min_role}).`,
@@ -109,6 +118,13 @@ export async function upsertOAuthPrincipalAction(input: {
       updatedBy: "operator",
     });
     revalidatePath("/");
+    logInfo("admin.permissions.updated", {
+      component: "admin.permissions",
+      target: "oauth_principal",
+      match_type: saved.match_type,
+      role: saved.role,
+      enabled: saved.enabled,
+    });
     return {
       ok: true,
       message: `Saved ${saved.match_type} rule for '${saved.match_value}' (${saved.role}).`,
@@ -124,6 +140,7 @@ export async function deleteOAuthPrincipalAction(input: {
     if (!id) return { ok: false, message: "Principal ID is required." };
     await deleteOAuthPrincipal("default", id);
     revalidatePath("/");
+    logInfo("admin.permissions.updated", { component: "admin.permissions", target: "oauth_principal_deleted", principal_id: id });
     return { ok: true, message: "Removed permission rule." };
   });
 }
@@ -150,6 +167,13 @@ export async function updateOAuthClientAction(input: {
       notes: input.notes?.trim() || null,
     });
     revalidatePath("/");
+    logInfo("admin.permissions.updated", {
+      component: "admin.permissions",
+      target: "oauth_client",
+      client_id: clientId,
+      enabled: Boolean(input.enabled),
+      max_role: input.maxRole,
+    });
     return {
       ok: true,
       message: `Updated OAuth client (${input.enabled ? "enabled" : "disabled"}, max role: ${input.maxRole}).`,
@@ -165,27 +189,38 @@ export async function deleteOAuthClientAction(input: {
     if (!clientId) return { ok: false, message: "Client ID is required." };
     await deleteOAuthClient("default", clientId);
     revalidatePath("/");
+    logInfo("admin.permissions.updated", { component: "admin.permissions", target: "oauth_client_deleted", client_id: clientId });
     return { ok: true, message: "Removed OAuth client record." };
   });
 }
 
 export async function updateOAuthSettingsAction(input: {
-  allowedRedirectOrigins: string | string[];
+  allowedRedirectOrigins?: string | string[];
+  allowedRedirectOriginEntries?: OAuthRedirectOriginEntry[];
   scopesSupported: string | string[];
-  defaultClientId: string;
   accessTokenTtlSec: number;
   refreshTokenTtlSec?: number;
 }): Promise<ActionResult> {
   return authorizeAction("Failed to update OAuth settings.", async () => {
-    const origins = Array.isArray(input.allowedRedirectOrigins)
-      ? input.allowedRedirectOrigins
-      : input.allowedRedirectOrigins.split(/[\n,]+/);
+    let origins: string[];
+    if (input.allowedRedirectOriginEntries !== undefined) {
+      const serialized = serializeOAuthRedirectOriginEntries(input.allowedRedirectOriginEntries);
+      if (!serialized.ok) {
+        return { ok: false, message: `Invalid redirect origin: ${serialized.invalid}` };
+      }
+      origins = serialized.origins;
+    } else if (Array.isArray(input.allowedRedirectOrigins)) {
+      origins = input.allowedRedirectOrigins;
+    } else if (typeof input.allowedRedirectOrigins === "string") {
+      origins = input.allowedRedirectOrigins.split(/[\n,]+/);
+    } else {
+      origins = [];
+    }
     const scopes = parseList(input.scopesSupported);
     const saved = await upsertOAuthSettings({
       tenantId: "default",
       allowedRedirectOrigins: origins,
       scopesSupported: scopes,
-      defaultClientId: input.defaultClientId,
       accessTokenTtlSec: Number(input.accessTokenTtlSec) || 86_400,
       refreshTokenTtlSec: Number(input.refreshTokenTtlSec) || 2_592_000,
       updatedBy: "operator",

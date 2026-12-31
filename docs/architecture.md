@@ -81,18 +81,18 @@ Do **not** re-introduce any of the following:
 | Shim | Runtime | Tasks | Default `allow_anonymous` | Notes / Secrets |
 | --- | --- | --- | --- | --- |
 | `claymation` | `amplify_js` | `generate_model`, `build_model`, `skill_guide` | `FALSE` | `OPENROUTER_API_KEY` for vision; `skill_guide` & `build_model` work free |
-| `openrouter` | `aws_bridge` | `list_models`, `ask_model`, `compare_models`, `key_status` | `FALSE` | `OPENROUTER_API_KEY`; free (`:free`) & paid tiers |
+| `cloudflare-ai` | `aws_bridge` | `list_models`, `ask_model`, `compare_models`, `run_model`, `key_status` | `FALSE` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` (`./setup.sh cloudflare`) |
+| `openrouter` | `aws_bridge` | `list_models`, `ask_model`, `compare_models`, `key_status` | `FALSE` | `OPENROUTER_API_KEY` |
 | `polly` | `aws_bridge` | `synthesize` | `FALSE` | Protected; `POLLY_USE_IAM_ROLE=true` or `POLLY_BRIDGE_*` keys |
 | `bedrock` | `aws_bridge` | `list_models`, `ask_model`, `compare_models` | `FALSE` | Protected; attached role or `BEDROCK_BRIDGE_*` |
 | `amplify-knowledge-base` | `aws_bridge` | `write_kb`, `query_kb`, `get_kb`, `list_kb`, `delete_kb` | `FALSE` | Protected; Postgres `kb_documents` |
 | `playwright` | `aws_bridge` | `record_script`, `record_url`, `browser_info` | `FALSE` | Protected; `playwright-core` + `@sparticuz/chromium-min` |
 | `youtube-upload` | `aws_bridge` | `channel_info`, `list_videos`, `upload_video`, `update_video` | `FALSE` | Protected; `YOUTUBE_*` OAuth secrets |
-| `delegate` | `client_shim` | `delegate_task`, `delegate_fanout` | `FALSE` | Protected; passthrough to canonical clients (`claude`, `gemini`, `gemini-paid`, `muse`, `quick`, `copilot`, `codex`, `antigravity`, `amazon`) |
+| `delegate` | `client_shim` | `delegate_task`, `delegate_fanout` | `FALSE` | Protected; passthrough to canonical client families (`claude`, `gemini`, `muse`, `quick`, `copilot`, `codex`, `antigravity`, `amazon`) and aliased instances (e.g. `gemini-fuzzy-ferret`) |
 | `shims/template` (`example-mjs-shim`) | `amplify_js` | `echo` | N/A (template) | Starter `.mjs` shim exporting `ready(ctx)` and `run(input, ctx)` in `node:vm` |
 
-## Reliability, Quotas, Storage & Spend Controls
+## Reliability, Quotas & Storage
 
-- **Free vs. Paid tiers (`src/runtime/tiers.ts`):** Independent enablement per tier; optional `REQUIRE_PAID_CLIENT_FOR_PAID_SHIMS=true`.
-- **Automatic quarantine (`src/runtime/quarantine.ts`):** Quota/rate-limit errors quarantine a shim tier for `SHIM_QUARANTINE_HOURS` (default `3`), opportunistically re-checked by `src/core/housekeeping.ts`.
-- **Spend guard (`src/core/spend-guard.ts`):** Enforces `DAILY_SPEND_CAP_USD` (default `5`) and `MONTHLY_SPEND_CAP_USD` (default `25`) against `public.spend_ledger`.
+- **Client aliases & exclusive claiming (`src/core/client-alias.ts`, `src/mcp/server.ts`):** Every OAuth dynamic client registration gets a memorable two-word alias (e.g. `fuzzy-ferret` → `gemini-fuzzy-ferret`). When multiple instances of the same family poll `list_tasks`/`down` or call `get_task`, unclaimed family-targeted delegated jobs are atomically claimed for a single worker (`FOR UPDATE SKIP LOCKED` in Postgres).
+- **Automatic quarantine (`src/runtime/quarantine.ts`):** Quota/rate-limit errors quarantine a shim for `SHIM_QUARANTINE_HOURS` (default `3`), opportunistically re-checked by `src/core/housekeeping.ts`.
 - **S3 uploads & downloads (`src/aws/s3.ts`):** `upload_file` supports `mode: "inline"` (UTF-8 text or base64 up to 10 MB logical limit — note Amplify Gen 3 compute caps HTTP request bodies at **6 MB**) and `mode: "presigned_url"` (direct S3 PUT URL for large files). Artifacts download via HMAC-signed URLs at `/api/artifacts/[id]/download` with `ETag` caching and Range streaming.

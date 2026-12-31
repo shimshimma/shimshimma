@@ -2,15 +2,15 @@
 // Single-URL Remote MCP Streamable HTTP endpoint:
 //   - Authenticated callers (OAuth 2.1, Cognito JWT, or static Bearer): full DB-controlled RBAC.
 //   - Unauthenticated callers (no Authorization header): allowed on DB-approved
-//     public no-consequence shims (`allow_anonymous = TRUE`, free tier only, IP rate-limited).
-//   - Attempting any protected/paid shim, upload, or delegation without auth triggers
+//     public no-consequence shims (`allow_anonymous = TRUE`, IP rate-limited).
+//   - Attempting any protected shim, upload, or delegation without auth triggers
 //     HTTP 401 + WWW-Authenticate for OAuth step-up.
 //   - Invalid/expired Authorization headers ALWAYS return 401 (never downgrade to anonymous).
 import { NextResponse } from "next/server";
 import { normalizeClientIdAlias } from "@/core/envelope-normalizer";
+import { createLogger, extractRequestLogContext } from "@/core/logger";
 import {
   buildWwwAuthenticateHeader,
-  getDefaultMcpClientId,
   getPublicOrigin,
   getUnauthenticatedMcpRole,
   isMcpEnabled,
@@ -141,21 +141,34 @@ export async function DELETE() {
 }
 
 export async function POST(request: Request) {
+  const startedAt = Date.now();
+  const log = createLogger("mcp.http", extractRequestLogContext(request));
   const origin = getPublicOrigin(request);
   const snapshot = await loadPermissionsSnapshot("default");
   const scopes = snapshot.oauthSettings.scopes_supported;
   const hasAuthHeader = Boolean(request.headers.get("authorization")?.trim());
   const mcpEnabled = isMcpEnabled();
   const openAccess = isMcpOpenAccessEnabled();
-  const anonEnabled = isAnonymousMcpEnabled(snapshot.oauthPrincipals);
+  const anonEnabled =
+    isAnonymousMcpEnabled(snapshot.oauthPrincipals) &&
+    snapshot.shimPermissions.some((s) => s.allow_anonymous);
+
+  log.debug("mcp.http.request", {
+    has_auth_header: hasAuthHeader,
+    mcp_enabled: mcpEnabled,
+    open_access: openAccess,
+    anon_enabled: anonEnabled,
+  });
 
   if (hasAuthHeader && !mcpEnabled) {
+    log.warn("mcp.http.disabled", { reason: "auth_header_with_mcp_disabled" });
     return NextResponse.json(
       { error: "MCP authentication is disabled until MCP_OAUTH_SECRET or MCP_BEARER_TOKEN is configured." },
       { status: 503, headers: CORS_HEADERS },
     );
   }
   if (!hasAuthHeader && !mcpEnabled && !anonEnabled) {
+    log.warn("mcp.http.disabled", { reason: "mcp_disabled_no_anon" });
     return NextResponse.json(
       {
         error:
@@ -169,6 +182,7 @@ export async function POST(request: Request) {
   try {
     body = await request.json();
   } catch {
+    log.warn("mcp.http.parse_error", { duration_ms: Math.max(0, Date.now() - startedAt) });
     return NextResponse.json(
       {
         jsonrpc: "2.0",
@@ -180,6 +194,7 @@ export async function POST(request: Request) {
   }
 
   if (Array.isArray(body) && body.length > MAX_BATCH_SIZE) {
+    log.warn("mcp.http.batch_too_large", { batch_size: body.length });
     return NextResponse.json(
       {
         jsonrpc: "2.0",
@@ -199,6 +214,10 @@ export async function POST(request: Request) {
     // Explicit Authorization header must be valid — never fall back to anonymous or open access.
     const auth = await verifyMcpBearerRequest(request);
     if (!auth.ok) {
+      log.warn("mcp.http.unauthorized", {
+        reason: auth.reason,
+        duration_ms: Math.max(0, Date.now() - startedAt),
+      });
       return unauthorizedResponse(origin, auth.reason, undefined, scopes);
     }
     ctx = {
@@ -214,7 +233,7 @@ export async function POST(request: Request) {
     const headerCid = request.headers.get("x-shimshimma-client-id")?.trim();
     const clientId = headerCid
       ? normalizeClientIdAlias(headerCid).toLowerCase()
-      : getDefaultMcpClientId(snapshot.oauthSettings.default_client_id);
+      : "mcp";
     const openRole = getUnauthenticatedMcpRole();
     const openPrincipal: McpPrincipalAuth = {
       provider: openRole === "anonymous" ? "anonymous" : "builtin",
@@ -232,11 +251,19 @@ export async function POST(request: Request) {
     };
   } else {
     if (!anonEnabled) {
+      log.warn("mcp.http.unauthorized", {
+        reason: "auth_required",
+        duration_ms: Math.max(0, Date.now() - startedAt),
+      });
       return unauthorizedResponse(origin, "Authentication required. Sign in via OAuth.", undefined, scopes);
     }
     const batchCost = Array.isArray(body) ? Math.max(1, body.length) : 1;
     const rate = checkAnonRateLimit(getClientIp(request), batchCost);
     if (!rate.allowed) {
+      log.warn("mcp.http.rate_limited", {
+        retry_after_sec: rate.retryAfterSec,
+        duration_ms: Math.max(0, Date.now() - startedAt),
+      });
       return NextResponse.json(
         {
           error: "rate_limited",
@@ -276,10 +303,27 @@ export async function POST(request: Request) {
       if (res.body) responses.push(res.body);
     }
     if (responses.length === 0) {
+      log.info("mcp.http.complete", {
+        status: 202,
+        batch_size: body.length,
+        client_id: ctx.clientId,
+        auth_provider: ctx.principal?.provider,
+        roles: ctx.principal?.roles,
+        duration_ms: Math.max(0, Date.now() - startedAt),
+      });
       return new NextResponse(null, { status: 202, headers: CORS_HEADERS });
     }
+    const status = requiresStepUp ? 401 : 200;
+    log.info("mcp.http.complete", {
+      status,
+      batch_size: body.length,
+      client_id: ctx.clientId,
+      auth_provider: ctx.principal?.provider,
+      roles: ctx.principal?.roles,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
     return NextResponse.json(responses, {
-      status: requiresStepUp ? 401 : 200,
+      status,
       headers: {
         ...CORS_HEADERS,
         ...(requiresStepUp && isMcpOAuthEnabled()
@@ -291,6 +335,14 @@ export async function POST(request: Request) {
   }
 
   const result = await handleMcpJsonRpcMessage(body, ctx);
+  log.info("mcp.http.complete", {
+    status: result.status,
+    batch_size: 1,
+    client_id: ctx.clientId,
+    auth_provider: ctx.principal?.provider,
+    roles: ctx.principal?.roles,
+    duration_ms: Math.max(0, Date.now() - startedAt),
+  });
   if (!result.body) {
     return new NextResponse(null, { status: result.status, headers: CORS_HEADERS });
   }

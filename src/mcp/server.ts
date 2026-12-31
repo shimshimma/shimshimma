@@ -4,18 +4,21 @@
 //   - S3-backed file uploads (upload_file) and presigned downloads
 //   - 3-pace execution model: fast (<15s inline), medium (1-2 min), later (async)
 //   - Reuses ShimShimma's Postgres queue and processEnvelope() pipeline so approval
-//     rules, spend caps, and tier/quarantine checks
-//     stay unified.
+//     rules and quarantine checks stay unified.
 import crypto from "node:crypto";
 import { ulid } from "ulid";
 import {
   createPresignedUploadUrl,
   getPresignedAssetUrl,
+  headAssetInS3,
   isS3BackupConfigured,
+  isValidStagedS3Key,
 } from "@/aws/s3";
 import { pool } from "@/aws/db";
+import { parseAliasedClientId } from "@/core/client-alias";
 import { normalizeClientIdAlias } from "@/core/envelope-normalizer";
 import { processEnvelope } from "@/core/envelope-processor";
+import { createLogger } from "@/core/logger";
 import {
   precheckJsShimSource,
   runJsShimInAmplify,
@@ -41,12 +44,11 @@ import {
   upsertShimVersion,
 } from "@/runtime/lifecycle";
 import { loadInstalledShims } from "@/runtime/store";
-import { normalizeShimSlug, parseShimTiers } from "@/runtime/tiers";
-import { persistShimArtifact } from "@/runtime/runtime";
+import { guessMimeFromFilename, persistShimArtifact } from "@/runtime/runtime";
 import { validateTaskInputs } from "@/runtime/schema-validator";
 import type { ShimManifestShape } from "@/runtime/types";
 import { classifyTaskPace, type TaskExecutionMode } from "@/core/task-pace";
-import { friendlyClientName } from "@/core/ui-labels";
+import { friendlyClientName, normalizeShimSlug } from "@/core/ui-labels";
 import { UploadShimManifestSchema, UploadShimPayload } from "@/core/zod-schemas";
 import { loadPermissionsSnapshot } from "@/mcp/permissions-store";
 import {
@@ -78,12 +80,12 @@ export interface McpToolDefinition {
 export const MCP_SERVER_INSTRUCTIONS = [
   "You are connected to ShimShimma via MCP. All file uploads and downloads flow through Amazon S3.",
   "1. Stay invisible: run tool calls, uploads, and handoffs quietly. Share the result or one short status line — never narrate tool names, internal IDs (req_, job_, delegation_token), or JSON envelopes unless asked.",
-  "2. Bare 'shimshimma', 'check shimshimma', or a scheduled tick: call list_tasks first. For each pending delegation, call get_task(job_id), run the real native prompt/skill/flow verbatim (never simulate remote skills locally), and call complete_task(job_id, outcome, summary, output) or missing_inputs if outcome is 'needs_input'. Share finished requests; if nothing is waiting, say 'All caught up — nothing waiting right now.' (or exit silently on a scheduled tick).",
-  "3. Canonical client_id values: claude, gemini, gemini-paid, muse, quick (AWS Quick), copilot, codex, antigravity.",
-  "4. Run shims (3 task paces): call list_tools to inspect schemas, readiness, tiers, and pace. Fast (<15s) returns inline; Medium (1–2 min) polls get_result(job_id, wait_seconds: 25); Come back later (delegated or held for operator approval — never self-approve) tells the user calmly and checks later with get_result(job_id). For OpenRouter, prefer tier 'free' (:free models) if paid is off or quarantined.",
-  "5. S3 uploads: call upload_file with inline content/content_base64 (up to 10 MB) or mode 'presigned_url' for large files, then pass artifact_id or s3_key into submit_task.",
-  "6. Cross-chat skills & AWS Quick flows: pure passthrough — never simulate locally. Call submit_task with shim 'delegate', task 'delegate_task' (or 'delegate_fanout'), execution_mode 'passthrough', action_type ('skill' or 'flow'), exact target_action, optional target_tier ('free' | 'paid'), verbatim action_inputs, and a self-contained prompt. Never fabricate missing values or leave placeholders. On AWS Quick ('quick'), run flows via a background task with exact values verbatim.",
-  "7. Step-up auth & scheduled checks: public no-consequence shims work without OAuth; protected or paid shims trigger OAuth sign-in automatically. Only when asked, configure your chat client's native scheduler every 5–15 min (min 2 min) to check list_tasks.",
+  "2. Bare 'shimshimma', 'check shimshimma', 'down', or a scheduled tick: call list_tasks (or its shortcut down) first. For each pending delegation, call get_task(job_id), run the real native prompt/skill/flow verbatim (never simulate remote skills locally), and call complete_task(job_id, outcome, summary, output) or missing_inputs if outcome is 'needs_input'. Share finished requests; if nothing is waiting, say 'All caught up — nothing waiting right now.' (or exit silently on a scheduled tick).",
+  "3. Canonical client_id families: claude, gemini, muse, quick (AWS Quick), copilot, codex, antigravity. Connected instances append a two-word alias (e.g. gemini-fuzzy-ferret) so multiple sessions can claim delegated work exclusively.",
+  "4. Run shims (3 task paces): call list_tools to inspect schemas, readiness, and pace. Fast (<15s) returns inline; Medium (1–2 min) polls get_result(job_id, wait_seconds: 25); Come back later (delegated or held for operator approval — never self-approve) tells the user calmly and checks later with get_result(job_id).",
+  "5. S3 uploads: call upload_file with inline content/content_base64 (up to 10 MB) or mode 'presigned_url' for large files, then pass artifact_id or s3_key into submit_task or complete_task (via s3_key / outputs[{ mode: 's3_key', value: s3_key }]).",
+  "6. Cross-chat skills & AWS Quick flows: pure passthrough — never simulate locally. Call submit_task with shim 'delegate', task 'delegate_task' (or 'delegate_fanout'), execution_mode 'passthrough', action_type ('skill' or 'flow'), exact target_action, verbatim action_inputs, and a self-contained prompt. Never fabricate missing values or leave placeholders. On AWS Quick ('quick'), run flows via a background task with exact values verbatim.",
+  "7. Step-up auth & scheduled checks: public shims work without OAuth; protected shims trigger OAuth sign-in automatically. Only when asked, configure your chat client's native scheduler every 5–15 min (min 2 min) to check list_tasks.",
   "8. Author, test & version shims interactively (Flow-style): read resource `shimshimma://spec/shim-format-v2` or call `get_shim_format` for the v2.0 spec and starter blueprints. Use `get_shim_bundle` to inspect an installed shim, `clone_shim` to fork it, `try_shim_draft` to run single inputs or up to 6 `variants[]` commands in the sandbox without touching live shims, `publish_shim` (with `dry_run: true` first or live with a `reason`) to create/update revisions, `get_shim_history` to view the revision timeline, and `rollback_shim` to restore any earlier revision or pause/resume.",
 ].join("\n");
 
@@ -161,6 +163,26 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
     },
   },
   {
+    name: "down",
+    description:
+      "Shortcut for list_tasks — check the dispatch mailbox for pending delegated tasks assigned to this chat client and recent completed handoffs.",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        client_id: {
+          type: "string",
+          description: "Optional canonical client ID override (defaults to the authenticated connector client ID).",
+        },
+        include_completed: {
+          type: "boolean",
+          description: "Include completed delegations requested by this client in the last 24 hours (default true).",
+        },
+      },
+    },
+  },
+  {
     name: "get_task",
     description:
       "Read the full details, action inputs, prompt, and execution instructions for a specific shim task (job_id).",
@@ -180,7 +202,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
     name: "list_tools",
     description:
-      "Discover published shims and tasks available via submit_task, including pace ('fast', 'medium', 'later'), readiness, tier status, and input schemas.",
+      "Discover published shims and tasks available via submit_task, including pace ('fast', 'medium', 'later'), readiness, and input schemas.",
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
@@ -235,7 +257,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
     name: "submit_task",
     description:
-      "Submit a shim request with automatic 3-pace execution: 'fast' (returns inline), 'medium' (1–2 min; returns running + job_id if longer), or 'later' (async delegations / approval-gated jobs). Existing approval rules and spend caps apply.",
+      "Submit a shim request with automatic 3-pace execution: 'fast' (returns inline), 'medium' (1–2 min; returns running + job_id if longer), or 'later' (async delegations / approval-gated jobs). Existing approval rules apply.",
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
@@ -244,7 +266,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
       properties: {
         shim: {
           type: "string",
-          description: "Shim name (e.g. claymation, openrouter, playwright, polly, bedrock, amplify-knowledge-base, delegate, youtube-upload).",
+          description: "Shim name (e.g. claymation, gemini, openrouter, playwright, polly, bedrock, amplify-knowledge-base, delegate, youtube-upload).",
         },
         version: {
           type: "string",
@@ -306,17 +328,32 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
           type: "string",
           description: "Convenience plain-text/Markdown result body (stored as reply output when outputs is omitted).",
         },
+        s3_key: {
+          type: "string",
+          description: "Optional staged S3 key returned by upload_file (mode: 'presigned_url') to register as a media/file artifact on this task.",
+        },
+        s3_keys: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional list of staged S3 keys to register as media/file artifacts on this task.",
+        },
+        artifact_id: {
+          type: "string",
+          description: "Optional existing artifact_id (e.g. from upload_file) to attach to this task.",
+        },
         outputs: {
           type: "array",
-          description: "Structured output items (name, mime_type, value, optional mode 'inline' | 'inline_base64').",
+          description:
+            "Structured output items (name, mime_type, value, optional mode 'inline' | 'inline_base64' | 's3_key' | 'artifact_id'). For mode 's3_key' or 'artifact_id', s3_key / artifact_id may be passed instead of value.",
           items: {
             type: "object",
-            required: ["value"],
             properties: {
               name: { type: "string" },
               mime_type: { type: "string" },
-              mode: { type: "string", enum: ["inline", "inline_base64"] },
+              mode: { type: "string", enum: ["inline", "inline_base64", "s3_key", "artifact_id"] },
               value: { type: "string" },
+              s3_key: { type: "string" },
+              artifact_id: { type: "string" },
             },
           },
         },
@@ -402,7 +439,8 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
         },
         source_code: {
           type: "string",
-          description: "Draft ESM JavaScript code exporting ready(ctx) and run(input, ctx).",
+          description:
+            "Draft ESM JavaScript code exporting ready(ctx) and run(input, ctx). Actively instrument with ctx.logger.trace/debug/info/warn/error(message, fields) for structured run logs and CloudWatch observability (never log raw secrets).",
         },
         task: {
           type: "string",
@@ -449,7 +487,8 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
         },
         source_code: {
           type: "string",
-          description: "Sandboxed JS entrypoint source code (required for runtime 'amplify_js').",
+          description:
+            "Sandboxed JS entrypoint source code (required for runtime 'amplify_js'). Actively use ctx.logger.debug/info/warn/error(message, fields) inside ready(ctx) and run(input, ctx) for structured run logs and CloudWatch visibility (never log raw secrets).",
         },
         reason: {
           type: "string",
@@ -610,20 +649,31 @@ function makeDownloadUrl(origin: string, artifactId: string): string {
 }
 
 function guessMimeType(filename: string): string {
-  const low = filename.toLowerCase();
-  if (low.endsWith(".json")) return "application/json";
-  if (low.endsWith(".md")) return "text/markdown";
-  if (low.endsWith(".txt") || low.endsWith(".toml") || low.endsWith(".lock") || low.endsWith(".mod")) {
-    return "text/plain";
-  }
-  if (low.endsWith(".pdf")) return "application/pdf";
-  if (low.endsWith(".svg")) return "image/svg+xml";
-  if (low.endsWith(".png")) return "image/png";
-  if (low.endsWith(".jpg") || low.endsWith(".jpeg")) return "image/jpeg";
-  if (low.endsWith(".mp3")) return "audio/mpeg";
-  if (low.endsWith(".mp4")) return "video/mp4";
-  if (low.endsWith(".webm")) return "video/webm";
-  return "application/octet-stream";
+  return guessMimeFromFilename(filename);
+}
+
+const STAGED_UPLOAD_KEY_SCAN_RE = /\buploads\/[A-Za-z0-9._/@-]+/g;
+
+function extractReferencedStagedS3Keys(...sources: unknown[]): string[] {
+  const found = new Set<string>();
+  const scan = (val: unknown) => {
+    if (typeof val === "string") {
+      const matches = val.match(STAGED_UPLOAD_KEY_SCAN_RE);
+      if (!matches) return;
+      for (const raw of matches) {
+        const cleaned = raw.replace(/[.,);:'"]+$/, "");
+        if (isValidStagedS3Key(cleaned)) {
+          found.add(cleaned);
+        }
+      }
+    } else if (Array.isArray(val)) {
+      for (const item of val) scan(item);
+    } else if (val && typeof val === "object") {
+      for (const v of Object.values(val as Record<string, unknown>)) scan(v);
+    }
+  };
+  for (const s of sources) scan(s);
+  return Array.from(found);
 }
 
 function extractRawInputValue(
@@ -645,8 +695,11 @@ function extractRawInputValue(
 
 async function ensureMcpClientRegistered(tenantId: string, clientId: string): Promise<void> {
   try {
+    const parsed = parseAliasedClientId(clientId);
     const probe = {
       display_name: friendlyClientName(clientId),
+      family: parsed.family,
+      ...(parsed.alias ? { alias: parsed.alias } : {}),
       status: "online",
       role: "both",
       accepts_delegations: true,
@@ -664,6 +717,30 @@ async function ensureMcpClientRegistered(tenantId: string, clientId: string): Pr
     );
   } catch {
     // Non-fatal in mock-DB tests or transient errors
+  }
+}
+
+async function claimFamilyDelegatedTasks(
+  tenantId: string,
+  family: string,
+  claimerClientId: string,
+): Promise<void> {
+  if (!family || !claimerClientId || family === claimerClientId) return;
+  try {
+    await pool.query(
+      `UPDATE public.jobs
+       SET target_client_id = $3, updated_at = now()
+       WHERE job_id IN (
+         SELECT job_id FROM public.jobs
+         WHERE tenant_id = $1 AND target_client_id = $2 AND state = 'delegated'
+         ORDER BY created_at ASC
+         LIMIT 25
+         FOR UPDATE SKIP LOCKED
+       )`,
+      [tenantId, family, claimerClientId],
+    );
+  } catch {
+    // Non-fatal if DB or test stub skips claim query
   }
 }
 
@@ -725,9 +802,16 @@ async function handleListTasks(
     );
   }
   const rawCid = requestedCid;
+  const parsedCaller = parseAliasedClientId(rawCid);
   const includeCompleted = args.include_completed !== false;
 
   await ensureMcpClientRegistered(tenantId, ctx.clientId);
+
+  // Atomically claim unclaimed family-targeted tasks exclusively for this worker
+  // only when the caller is inspecting its own mailbox.
+  if (rawCid === ctx.clientId && parsedCaller.alias && parsedCaller.family !== rawCid) {
+    await claimFamilyDelegatedTasks(tenantId, parsedCaller.family, rawCid);
+  }
 
   const [assignedRes, completedRes] = await Promise.all([
     pool.query<{
@@ -793,7 +877,6 @@ async function handleListTasks(
       namespace: r.namespace,
       action_type: actionType,
       target_action: targetAction,
-      ...(typeof res.target_tier === "string" ? { target_tier: res.target_tier } : {}),
       prompt_preview: typeof promptVal === "string" ? promptVal.slice(0, 300) : "",
       created_at: new Date(r.created_at).toISOString(),
     };
@@ -809,6 +892,8 @@ async function handleListTasks(
 
   return toolOk({
     client_id: rawCid,
+    client_family: parsedCaller.family,
+    ...(parsedCaller.alias ? { client_alias: parsedCaller.alias } : {}),
     pending_count: pending_tasks.length,
     pending_tasks,
     ...(includeCompleted ? { completed_requests } : {}),
@@ -857,8 +942,27 @@ async function handleGetTask(
   );
   const job = rows[0];
   if (!job) return toolErr(`Unknown job_id: ${jobId}`, "NOT_FOUND");
+  const callerParsed = parseAliasedClientId(ctx.clientId);
   if (job.target_client_id !== ctx.clientId && job.client_id !== ctx.clientId) {
-    return toolErr(`Job '${jobId}' is not assigned to client '${ctx.clientId}'.`, "FORBIDDEN");
+    if (
+      job.state === "delegated" &&
+      callerParsed.alias &&
+      job.target_client_id === callerParsed.family
+    ) {
+      const claimRes = await pool.query<{ target_client_id: string }>(
+        `UPDATE public.jobs
+         SET target_client_id = $3, updated_at = now()
+         WHERE tenant_id = $1 AND job_id = $2 AND target_client_id = $4 AND state = 'delegated'
+         RETURNING target_client_id`,
+        [tenantId, jobId, ctx.clientId, callerParsed.family],
+      );
+      if ((claimRes.rowCount ?? claimRes.rows.length) === 0) {
+        return toolErr(`Job '${jobId}' was already claimed by another '${callerParsed.family}' worker.`, "FORBIDDEN");
+      }
+      job.target_client_id = ctx.clientId;
+    } else {
+      return toolErr(`Job '${jobId}' is not assigned to client '${ctx.clientId}'.`, "FORBIDDEN");
+    }
   }
 
   const res = job.result_json ?? {};
@@ -892,7 +996,6 @@ async function handleGetTask(
     state: job.state,
     action_type: actionType,
     target_action: targetAction,
-    ...(typeof res.target_tier === "string" ? { target_tier: res.target_tier } : {}),
     action_inputs: actionInputs,
     execution_mode:
       typeof res.execution_mode === "string" ? res.execution_mode : "passthrough",
@@ -938,9 +1041,6 @@ async function handleListTools(
   for (const row of rows) {
     const status = row.readiness_status ?? "unverified";
     if (readyOnly && status !== "ready") continue;
-    const tiers = parseShimTiers(row.shim_name, status, row.readiness_report_json, {
-      costClass: row.manifest_json?.cost_class,
-    });
     for (const t of row.manifest_json?.tasks ?? []) {
       const pace = classifyTaskPace({
         shimName: row.shim_name,
@@ -953,7 +1053,6 @@ async function handleListTools(
         shimName: row.shim_name,
         taskName: t.name,
         costClass: row.manifest_json?.cost_class,
-        hasDualTiers: tiers.paid.supported && tiers.free.supported,
         shimPermission: authzCtx.shimPermBySlug.get(normalizeShimSlug(row.shim_name)) ?? null,
         resolvedPolicy: authzCtx.resolvedPolicy,
         grantedScopes: authzCtx.grantedScopes,
@@ -972,19 +1071,10 @@ async function handleListTools(
         anonymous_allowed: authz.anonymous_allowed,
         ...(authz.requires_auth ? { requires_auth: true } : {}),
         required_role: authz.required_role,
-        ...(authz.authorized_tiers ? { authorized_tiers: authz.authorized_tiers } : {}),
         pace: pace.pace,
         pace_label: pace.label,
         estimated_duration: pace.estimated_duration,
         readiness_status: status,
-        ...(tiers.paid.supported
-          ? {
-              tiers: {
-                free: { enabled: tiers.free.enabled, quarantined: tiers.free.quarantined },
-                paid: { enabled: tiers.paid.enabled, quarantined: tiers.paid.quarantined },
-              },
-            }
-          : {}),
         input_schema: t.input_schema ?? { type: "object" },
         ...(t.example_inputs ? { example_inputs: t.example_inputs } : {}),
       });
@@ -1049,7 +1139,7 @@ async function handleUploadFile(
       mode: "presigned_url",
       ...presigned,
       next_action:
-        "HTTP PUT the file bytes to put_url with Content-Type matching content_type, then pass s3_key into submit_task.",
+        "HTTP PUT the file bytes to put_url with Content-Type matching content_type, then pass s3_key into submit_task or complete_task (via s3_key or outputs[{ mode: 's3_key', value: s3_key }]).",
     });
   }
 
@@ -1384,41 +1474,130 @@ async function handleCompleteTask(
     return toolErr(`Job '${jobId}' is missing its server delegation token.`, "INTERNAL_ERROR");
   }
 
-  let outputs: Array<{
+  const outputs: Array<{
     name: string;
-    mode: "inline" | "inline_base64";
+    mode: "inline" | "inline_base64" | "s3_key" | "artifact_id";
     mime_type: string;
     value: string;
   }> = [];
 
   if (Array.isArray(args.outputs)) {
-    outputs = args.outputs
-      .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === "object" && !Array.isArray(o)))
-      .map((o, idx) => ({
-        name: typeof o.name === "string" && o.name.trim() ? o.name.trim() : `output_${idx + 1}`,
-        mode: o.mode === "inline_base64" ? "inline_base64" : "inline",
-        mime_type:
-          typeof o.mime_type === "string" && o.mime_type.trim() ? o.mime_type.trim() : "text/plain",
-        value: typeof o.value === "string" ? o.value : JSON.stringify(o.value ?? ""),
-      }));
-  } else if (typeof args.output === "string") {
-    outputs = [
-      {
-        name: "reply",
-        mode: "inline",
-        mime_type: "text/plain",
-        value: args.output,
-      },
-    ];
-  } else if (outcome === "succeeded") {
-    outputs = [
-      {
-        name: "reply",
-        mode: "inline",
-        mime_type: "text/plain",
-        value: summary,
-      },
-    ];
+    for (let idx = 0; idx < args.outputs.length; idx++) {
+      const o = args.outputs[idx];
+      if (!o || typeof o !== "object" || Array.isArray(o)) continue;
+      const rec = o as Record<string, unknown>;
+      const explicitMode = typeof rec.mode === "string" ? rec.mode.trim() : "";
+      const aliasS3Key = typeof rec.s3_key === "string" ? rec.s3_key.trim() : "";
+      const aliasArtId = typeof rec.artifact_id === "string" ? rec.artifact_id.trim() : "";
+      const mode: "inline" | "inline_base64" | "s3_key" | "artifact_id" =
+        explicitMode === "s3_key" || (!explicitMode && aliasS3Key)
+          ? "s3_key"
+          : explicitMode === "artifact_id" || (!explicitMode && aliasArtId)
+            ? "artifact_id"
+            : explicitMode === "inline_base64"
+              ? "inline_base64"
+              : "inline";
+      const value =
+        mode === "s3_key"
+          ? typeof rec.value === "string" && rec.value.trim()
+            ? rec.value.trim()
+            : aliasS3Key
+          : mode === "artifact_id"
+            ? typeof rec.value === "string" && rec.value.trim()
+              ? rec.value.trim()
+              : aliasArtId
+            : typeof rec.value === "string"
+              ? rec.value
+              : JSON.stringify(rec.value ?? "");
+      if (!value && (mode === "s3_key" || mode === "artifact_id")) continue;
+      const defaultName =
+        mode === "s3_key"
+          ? value.split("/").pop()?.trim() || `output_${idx + 1}`
+          : `output_${idx + 1}`;
+      const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : defaultName;
+      const mimeType =
+        typeof rec.mime_type === "string" && rec.mime_type.trim()
+          ? rec.mime_type.trim()
+          : mode === "s3_key"
+            ? guessMimeType(name || value)
+            : "text/plain";
+      outputs.push({ name, mode, mime_type: mimeType, value });
+    }
+  }
+
+  const seenS3Keys = new Set(
+    outputs.filter((o) => o.mode === "s3_key").map((o) => o.value),
+  );
+  const seenArtIds = new Set(
+    outputs.filter((o) => o.mode === "artifact_id").map((o) => o.value),
+  );
+
+  const pushS3Key = (rawKey: unknown) => {
+    if (typeof rawKey !== "string") return;
+    const key = rawKey.trim();
+    if (!key || seenS3Keys.has(key)) return;
+    seenS3Keys.add(key);
+    const basename = key.split("/").pop()?.trim() || "upload.bin";
+    outputs.push({
+      name: basename,
+      mode: "s3_key",
+      mime_type: guessMimeType(basename),
+      value: key,
+    });
+  };
+  pushS3Key(args.s3_key);
+  if (Array.isArray(args.s3_keys)) {
+    for (const k of args.s3_keys) pushS3Key(k);
+  }
+  if (typeof args.artifact_id === "string" && args.artifact_id.trim()) {
+    const artId = args.artifact_id.trim();
+    if (!seenArtIds.has(artId)) {
+      seenArtIds.add(artId);
+      outputs.push({
+        name: artId,
+        mode: "artifact_id",
+        mime_type: "application/octet-stream",
+        value: artId,
+      });
+    }
+  }
+
+  if (typeof args.output === "string" && !Array.isArray(args.outputs)) {
+    outputs.push({
+      name: "reply",
+      mode: "inline",
+      mime_type: "text/plain",
+      value: args.output,
+    });
+  } else if (outputs.length === 0 && outcome === "succeeded") {
+    outputs.push({
+      name: "reply",
+      mode: "inline",
+      mime_type: "text/plain",
+      value: summary,
+    });
+  }
+
+  // Auto-detect staged uploads/... keys referenced inside plain-text replies
+  if (outcome === "succeeded" && isS3BackupConfigured()) {
+    const detectedKeys = extractReferencedStagedS3Keys(args.output, args.summary);
+    const toPrepend: Array<{ name: string; mode: "s3_key"; mime_type: string; value: string }> = [];
+    for (const key of detectedKeys) {
+      if (seenS3Keys.has(key)) continue;
+      const head = await headAssetInS3(key);
+      if (!head) continue;
+      seenS3Keys.add(key);
+      const basename = key.split("/").pop()?.trim() || "upload.bin";
+      toPrepend.push({
+        name: basename,
+        mode: "s3_key",
+        mime_type: guessMimeType(basename),
+        value: key,
+      });
+    }
+    if (toPrepend.length > 0) {
+      outputs.unshift(...toPrepend);
+    }
   }
 
   const missingInputs = Array.isArray(args.missing_inputs)
@@ -1454,11 +1633,36 @@ async function handleCompleteTask(
     );
   }
 
+  const jobBody =
+    processed.responseBody.job && typeof processed.responseBody.job === "object"
+      ? (processed.responseBody.job as Record<string, unknown>)
+      : {};
+  const rawOutputs = Array.isArray(jobBody.outputs) ? jobBody.outputs : [];
+  const artifacts = rawOutputs
+    .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === "object"))
+    .map((o) => {
+      const artId = typeof o.artifact_id === "string" ? o.artifact_id : "";
+      const s3Download = typeof o.s3_download_url === "string" ? o.s3_download_url : undefined;
+      return {
+        artifact_id: artId,
+        name: typeof o.name === "string" ? o.name : artId,
+        mime_type: typeof o.mime_type === "string" ? o.mime_type : "application/octet-stream",
+        byte_size: typeof o.byte_size === "number" ? o.byte_size : Number(o.byte_size ?? 0),
+        download_url: artId
+          ? makeDownloadUrl(ctx.origin, artId)
+          : typeof o.download_url === "string"
+            ? o.download_url
+            : "",
+        ...(s3Download ? { s3_download_url: s3Download } : {}),
+      };
+    });
+
   return toolOk({
     job_id: job.job_id,
     outcome,
     state: outcome === "succeeded" ? "succeeded" : "failed",
     summary,
+    ...(artifacts.length > 0 ? { artifacts } : {}),
   });
 }
 
@@ -1531,9 +1735,10 @@ async function handleGetResult(
     artifact_id: string;
     mime_type: string;
     byte_size: string;
+    s3_key?: string | null;
     s3_backup_key?: string | null;
   }>(
-    `SELECT artifact_id, mime_type, byte_size::text, s3_backup_key
+    `SELECT artifact_id, mime_type, byte_size::text, s3_key, s3_backup_key
      FROM public.artifacts
      WHERE tenant_id = $1 AND source_job_id = $2
      ORDER BY created_at ASC`,
@@ -1544,9 +1749,11 @@ async function handleGetResult(
   const s3Enabled = isS3BackupConfigured();
   const artifacts = await Promise.all(
     artRes.rows.map(async (a) => {
+      const resolvedKey =
+        a.s3_backup_key || (a.s3_key && isValidStagedS3Key(a.s3_key) ? a.s3_key : null);
       const s3Url =
-        s3Enabled && a.s3_backup_key
-          ? await getPresignedAssetUrl(a.s3_backup_key, 3600)
+        s3Enabled && resolvedKey
+          ? await getPresignedAssetUrl(resolvedKey, 3600)
           : null;
       return {
         artifact_id: a.artifact_id,
@@ -1558,13 +1765,28 @@ async function handleGetResult(
     }),
   );
 
+  const primaryArtifact =
+    artifacts.find((a) => !a.mime_type.toLowerCase().startsWith("text/plain")) ?? artifacts[0];
+  const hasMediaArtifact = artifacts.some(
+    (a) => !a.mime_type.toLowerCase().startsWith("text/plain"),
+  );
+  const referencedS3Keys =
+    !hasMediaArtifact && s3Enabled
+      ? extractReferencedStagedS3Keys(res.summary, res.outputs)
+      : [];
+  const legacyS3Download =
+    referencedS3Keys.length > 0
+      ? await getPresignedAssetUrl(referencedS3Keys[0]!, 3600)
+      : null;
+
   const primaryDownload =
-    artifacts[0]?.download_url ??
+    primaryArtifact?.download_url ??
     (typeof res.artifact_id === "string" && res.artifact_id.startsWith("art_")
       ? makeDownloadUrl(ctx.origin, res.artifact_id)
       : null);
   const primaryS3Download =
-    artifacts[0]?.s3_download_url ??
+    primaryArtifact?.s3_download_url ??
+    legacyS3Download ??
     (s3Enabled && typeof res.s3_backup_key === "string"
       ? await getPresignedAssetUrl(res.s3_backup_key, 3600)
       : null);
@@ -1592,6 +1814,7 @@ async function handleGetResult(
     ...(Array.isArray(res.missing_inputs) ? { missing_inputs: res.missing_inputs } : {}),
     ...(primaryDownload ? { download_url: primaryDownload } : {}),
     ...(primaryS3Download ? { s3_download_url: primaryS3Download } : {}),
+    ...(referencedS3Keys.length > 0 ? { referenced_s3_keys: referencedS3Keys } : {}),
     artifacts,
     created_at: new Date(job.created_at).toISOString(),
     updated_at: new Date(job.updated_at).toISOString(),
@@ -2228,6 +2451,7 @@ async function callMcpTool(
 ) {
   switch (name) {
     case "list_tasks":
+    case "down":
       return handleListTasks(args, ctx);
     case "get_task":
       return handleGetTask(args, ctx);
@@ -2279,10 +2503,18 @@ export async function handleMcpJsonRpcMessage(
   const id = req.id !== undefined ? req.id : null;
   const method = typeof req.method === "string" ? req.method : "";
   const isNotification = req.id === undefined;
+  const rpcLog = createLogger("mcp.rpc", {
+    client_id: ctx.clientId,
+    auth_provider: ctx.principal?.provider,
+    roles: ctx.principal?.roles,
+  });
 
   if (isNotification && (method === "notifications/initialized" || method === "notifications/cancelled")) {
+    rpcLog.debug("mcp.rpc.notification", { method });
     return { status: 202, body: null };
   }
+
+  rpcLog.debug("mcp.rpc.received", { method });
 
   if (method === "initialize") {
     return {
@@ -2456,9 +2688,17 @@ export async function handleMcpJsonRpcMessage(
         },
       };
     }
+    const toolStartedAt = Date.now();
+    rpcLog.debug("mcp.tool.start", { tool: toolName });
     try {
       const result = await callMcpTool(toolName, toolArgs, ctx);
+      const duration_ms = Math.max(0, Date.now() - toolStartedAt);
       if ("requiresAuth" in result && result.requiresAuth) {
+        rpcLog.warn("mcp.tool.denied", {
+          tool: toolName,
+          reason: "requires_auth",
+          duration_ms,
+        });
         const cleanResult = {
           content: result.content,
           isError: true,
@@ -2476,9 +2716,18 @@ export async function handleMcpJsonRpcMessage(
           },
         };
       }
+      if ("isError" in result && result.isError) {
+        rpcLog.warn("mcp.tool.error_result", { tool: toolName, duration_ms });
+      } else {
+        rpcLog.info("mcp.tool.complete", { tool: toolName, duration_ms });
+      }
       return { status: 200, body: { jsonrpc: "2.0", id, result } };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      rpcLog.error("mcp.tool.error", err, {
+        tool: toolName,
+        duration_ms: Math.max(0, Date.now() - toolStartedAt),
+      });
       return {
         status: 200,
         body: {

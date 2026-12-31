@@ -5,7 +5,6 @@
 //   - "both":     can both request work and accept delegated work
 
 export type ClientRole = "consumer" | "provider" | "both";
-export type ClientTier = "free" | "paid";
 export type ClientActionType = "prompt" | "skill" | "flow" | "tool";
 
 export interface ClientRolePolicy {
@@ -17,82 +16,7 @@ export interface ClientRolePolicy {
 }
 
 const VALID_ROLES = new Set<ClientRole>(["consumer", "provider", "both"]);
-const VALID_TIERS = new Set<ClientTier>(["free", "paid"]);
 const VALID_ACTION_TYPES = new Set<ClientActionType>(["prompt", "skill", "flow", "tool"]);
-
-export function normalizeClientTier(raw: unknown): ClientTier | null {
-  if (typeof raw !== "string") return null;
-  const key = raw.trim().toLowerCase() as ClientTier;
-  return VALID_TIERS.has(key) ? key : null;
-}
-
-export function inferClientTierFromId(clientId: string): ClientTier {
-  const clean = clientId.trim();
-  if (!clean) return "free";
-  if (/(?:^|[-_])paid$/i.test(clean) || /^paid[-_]/i.test(clean)) {
-    return "paid";
-  }
-  return "free";
-}
-
-export function resolveClientTier(input: {
-  tier?: unknown;
-  clientId?: string;
-}): ClientTier {
-  const explicit = normalizeClientTier(input.tier);
-  if (explicit) return explicit;
-  return inferClientTierFromId(input.clientId ?? "");
-}
-
-export function getBaseClientId(clientId: string): string {
-  const clean = clientId.trim();
-  if (!clean) return "";
-  const withoutSuffix = clean.replace(/[-_]paid$/i, "");
-  if (withoutSuffix !== clean && withoutSuffix.length > 0) {
-    return withoutSuffix;
-  }
-  const withoutPrefix = clean.replace(/^paid[-_]/i, "");
-  if (withoutPrefix !== clean && withoutPrefix.length > 0) {
-    return withoutPrefix;
-  }
-  return clean;
-}
-
-export function buildTieredClientId(clientId: string, tier: ClientTier): string {
-  const base = getBaseClientId(clientId);
-  if (!base) return "";
-  return tier === "paid" ? `${base}-paid` : base;
-}
-
-export function friendlyClientTierLabel(tier: ClientTier): string {
-  return tier === "paid" ? "Paid" : "Free";
-}
-
-export function canClientAccessShimTier(input: {
-  clientId: string;
-  clientTier: ClientTier;
-  shimTier: "free" | "paid";
-  enforcePaidClientGate: boolean;
-}):
-  | { ok: true }
-  | {
-      ok: false;
-      code: "CLIENT_TIER_REQUIRED";
-      reason: string;
-      hint: string;
-    } {
-  if (!input.enforcePaidClientGate) return { ok: true };
-  if (input.shimTier !== "paid") return { ok: true };
-  if (input.clientId === "amplify_ui") return { ok: true };
-  if (input.clientTier === "paid") return { ok: true };
-  const paidId = buildTieredClientId(input.clientId, "paid") || `${input.clientId}-paid`;
-  return {
-    ok: false,
-    code: "CLIENT_TIER_REQUIRED",
-    reason: `Client '${input.clientId}' is on the Free tier, and paid shim tasks require a Paid-tier client.`,
-    hint: `Use a Paid-tier client (such as '${paidId}'), switch this client's tier to Paid in Permissions, or run a Free-tier task.`,
-  };
-}
 
 export function normalizeClientRole(raw: unknown): ClientRole | null {
   if (typeof raw !== "string") return null;
@@ -193,7 +117,7 @@ export function canClientAcceptDelegation(
       ok: false,
       code: "TARGET_NOT_PROVIDER",
       reason: "This chat is registered as a consumer (request-only) and does not accept delegated tasks.",
-      hint: "Switch this chat's role to 'provider' or 'both' in Permissions → Connected assistants & apps (or re-register with role: 'both').",
+      hint: "Switch this chat's role to 'provider' or 'both' in Settings → Connections.",
     };
   }
   if (
@@ -225,7 +149,7 @@ export function canClientSubmitJobs(
       ok: false,
       code: "CLIENT_PROVIDER_ONLY",
       reason: "This chat is registered as provider-only and cannot submit new jobs.",
-      hint: "Switch this chat's role to 'both' or 'consumer' in Permissions → Connected assistants & apps (or re-register with role: 'both').",
+      hint: "Switch this chat's role to 'both' or 'consumer' in Settings → Connections.",
     };
   }
   return { ok: true };

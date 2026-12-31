@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { LibraryAsset } from "@/core/library";
+import { isPreviewableMime } from "@/core/media";
 import { formatBytes, formatFriendlyTime } from "@/core/ui-labels";
-import HtmlArtifactPreview from "./HtmlArtifactPreview";
+import MediaPreview from "./MediaPreview";
 import { useFocusTrap } from "./useFocusTrap";
 
 const IGNORED_ARROW_TAGS = new Set(["VIDEO", "AUDIO", "INPUT", "TEXTAREA", "SELECT"]);
@@ -24,19 +25,10 @@ export default function AssetQuickLook({
   hasNext?: boolean;
 }) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const [noteText, setNoteText] = useState<string | null>(null);
-  const [noteError, setNoteError] = useState<string | null>(null);
 
   useFocusTrap(dialogRef, onClose);
 
-  const mime = (asset.mime_type || "").toLowerCase();
-  const isSvg = mime === "image/svg+xml";
-  const isPdf = mime === "application/pdf";
-  const isHtml = mime === "text/html" || mime.startsWith("text/html;") || mime === "application/xhtml+xml";
-  const showFallback =
-    !asset.inline_url ||
-    asset.category === "file" ||
-    (asset.category === "document" && !isSvg && !isPdf && !isHtml);
+  const canPreview = Boolean(asset.inline_url || asset.download_url) && isPreviewableMime(asset.mime_type);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -53,33 +45,6 @@ export default function AssetQuickLook({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [hasNext, hasPrev, onNext, onPrev]);
-
-  useEffect(() => {
-    if (asset.category !== "note" || !asset.inline_url) {
-      setNoteText(null);
-      setNoteError(null);
-      return;
-    }
-    let cancelled = false;
-    setNoteText(null);
-    setNoteError(null);
-    fetch(asset.inline_url)
-      .then((res) => {
-        if (!res.ok) throw new Error(`Preview unavailable (${res.status})`);
-        return res.text();
-      })
-      .then((txt) => {
-        if (!cancelled) setNoteText(txt.slice(0, 24_000));
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setNoteError(err instanceof Error ? err.message : "Unable to load preview.");
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [asset.artifact_id, asset.category, asset.inline_url]);
 
   return (
     <div
@@ -130,7 +95,7 @@ export default function AssetQuickLook({
         </div>
 
         <div className="cs-preview-stage">
-          {showFallback ? (
+          {!canPreview ? (
             <div className="cs-preview-fallback">
               <div className="cs-empty-heading">No inline preview available</div>
               <p className="cs-meta cs-empty-copy">
@@ -142,39 +107,19 @@ export default function AssetQuickLook({
                 </a>
               )}
             </div>
-          ) : asset.category === "video" ? (
-            <video controls playsInline src={asset.inline_url} className="cs-preview-video" />
-          ) : asset.category === "audio" ? (
-            <div className="cs-preview-audio-wrap">
-              <audio controls src={asset.inline_url} className="cs-preview-audio" />
-            </div>
-          ) : asset.category === "image" || isSvg ? (
-            <img src={asset.inline_url} alt={asset.title} className="cs-preview-img" />
-          ) : isHtml ? (
-            <HtmlArtifactPreview
-              downloadUrl={asset.download_url}
-              title={asset.title}
-              byteSize={asset.byte_size}
-              heightClass="modal"
+          ) : (
+            <MediaPreview
+              source={{
+                name: asset.title,
+                mimeType: asset.mime_type,
+                byteSize: asset.byte_size,
+                inlineUrl: asset.inline_url,
+                downloadUrl: asset.download_url,
+                fallbackText: asset.summary,
+              }}
+              variant="modal"
             />
-          ) : isPdf ? (
-            <iframe
-              src={asset.inline_url}
-              title={asset.title}
-              className="cs-preview-pdf"
-              sandbox="allow-same-origin"
-            />
-          ) : asset.category === "note" ? (
-            noteError ? (
-              <div className="cs-preview-fallback">
-                <div className="cs-meta">{noteError}</div>
-              </div>
-            ) : (
-              <pre className="cs-pre cs-preview-note">
-                {noteText ?? asset.summary ?? "Loading preview…"}
-              </pre>
-            )
-          ) : null}
+          )}
         </div>
 
         <div className="cs-quicklook-foot">

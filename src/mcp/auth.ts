@@ -3,8 +3,15 @@
 // with optional Amazon Cognito OAuth + RBAC ("OAuth via Cognito all the way through")
 // and optional static Bearer authentication for /api/mcp.
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 import { isAiStudioMode, resolvePublicOrigin } from "@/core/app-config";
+import {
+  deriveDeterministicAlias,
+  generateClientAlias,
+  normalizeClientAlias,
+} from "@/core/client-alias";
 import { normalizeClientIdAlias } from "@/core/envelope-normalizer";
+import { logDebug, logWarn } from "@/core/logger";
 import {
   isCognitoJwtConfigured,
   verifyCognitoJwt,
@@ -22,6 +29,8 @@ const DEFAULT_REFRESH_TOKEN_TTL_SEC = 60 * 60 * 24 * 30; // 30 days
 const AUTH_CODE_TTL_SEC = 5 * 60; // 5 minutes
 const COGNITO_STATE_TTL_SEC = 10 * 60; // 10 minutes
 const USED_JTI_CACHE_MAX = 2_000;
+
+export const MCP_COGNITO_STATE_COOKIE = "shimshimma_mcp_cog_state";
 
 const usedAuthCodeJtis = new Set<string>();
 
@@ -60,14 +69,6 @@ function getStaticBearerToken(): string | null {
   return t || null;
 }
 
-export function getDefaultMcpClientId(dbDefaultClientId?: string): string {
-  const raw =
-    dbDefaultClientId?.trim() ||
-    process.env.MCP_DEFAULT_CLIENT_ID?.trim() ||
-    "mcp";
-  return normalizeClientIdAlias(raw).toLowerCase() || "mcp";
-}
-
 export function isMcpOAuthEnabled(): boolean {
   const explicit = parseOptionalBoolEnv(process.env.MCP_OAUTH_ENABLED);
   if (explicit !== null) return explicit;
@@ -96,10 +97,11 @@ export function isMcpOpenAccessEnabled(): boolean {
 
 export function getUnauthenticatedMcpRole(): McpRole {
   const raw = process.env.MCP_UNAUTHENTICATED_ROLE?.trim().toLowerCase();
+  if (raw === "free" || raw === "paid") return "member";
   if (raw && (MCP_ROLES as readonly string[]).includes(raw)) {
     return raw as McpRole;
   }
-  return isAiStudioMode() ? "admin" : "free";
+  return isAiStudioMode() ? "admin" : "member";
 }
 
 export function isMcpEnabled(): boolean {
@@ -212,17 +214,145 @@ export function isAllowedRedirectUri(
   });
 }
 
+export type TokenEndpointAuthMethod = "none" | "client_secret_post" | "client_secret_basic";
+
 export interface DynamicClientRecord {
   name: string;
   redirect_uris: string[];
+  alias?: string;
+  auth_method?: TokenEndpointAuthMethod;
   iat: number;
+}
+
+function normalizeTokenEndpointAuthMethod(raw?: string): TokenEndpointAuthMethod {
+  const clean = raw?.trim().toLowerCase();
+  if (clean === "client_secret_post") return "client_secret_post";
+  if (clean === "client_secret_basic") return "client_secret_basic";
+  return "none";
+}
+
+function deriveDynamicClientSecret(clientId: string, secret: string): string {
+  return `cs_sec_${signHmac(`cs_secret:${clientId}`, secret)}`;
+}
+
+interface CompactDynamicClientRecord {
+  n: string;
+  u: string[];
+  al?: string;
+  a?: TokenEndpointAuthMethod;
+  i: number;
+}
+
+function hostMatchesDomain(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+export function inferMcpChatClientId(input: {
+  redirectUri?: string;
+  clientName?: string;
+}): string {
+  if (input.redirectUri) {
+    try {
+      const host = new URL(input.redirectUri).hostname.toLowerCase();
+      if (hostMatchesDomain(host, "googleusercontent.com") || hostMatchesDomain(host, "google.com")) {
+        return "gemini";
+      }
+      if (
+        hostMatchesDomain(host, "claude.ai") ||
+        hostMatchesDomain(host, "claude.com") ||
+        hostMatchesDomain(host, "anthropic.com")
+      ) {
+        return "claude";
+      }
+      if (
+        hostMatchesDomain(host, "quick.aws.com") ||
+        hostMatchesDomain(host, "quicksight.aws.amazon.com") ||
+        hostMatchesDomain(host, "quick.aws.amazon.com")
+      ) {
+        return "quick";
+      }
+      if (hostMatchesDomain(host, "chatgpt.com") || hostMatchesDomain(host, "openai.com")) {
+        return "chatgpt";
+      }
+      if (hostMatchesDomain(host, "meta.ai")) {
+        return "meta";
+      }
+      if (hostMatchesDomain(host, "muse.amazon.com") || hostMatchesDomain(host, "muse.ai")) {
+        return "muse";
+      }
+      if (hostMatchesDomain(host, "amazon.com")) {
+        return "amazon";
+      }
+      if (hostMatchesDomain(host, "copilot.microsoft.com")) {
+        return "copilot";
+      }
+    } catch {
+      // Ignore malformed redirect URI and fall back to client name
+    }
+  }
+
+  const rawName = (input.clientName ?? "").trim();
+  const lowerName = rawName.toLowerCase();
+  if (lowerName && lowerName !== "mcp client" && lowerName !== "configured mcp client") {
+    if (lowerName.includes("gemini") || lowerName.includes("google")) return "gemini";
+    if (lowerName.includes("claude") || lowerName.includes("anthropic")) return "claude";
+    if (lowerName.includes("quick")) return "quick";
+    if (lowerName.includes("chatgpt") || lowerName.includes("openai")) return "chatgpt";
+    if (lowerName.includes("meta")) return "meta";
+    if (lowerName.includes("muse")) return "muse";
+    if (lowerName.includes("amazon")) return "amazon";
+    if (lowerName.includes("copilot")) return "copilot";
+    if (lowerName.includes("codex")) return "codex";
+    if (lowerName.includes("antigravity")) return "antigravity";
+
+    const normalized = normalizeClientIdAlias(rawName)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48);
+    if (normalized) return normalized;
+  }
+
+  return "mcp";
+}
+
+export function normalizeOAuthClientDisplayName(
+  clientName: string | undefined,
+  redirectUris: readonly string[],
+): string {
+  const isGemini =
+    redirectUris.some((uri) => {
+      try {
+        const host = new URL(uri).hostname.toLowerCase();
+        return hostMatchesDomain(host, "googleusercontent.com") || hostMatchesDomain(host, "google.com");
+      } catch {
+        return false;
+      }
+    }) || inferMcpChatClientId({ redirectUri: redirectUris[0], clientName }) === "gemini";
+  if (isGemini) {
+    return "Gemini";
+  }
+  return (clientName?.trim() || "MCP Client").slice(0, 120);
 }
 
 export function registerDynamicClient(input: {
   clientName?: string;
+  alias?: string;
   redirectUris: string[];
   allowedRedirectOrigins?: readonly string[];
-}): { ok: true; clientId: string; clientName: string; redirectUris: string[] } | { ok: false; error: string } {
+  tokenEndpointAuthMethod?: string;
+}):
+  | {
+      ok: true;
+      clientId: string;
+      clientSecret?: string;
+      clientSecretExpiresAt?: number;
+      tokenEndpointAuthMethod: TokenEndpointAuthMethod;
+      clientName: string;
+      alias: string;
+      redirectUris: string[];
+    }
+  | { ok: false; error: string } {
   const secret = getOAuthSecret();
   if (!secret) return { ok: false, error: "OAuth is not configured on this server." };
 
@@ -237,28 +367,99 @@ export function registerDynamicClient(input: {
       return { ok: false, error: `Redirect URI origin is not allowed: ${uri}` };
     }
   }
-  const clientName = (input.clientName?.trim() || "MCP Client").slice(0, 120);
-  const record: DynamicClientRecord = {
-    name: clientName,
-    redirect_uris: cleanedUris,
-    iat: Math.floor(Date.now() / 1000),
+  const clientName = normalizeOAuthClientDisplayName(input.clientName, cleanedUris);
+  const alias = normalizeClientAlias(input.alias) ?? generateClientAlias();
+  const authMethod = normalizeTokenEndpointAuthMethod(input.tokenEndpointAuthMethod);
+  const compact: CompactDynamicClientRecord = {
+    n: clientName,
+    u: cleanedUris,
+    al: alias,
+    ...(authMethod !== "none" ? { a: authMethod } : {}),
+    i: Math.floor(Date.now() / 1000),
   };
-  const clientId = signEnvelope("cs_cid", record as unknown as Record<string, unknown>, secret);
-  return { ok: true, clientId, clientName, redirectUris: cleanedUris };
+  const compressed = zlib.deflateRawSync(Buffer.from(JSON.stringify(compact), "utf-8"), {
+    level: 9,
+  });
+  const encoded = compressed.toString("base64url");
+  const sig = signHmac(`cs_cidz:${encoded}`, secret);
+  const clientId = `cs_cidz_${encoded}.${sig}`;
+  if (authMethod !== "none") {
+    return {
+      ok: true,
+      clientId,
+      clientSecret: deriveDynamicClientSecret(clientId, secret),
+      clientSecretExpiresAt: 0,
+      tokenEndpointAuthMethod: authMethod,
+      clientName,
+      alias,
+      redirectUris: cleanedUris,
+    };
+  }
+  return {
+    ok: true,
+    clientId,
+    tokenEndpointAuthMethod: "none",
+    clientName,
+    alias,
+    redirectUris: cleanedUris,
+  };
 }
 
 export function verifyDynamicClientId(
   clientId: string,
-): { name: string; redirect_uris: string[] } | null {
+): {
+  name: string;
+  alias: string;
+  redirect_uris: string[];
+  token_endpoint_auth_method: TokenEndpointAuthMethod;
+} | null {
   const secret = getOAuthSecret();
   if (!secret || !clientId) return null;
 
   const staticCid = process.env.MCP_OAUTH_CLIENT_ID?.trim();
   if (staticCid && timingSafeEqualUtf8(clientId, staticCid)) {
+    const staticSecret = process.env.MCP_OAUTH_CLIENT_SECRET?.trim();
     return {
       name: "Configured MCP Client",
+      alias: deriveDeterministicAlias(clientId),
       redirect_uris: [],
+      token_endpoint_auth_method: staticSecret ? "client_secret_post" : "none",
     };
+  }
+
+  if (clientId.startsWith("cs_cidz_")) {
+    const rest = clientId.slice("cs_cidz_".length);
+    const dotIdx = rest.lastIndexOf(".");
+    if (dotIdx <= 0) return null;
+    const encoded = rest.slice(0, dotIdx);
+    const sig = rest.slice(dotIdx + 1);
+    if (!encoded || !sig) return null;
+    const expectedSig = signHmac(`cs_cidz:${encoded}`, secret);
+    if (!timingSafeEqualUtf8(sig, expectedSig)) return null;
+    try {
+      const inflated = zlib.inflateRawSync(Buffer.from(encoded, "base64url"), {
+        maxOutputLength: 16 * 1024,
+      });
+      const parsed = JSON.parse(inflated.toString("utf-8")) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      const rec = parsed as Partial<CompactDynamicClientRecord>;
+      if (!Array.isArray(rec.u)) return null;
+      const uris = rec.u.filter((u): u is string => typeof u === "string");
+      if (uris.length === 0) return null;
+      return {
+        name: normalizeOAuthClientDisplayName(
+          typeof rec.n === "string" ? rec.n : undefined,
+          uris,
+        ),
+        alias: normalizeClientAlias(rec.al) ?? deriveDeterministicAlias(clientId),
+        redirect_uris: uris,
+        token_endpoint_auth_method: normalizeTokenEndpointAuthMethod(
+          typeof rec.a === "string" ? rec.a : undefined,
+        ),
+      };
+    } catch {
+      return null;
+    }
   }
 
   const parsed = verifyEnvelope<DynamicClientRecord & Record<string, unknown>>(
@@ -270,9 +471,49 @@ export function verifyDynamicClientId(
   const uris = parsed.redirect_uris.filter((u): u is string => typeof u === "string");
   if (uris.length === 0) return null;
   return {
-    name: typeof parsed.name === "string" ? parsed.name : "MCP Client",
+    name: normalizeOAuthClientDisplayName(
+      typeof parsed.name === "string" ? parsed.name : undefined,
+      uris,
+    ),
+    alias: normalizeClientAlias(parsed.alias) ?? deriveDeterministicAlias(clientId),
     redirect_uris: uris,
+    token_endpoint_auth_method: normalizeTokenEndpointAuthMethod(
+      typeof parsed.auth_method === "string" ? parsed.auth_method : undefined,
+    ),
   };
+}
+
+export function verifyDynamicClientSecret(
+  clientId: string,
+  clientSecret?: string,
+): { ok: true } | { ok: false; error: string; description: string } {
+  const secret = getOAuthSecret();
+  if (!secret) {
+    return { ok: false, error: "server_error", description: "OAuth is not configured." };
+  }
+
+  const staticCid = process.env.MCP_OAUTH_CLIENT_ID?.trim();
+  if (staticCid && timingSafeEqualUtf8(clientId, staticCid)) {
+    const staticSecret = process.env.MCP_OAUTH_CLIENT_SECRET?.trim();
+    if (!staticSecret) return { ok: true };
+    if (!clientSecret || !timingSafeEqualUtf8(clientSecret, staticSecret)) {
+      return { ok: false, error: "invalid_client", description: "Invalid or missing client_secret." };
+    }
+    return { ok: true };
+  }
+
+  const client = verifyDynamicClientId(clientId);
+  if (!client) {
+    return { ok: false, error: "invalid_client", description: "Unknown client_id." };
+  }
+  if (client.token_endpoint_auth_method === "none") {
+    return { ok: true };
+  }
+  const expected = deriveDynamicClientSecret(clientId, secret);
+  if (!clientSecret || !timingSafeEqualUtf8(clientSecret, expected)) {
+    return { ok: false, error: "invalid_client", description: "Invalid or missing client_secret." };
+  }
+  return { ok: true };
 }
 
 export function isRedirectUriAllowedForClient(
@@ -299,9 +540,16 @@ function toPrincipalAuth(claims: EmbeddedPrincipalClaims): McpPrincipalAuth {
     ? claims.groups.filter((g): g is string => typeof g === "string")
     : [];
   const validRoles: McpRole[] = Array.isArray(claims.roles)
-    ? claims.roles.filter(
-        (r): r is McpRole =>
-          r === "viewer" || r === "free" || r === "paid" || r === "protected" || r === "admin",
+    ? Array.from(
+        new Set(
+          claims.roles
+            .map((r: string): McpRole | null => {
+              if (r === "free" || r === "paid") return "member";
+              if (r === "viewer" || r === "member" || r === "protected" || r === "admin") return r;
+              return null;
+            })
+            .filter((r): r is McpRole => r !== null),
+        ),
       )
     : [];
   const roles: McpRole[] =
@@ -345,7 +593,7 @@ export function createAuthorizationCode(input: {
   if (input.codeChallengeMethod !== "S256" || !input.codeChallenge.trim()) {
     return null;
   }
-  const chat = normalizeClientIdAlias(input.chatClientId).toLowerCase() || getDefaultMcpClientId();
+  const chat = normalizeClientIdAlias(input.chatClientId).toLowerCase() || "mcp";
   const principal = input.principal ?? { roles: ["admin"], groups: [], provider: "builtin" };
   const claims: AuthCodeClaims = {
     typ: "code",
@@ -427,6 +675,7 @@ function mintTokenPair(input: {
 export function exchangeAuthorizationCode(input: {
   code: string;
   clientId: string;
+  clientSecret?: string;
   redirectUri: string;
   codeVerifier: string;
   accessTokenTtlSec?: number;
@@ -460,6 +709,12 @@ export function exchangeAuthorizationCode(input: {
   }
   if (!timingSafeEqualUtf8(claims.cid, input.clientId)) {
     return { ok: false, error: "invalid_grant", description: "client_id mismatch." };
+  }
+  if (verifyDynamicClientId(claims.cid)) {
+    const secretCheck = verifyDynamicClientSecret(claims.cid, input.clientSecret);
+    if (!secretCheck.ok) {
+      return secretCheck;
+    }
   }
   if (!timingSafeEqualUtf8(claims.ru, input.redirectUri)) {
     return { ok: false, error: "invalid_grant", description: "redirect_uri mismatch." };
@@ -504,6 +759,7 @@ export function verifyRefreshTokenClientId(refreshToken: string): string | null 
 export function exchangeRefreshToken(input: {
   refreshToken: string;
   clientId?: string;
+  clientSecret?: string;
   accessTokenTtlSec?: number;
   refreshTokenTtlSec?: number;
 }):
@@ -532,6 +788,12 @@ export function exchangeRefreshToken(input: {
   if (input.clientId && !timingSafeEqualUtf8(claims.cid, input.clientId)) {
     return { ok: false, error: "invalid_grant", description: "client_id mismatch." };
   }
+  if (verifyDynamicClientId(claims.cid)) {
+    const secretCheck = verifyDynamicClientSecret(claims.cid, input.clientSecret);
+    if (!secretCheck.ok) {
+      return secretCheck;
+    }
+  }
   return {
     ok: true,
     tokens: mintTokenPair({
@@ -556,6 +818,7 @@ export interface CognitoStatePayload {
   chat_client_id: string;
   cog_redirect_uri: string;
   cog_code_verifier: string;
+  state_nonce_hash?: string;
 }
 
 export interface CognitoStateClaims extends CognitoStatePayload, Record<string, unknown> {
@@ -581,6 +844,49 @@ export function verifyCognitoStateToken(token: string | null | undefined): Cogni
   if (!parsed || parsed.typ !== "cog_state" || typeof parsed.exp !== "number") return null;
   if (parsed.exp < Math.floor(Date.now() / 1000)) return null;
   return parsed;
+}
+
+export function createCognitoStateCookieBundle(
+  payload: Omit<CognitoStatePayload, "state_nonce_hash">,
+): { stateNonce: string; cookieToken: string } | null {
+  const stateNonce = `cs_cn_${crypto.randomBytes(24).toString("base64url")}`;
+  const stateNonceHash = crypto
+    .createHash("sha256")
+    .update(stateNonce, "utf-8")
+    .digest("base64url");
+  const cookieToken = createCognitoStateToken({
+    ...payload,
+    state_nonce_hash: stateNonceHash,
+  });
+  if (!cookieToken) return null;
+  return { stateNonce, cookieToken };
+}
+
+export function verifyCognitoStateCookieBundle(
+  rawState: string | null | undefined,
+  cookieToken: string | null | undefined,
+): CognitoStateClaims | null {
+  if (!rawState) return null;
+  if (rawState.startsWith("cs_cn_")) {
+    const parsed = verifyCognitoStateToken(cookieToken);
+    if (!parsed || typeof parsed.state_nonce_hash !== "string" || !parsed.state_nonce_hash) {
+      return null;
+    }
+    const computedHash = crypto
+      .createHash("sha256")
+      .update(rawState, "utf-8")
+      .digest("base64url");
+    if (!timingSafeEqualUtf8(computedHash, parsed.state_nonce_hash)) {
+      return null;
+    }
+    return parsed;
+  }
+  if (rawState.startsWith("cs_cst_")) {
+    const parsed = verifyCognitoStateToken(rawState);
+    if (!parsed || parsed.state_nonce_hash) return null;
+    return parsed;
+  }
+  return null;
 }
 
 export function createConsentCsrfToken(ttlSec = 600): string | null {
@@ -616,6 +922,7 @@ export async function verifyMcpBearerRequest(
   const match = header.match(/^Bearer\s+(.+)$/i);
   const rawToken = match?.[1]?.trim() ?? "";
   if (!rawToken) {
+    logWarn("mcp.auth.rejected", { component: "mcp.auth", reason: "missing_bearer" });
     return { ok: false, reason: "Missing Authorization: Bearer token." };
   }
 
@@ -624,19 +931,23 @@ export async function verifyMcpBearerRequest(
   if (secret && rawToken.startsWith("cs_at_")) {
     const claims = verifyEnvelope<TokenClaims>("cs_at", rawToken, secret);
     if (!claims || claims.typ !== "access") {
+      logWarn("mcp.auth.rejected", { component: "mcp.auth", method: "oauth", reason: "invalid_token" });
       return { ok: false, reason: "Invalid OAuth access token." };
     }
     if (typeof claims.exp !== "number" || claims.exp < Math.floor(Date.now() / 1000)) {
+      logWarn("mcp.auth.rejected", { component: "mcp.auth", method: "oauth", reason: "token_expired" });
       return { ok: false, reason: "OAuth access token expired." };
     }
-    const chat = normalizeClientIdAlias(claims.chat).toLowerCase() || getDefaultMcpClientId();
+    const chat = normalizeClientIdAlias(claims.chat).toLowerCase() || "mcp";
+    const principal = toPrincipalAuth(claims);
+    logDebug("mcp.auth.verified", { component: "mcp.auth", method: "oauth", client_id: chat, provider: principal.provider, roles: principal.roles });
     return {
       ok: true,
       clientId: chat,
       oauthClientId: claims.cid,
       authMethod: "oauth",
       scope: claims.scope || "mcp:tools",
-      principal: toPrincipalAuth(claims),
+      principal,
     };
   }
 
@@ -644,6 +955,7 @@ export async function verifyMcpBearerRequest(
   if (isCognitoJwtConfigured() && rawToken.startsWith("eyJ") && rawToken.split(".").length === 3) {
     const verified = await verifyCognitoJwt(rawToken);
     if (!verified.ok) {
+      logWarn("mcp.auth.rejected", { component: "mcp.auth", method: "cognito_jwt", reason: verified.reason });
       return { ok: false, reason: verified.reason };
     }
     const snapshot = await loadPermissionsSnapshot("default");
@@ -654,7 +966,8 @@ export async function verifyMcpBearerRequest(
     const headerCid = request.headers.get("x-shimshimma-client-id")?.trim();
     const clientId = headerCid
       ? normalizeClientIdAlias(headerCid).toLowerCase()
-      : getDefaultMcpClientId(snapshot.oauthSettings.default_client_id);
+      : "mcp";
+    logDebug("mcp.auth.verified", { component: "mcp.auth", method: "cognito_jwt", client_id: clientId, roles, groups: verified.claims.groups });
     return {
       ok: true,
       clientId,
@@ -676,10 +989,11 @@ export async function verifyMcpBearerRequest(
     const headerCid = request.headers.get("x-shimshimma-client-id")?.trim();
     const clientId = headerCid
       ? normalizeClientIdAlias(headerCid).toLowerCase()
-      : getDefaultMcpClientId();
+      : "mcp";
+    logDebug("mcp.auth.verified", { component: "mcp.auth", method: "bearer", client_id: clientId, roles: ["admin"] });
     return {
       ok: true,
-      clientId: clientId || "claude",
+      clientId,
       authMethod: "bearer",
       scope: "mcp:tools",
       principal: {
@@ -692,5 +1006,6 @@ export async function verifyMcpBearerRequest(
     };
   }
 
+  logWarn("mcp.auth.rejected", { component: "mcp.auth", reason: "token_rejected" });
   return { ok: false, reason: "Bearer token rejected." };
 }

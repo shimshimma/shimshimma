@@ -59,7 +59,12 @@ export const SHIM_STARTER_BLUEPRINTS: ShimStarterBlueprint[] = [
         },
       ],
     },
-    sourceCode: `export async function ready(ctx) {
+    sourceCode: `// Structured logging via ctx.logger.{trace,debug,info,warn,error}(msg, fields)
+// is captured in run logs AND forwarded to CloudWatch (controlled by LOG_LEVEL).
+// Never log raw secrets, API keys, tokens, or credentials.
+export async function ready(ctx) {
+  ctx?.logger?.debug?.("Checking starter shim runtime");
+  ctx?.logger?.info?.("hello-mjs ready in sandbox");
   return {
     ready: true,
     summary: "hello-mjs ready in sandbox",
@@ -68,18 +73,36 @@ export const SHIM_STARTER_BLUEPRINTS: ShimStarterBlueprint[] = [
 }
 
 export async function run(input, ctx) {
+  const startedAt = Date.now();
+  const task = String(input?.task ?? "transform");
   const text = String(input?.params?.text ?? "").trim();
-  return {
-    status: "succeeded",
-    summary: \`Transformed \${text.length} char(s)\`,
-    outputs: [
-      {
-        name: "result.json",
-        mime_type: "application/json",
-        inline_value: { upper: text.toUpperCase(), length: text.length },
-      },
-    ],
-  };
+
+  ctx?.logger?.debug?.("Received transform input", { task, char_count: text.length });
+  if (!text) {
+    ctx?.logger?.warn?.("Empty text received", { task });
+    return { status: "failed", summary: "Missing required 'text' parameter.", outputs: [] };
+  }
+
+  try {
+    const duration_ms = Math.max(0, Date.now() - startedAt);
+    ctx?.logger?.info?.("Transform completed", { task, char_count: text.length, duration_ms });
+    return {
+      status: "succeeded",
+      summary: \`Transformed \${text.length} char(s)\`,
+      outputs: [
+        {
+          name: "result.json",
+          mime_type: "application/json",
+          inline_value: { upper: text.toUpperCase(), length: text.length },
+        },
+      ],
+      metrics: { length: text.length, duration_ms },
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    ctx?.logger?.error?.("Transform failed", { task, error: message });
+    return { status: "failed", summary: message, outputs: [] };
+  }
 }
 `,
   },
@@ -98,6 +121,13 @@ export const SHIM_FORMAT_SPEC = {
   ai_policies: ["none", "hosted_api", "local_model"] as const,
   cost_classes: ["free", "low", "medium", "high"] as const,
   approval_rules: ["auto", "operator_required"] as const,
+  logging: {
+    levels: ["trace", "debug", "info", "warn", "error"] as const,
+    api: "ctx.logger.<level>(message, fields?)",
+    compat: ["ctx.log(message, fields?)", "console.{trace,debug,log,info,warn,error}"],
+    env_control: "LOG_LEVEL",
+    cloudwatch_forwarding: true,
+  },
   limits: {
     max_zip_bytes: 2_000_000,
     max_source_bytes: 200_000,
@@ -118,6 +148,34 @@ export function renderShimFormatMarkdown(): string {
     "## Exported Entrypoint Functions",
     "- `export async function ready(ctx)` — returns `{ ready, summary, checks }`.",
     "- `export async function run(input, ctx)` — receives `{ task, params }` and returns `{ status, summary, outputs }`.",
+    "",
+    "## Structured Logging (`ctx.logger`)",
+    "Always instrument `ready(ctx)` and `run(input, ctx)` with multi-level structured logging.",
+    "Logs are saved in the run log (up to 100 entries) and forwarded to CloudWatch Logs as JSON (filtered by `LOG_LEVEL`, default `info`).",
+    "- `ctx.logger.trace(msg, fields)` — ultra-verbose step/loop tracing (`LOG_LEVEL=trace`).",
+    "- `ctx.logger.debug(msg, fields)` — diagnostic shapes, counts, and intermediate steps (`LOG_LEVEL=debug`).",
+    "- `ctx.logger.info(msg, fields)` — lifecycle milestones, upstream status, `duration_ms`.",
+    "- `ctx.logger.warn(msg, fields)` — recoverable issues, validation warnings, retries/fallbacks.",
+    "- `ctx.logger.error(msg, fields)` — failures with safe error messages (never raw secrets).",
+    "- Backward compatible: `ctx.log(...)` maps to `info`, and `console.{trace,debug,log,info,warn,error}` are captured too.",
+    "",
+    "Example:",
+    "```js",
+    'ctx?.logger?.debug?.("Calling upstream API", { task: input.task, host: "api.example.com" });',
+    'ctx?.logger?.info?.("Completed task", { task: input.task, duration_ms });',
+    'ctx?.logger?.warn?.("Using fallback value", { field: "format" });',
+    'ctx?.logger?.error?.("Upstream failed", { status: resp.status });',
+    "```",
+    "",
+    "CloudWatch Logs Insights tip:",
+    "```sql",
+    "fields @timestamp, level, event, shim, task, duration_ms, message",
+    '| filter component = "shim.sandbox"',
+    "| sort @timestamp desc",
+    "| limit 50",
+    "```",
+    "",
+    "Security: Never log API keys, OAuth tokens, passwords, or raw secret values (the sandbox also scrubs literal secret strings automatically).",
     "",
     "## Workflow",
     "1. Export any shim from the Shims view as a `.zip` file.",

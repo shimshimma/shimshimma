@@ -6,17 +6,21 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { pool } from "@/aws/db";
+import { isAiStudioMode } from "@/core/app-config";
+import { buildAliasedClientId } from "@/core/client-alias";
+import { friendlyClientName } from "@/core/ui-labels";
 import {
   checkLoginRateLimit,
   clearLoginFailures,
   recordLoginFailure,
 } from "@/core/login-rate-limit";
 import {
+  MCP_COGNITO_STATE_COOKIE,
   createAuthorizationCode,
-  createCognitoStateToken,
+  createCognitoStateCookieBundle,
   createConsentCsrfToken,
-  getDefaultMcpClientId,
   getPublicOrigin,
+  inferMcpChatClientId,
   isMcpOAuthConfigured,
   isMcpOAuthEnabled,
   isRedirectUriAllowedForClient,
@@ -118,8 +122,9 @@ function renderConsentPage(params: {
   const forceHint = params.forcePasswordChange
     ? `<div class="warn" role="status">A temporary password is active. Sign in below to set your permanent password and finish connecting.</div>`
     : "";
+  const detectedLabel = friendlyClientName(params.defaultChatClientId);
   const authBlock = params.useCognito
-    ? `<p class="hint">Sign in with <strong>Amazon Cognito</strong> to apply your workspace permissions. If you have a temporary password, Cognito will prompt you to set a new password during sign-in.</p>`
+    ? `<p class="hint">Assistant: <strong>${escapeHtml(detectedLabel)}</strong>. Sign in with <strong>Amazon Cognito</strong> to apply your workspace permissions. If you have a temporary password, Cognito will prompt you to set a new password during sign-in.</p>`
     : params.alreadySignedIn && !params.forcePasswordChange
       ? `<p class="hint">Signed in as workspace admin. Click Authorize to link this connector.</p>`
       : `<label>Username<input name="username" autocomplete="username" placeholder="Admin username" required /></label>
@@ -128,6 +133,12 @@ function renderConsentPage(params: {
   const datalistHtml = params.registeredClientIds
     .map((id) => `<option value="${escapeHtml(id)}"></option>`)
     .join("");
+  const clientField = params.useCognito
+    ? `<input type="hidden" name="chat_client_id" value="${escapeHtml(params.defaultChatClientId)}" />`
+    : `<label>Assistant profile
+        <input name="chat_client_id" list="client-choices" value="${escapeHtml(params.defaultChatClientId)}" maxlength="64" required />
+        <datalist id="client-choices">${datalistHtml}</datalist>
+      </label>`;
 
   return `<!doctype html>
 <html lang="en">
@@ -154,10 +165,7 @@ function renderConsentPage(params: {
       <input type="hidden" name="scope" value="${escapeHtml(params.scope)}" />
       <input type="hidden" name="csrf" value="${escapeHtml(params.csrf)}" />
       <input type="hidden" name="force_password_change" value="${params.forcePasswordChange ? "1" : ""}" />
-      <label>Assistant profile
-        <input name="chat_client_id" list="client-choices" value="${escapeHtml(params.defaultChatClientId)}" maxlength="64" required />
-        <datalist id="client-choices">${datalistHtml}</datalist>
-      </label>
+      ${clientField}
       ${authBlock}
       <div class="actions">
         <button type="submit" name="decision" value="deny">Cancel</button>
@@ -298,12 +306,17 @@ export async function GET(request: Request) {
   }
 
   const csrf = createConsentCsrfToken() ?? "";
-  const defaultChatClientId = getDefaultMcpClientId(oauthSettings.default_client_id);
+  const baseFamily = inferMcpChatClientId({
+    redirectUri,
+    clientName: client.name,
+  });
+  const defaultChatClientId = buildAliasedClientId(baseFamily, dbClientRule?.alias || client.alias);
+  const displayClientName = friendlyClientName(defaultChatClientId);
   const forcePasswordChange = !useCognito && (forcePasswordChangeParam || isOperatorPasswordChangeRequired());
 
   if (!useCognito && forcePasswordChangeParam) {
     const html = renderPasswordChangePage({
-      clientName: client.name,
+      clientName: displayClientName,
       clientId,
       redirectUri,
       state,
@@ -318,9 +331,9 @@ export async function GET(request: Request) {
     return new NextResponse(html, { status: 200, headers: CONSENT_HTML_HEADERS });
   }
 
-  const registeredClientIds = await loadRegisteredClientIds();
+  const registeredClientIds = useCognito ? [] : await loadRegisteredClientIds();
   const html = renderConsentPage({
-    clientName: client.name,
+    clientName: displayClientName,
     clientId,
     redirectUri,
     state,
@@ -370,14 +383,19 @@ export async function POST(request: Request) {
   const csrf = str("csrf");
   const decision = str("decision");
   const forcePasswordChangeFlag = str("force_password_change") === "1";
-  const chatClientId =
-    str("chat_client_id").trim() || getDefaultMcpClientId(oauthSettings.default_client_id);
-
   const client = verifyDynamicClientId(clientId);
   if (!client || !isRedirectUriAllowedForClient(client, redirectUri, oauthSettings.allowed_redirect_origins)) {
     return NextResponse.json({ error: "invalid_client" }, { status: 400 });
   }
+  const baseFamily = inferMcpChatClientId({
+    redirectUri,
+    clientName: client.name,
+  });
   const dbClientRule = await getOAuthClientRule("default", clientId);
+  const chatClientId =
+    str("chat_client_id").trim() ||
+    buildAliasedClientId(baseFamily, dbClientRule?.alias || client.alias);
+  const displayClientName = friendlyClientName(chatClientId);
   if (dbClientRule && !dbClientRule.enabled) {
     return NextResponse.json(
       { error: "access_denied", error_description: "Connected app has been disabled by an admin." },
@@ -408,7 +426,7 @@ export async function POST(request: Request) {
 
     const rerenderError = (error: string, status = 400) => {
       const html = renderPasswordChangePage({
-        clientName: client.name,
+        clientName: displayClientName,
         clientId,
         redirectUri,
         state,
@@ -488,7 +506,7 @@ export async function POST(request: Request) {
       .update(cogCodeVerifier, "utf-8")
       .digest("base64url");
 
-    const cogState = createCognitoStateToken({
+    const bundle = createCognitoStateCookieBundle({
       mcp_client_id: clientId,
       mcp_redirect_uri: redirectUri,
       mcp_state: state,
@@ -499,22 +517,32 @@ export async function POST(request: Request) {
       cog_redirect_uri: cogRedirectUri,
       cog_code_verifier: cogCodeVerifier,
     });
-    const authorizeUrl = cogState
+    const authorizeUrl = bundle
       ? buildCognitoAuthorizeUrl({
           redirectUri: cogRedirectUri,
-          state: cogState,
+          state: bundle.stateNonce,
           codeChallenge: cogCodeChallenge,
           scope: "openid email profile",
         })
       : null;
 
-    if (!authorizeUrl) {
+    if (!bundle || !authorizeUrl) {
       return NextResponse.json(
         { error: "server_error", error_description: "Unable to build sign-in URL." },
         { status: 503 },
       );
     }
-    return NextResponse.redirect(authorizeUrl, 302);
+    const aiStudio = isAiStudioMode();
+    const res = NextResponse.redirect(authorizeUrl, 302);
+    res.headers.set("Cache-Control", "no-store");
+    res.cookies.set(MCP_COGNITO_STATE_COOKIE, bundle.cookieToken, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: aiStudio || process.env.NODE_ENV === "production",
+      path: "/api/mcp/oauth/cognito/callback",
+      maxAge: 600,
+    });
+    return res;
   }
 
   // Built-in workspace password sign-in
@@ -531,7 +559,7 @@ export async function POST(request: Request) {
     const limit = checkLoginRateLimit(rateKey);
     if (!limit.allowed) {
       const html = renderConsentPage({
-        clientName: client.name,
+        clientName: displayClientName,
         clientId,
         redirectUri,
         state,
@@ -555,7 +583,7 @@ export async function POST(request: Request) {
     if (!verifyOperatorCredentials(username, password)) {
       recordLoginFailure(rateKey);
       const html = renderConsentPage({
-        clientName: client.name,
+        clientName: displayClientName,
         clientId,
         redirectUri,
         state,
@@ -584,7 +612,7 @@ export async function POST(request: Request) {
         redirectUri,
       });
       const html = renderPasswordChangePage({
-        clientName: client.name,
+        clientName: displayClientName,
         clientId,
         redirectUri,
         state,

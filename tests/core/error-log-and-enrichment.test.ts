@@ -84,13 +84,7 @@ describe("classifyShimError", () => {
     assert.ok(to.hint && to.hint.length > 0);
   });
 
-  it("classifies budget, auth, rate limit, timeout, network, and syntax errors cleanly", () => {
-    const budgetErr = Object.assign(new Error("Daily budget exceeded"), {
-      name: "BudgetExceededError",
-    });
-    assert.equal(classifyShimError(budgetErr).httpStatus, 402);
-    assert.equal(classifyShimError(budgetErr).code, "BUDGET_EXCEEDED");
-
+  it("classifies auth, rate limit, timeout, network, and syntax errors cleanly", () => {
     const authErr = Object.assign(new Error("AccessDeniedException: User not authorized"), {
       name: "AccessDeniedException",
     });

@@ -6,6 +6,7 @@ import {
   runPlaywrightAction,
   type PlaywrightActionResult,
 } from "@/app/actions";
+import MediaPreview from "../MediaPreview";
 import { notifyStudioRefresh } from "../useStudioSync";
 import { DEFAULT_PLAYWRIGHT_SCRIPT } from "./templates";
 import WorkbenchSplitPane from "./WorkbenchSplitPane";
@@ -59,7 +60,6 @@ export default function PlaywrightPlayground({
       <div className="cs-playground-head">
         <div>
           <h3 className="cs-h3">Playwright</h3>
-          <div className="cs-meta">Paste any link or write steps to record a playable video clip.</div>
         </div>
         <button
           type="button"
@@ -122,9 +122,19 @@ export default function PlaywrightPlayground({
         >
           <div className={result.videoUrl ? "cs-mb-sm" : undefined}>{result.message}</div>
           {result.videoUrl && (
-            <video controls playsInline src={result.videoUrl} className="cs-media-video cs-mb-xs" />
+            <div className="cs-mb-xs">
+              <MediaPreview
+                source={{
+                  name: "Recording",
+                  mimeType: "video/webm",
+                  inlineUrl: result.videoUrl,
+                  downloadUrl: result.downloadUrl ?? null,
+                }}
+                variant="compact"
+              />
+            </div>
           )}
-          {result.downloadUrl && (
+          {result.downloadUrl && !result.videoUrl && (
             <a href={result.downloadUrl} className="cs-feed-link" download>
               Download video
             </a>
@@ -132,10 +142,7 @@ export default function PlaywrightPlayground({
         </div>
       ) : (
         <div className="cs-empty">
-          <div className="cs-empty-heading">Ready to record</div>
-          <p className="cs-meta cs-empty-copy">
-            Click <strong>Record video</strong> to capture the webpage and play the clip directly here.
-          </p>
+          <div className="cs-meta">Click Record to capture a video.</div>
         </div>
       )}
     </div>

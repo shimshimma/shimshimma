@@ -10,7 +10,6 @@ import {
   listOpenRouterModels,
   type OpenRouterChatMessage,
 } from "@/runtime/engines/openrouter";
-import { isOpenRouterFreeModelId } from "@/runtime/tiers";
 import { ShimConfigError, ShimValidationError, type BuiltInShimDefinition } from "@/runtime/types";
 
 export const openRouterShim: BuiltInShimDefinition = {
@@ -223,7 +222,7 @@ export const openRouterShim: BuiltInShimDefinition = {
     const maxTokens =
       typeof inputMap.max_tokens === "number" && Number.isFinite(inputMap.max_tokens)
         ? Math.min(Math.max(Math.round(inputMap.max_tokens), 1), 16384)
-        : 512;
+        : 256;
     const responseFormat =
       inputMap.response_format &&
       typeof inputMap.response_format === "object" &&
@@ -231,19 +230,12 @@ export const openRouterShim: BuiltInShimDefinition = {
         ? (inputMap.response_format as Record<string, unknown>)
         : undefined;
 
-    const explicitTier =
-      inputMap.tier === "free" || inputMap.tier === "paid" ? inputMap.tier : null;
-
     let targetModels: string[];
     if (ctx.taskName === "ask_model") {
-      const defaultModel =
-        explicitTier === "free"
-          ? "deepseek/deepseek-chat-v3-0324:free"
-          : getOpenRouterDefaultModel();
       const picked =
         (typeof inputMap.model === "string" && inputMap.model.trim()) ||
         (typeof inputMap.model_id === "string" && inputMap.model_id.trim()) ||
-        defaultModel;
+        getOpenRouterDefaultModel();
       targetModels = [picked];
     } else {
       const rawModels = Array.isArray(inputMap.models)
@@ -260,28 +252,8 @@ export const openRouterShim: BuiltInShimDefinition = {
               0,
               MAX_OPENROUTER_COMPARE_MODELS,
             )
-          : explicitTier === "free"
-            ? ["deepseek/deepseek-chat-v3-0324:free", "google/gemma-3-27b-it:free"]
-            : [getOpenRouterDefaultModel(), "openai/gpt-4o-mini"];
+          : ["google/gemma-3-27b-it:free", "meta-llama/llama-3.3-70b-instruct:free"];
     }
-
-    if (explicitTier === "free") {
-      const paidModel = targetModels.find((m) => !isOpenRouterFreeModelId(m));
-      if (paidModel) {
-        throw new ShimValidationError(
-          `Model '${paidModel}' is a paid model and cannot run under tier: 'free'.`,
-          {
-            fieldPath: ctx.taskName === "ask_model" ? "model" : "models",
-            hint: `Pick a ':free' model slug or pass tier: 'paid'.`,
-          },
-        );
-      }
-    }
-
-    const isAllFree = targetModels.every((m) => isOpenRouterFreeModelId(m));
-    const resolvedTier: "free" | "paid" = isAllFree ? "free" : "paid";
-    const estimatedCost = isAllFree ? 0 : Number((0.002 * targetModels.length).toFixed(4));
-    const spendEntryId = isAllFree ? null : await ctx.debitSpend(estimatedCost);
 
     const firstModel = targetModels[0] ?? getOpenRouterDefaultModel();
     const report =
@@ -314,25 +286,15 @@ export const openRouterShim: BuiltInShimDefinition = {
           });
 
     const anySucceeded = report.succeeded_count > 0;
-    const art = await ctx.saveJsonArtifact("openrouter_report.json", {
-      tier: resolvedTier,
-      ...report,
-    });
+    const art = await ctx.saveJsonArtifact("openrouter_report.json", report);
     const summary = anySucceeded
-      ? `OpenRouter ${ctx.taskName} (${resolvedTier}): ${report.succeeded_count}/${report.results.length} succeeded`
-      : `OpenRouter ${ctx.taskName} (${resolvedTier}): 0/${report.results.length} succeeded (${report.results[0]?.error ?? "all failed"})`.slice(
+      ? `OpenRouter ${ctx.taskName}: ${report.succeeded_count}/${report.results.length} succeeded`
+      : `OpenRouter ${ctx.taskName}: 0/${report.results.length} succeeded (${report.results[0]?.error ?? "all failed"})`.slice(
           0,
           240,
         );
 
     if (anySucceeded) {
-      if (spendEntryId) {
-        const actualCost =
-          typeof report.total_cost_usd === "number" && Number.isFinite(report.total_cost_usd)
-            ? Number(report.total_cost_usd.toFixed(6))
-            : Number((0.002 * report.succeeded_count).toFixed(4));
-        await ctx.settleSpend(spendEntryId, actualCost);
-      }
       return {
         state: "succeeded",
         summary,
@@ -341,16 +303,12 @@ export const openRouterShim: BuiltInShimDefinition = {
           download_url: art.download_url,
           s3_backup_key: art.s3_backup_key,
           sha256: art.sha256,
-          tier: resolvedTier,
           ...report,
         },
         backupExtras: { s3_asset_backup_key: art.s3_backup_key },
       };
     }
 
-    if (spendEntryId) {
-      await ctx.refundSpend(spendEntryId);
-    }
     return {
       state: "failed",
       httpStatus: 502,
@@ -358,11 +316,8 @@ export const openRouterShim: BuiltInShimDefinition = {
       error: report.results[0]?.error ?? "All OpenRouter model calls failed",
       errorCode: "UPSTREAM_ERROR",
       errorHint:
-        resolvedTier === "free"
-          ? "Free models can hit separate rate limits. Try another ':free' model or switch to paid tier."
-          : "Run openrouter.key_status to check remaining credits, or run openrouter.list_models with free_only: true.",
+        "Run openrouter.key_status to check remaining credits, or run openrouter.list_models with free_only: true.",
       errorDetails: {
-        tier: resolvedTier,
         failed_models: report.results
           .filter((r) => !r.ok)
           .slice(0, 10)
@@ -373,7 +328,6 @@ export const openRouterShim: BuiltInShimDefinition = {
         download_url: art.download_url,
         s3_backup_key: art.s3_backup_key,
         sha256: art.sha256,
-        tier: resolvedTier,
         ...report,
       },
       backupExtras: { s3_asset_backup_key: art.s3_backup_key },

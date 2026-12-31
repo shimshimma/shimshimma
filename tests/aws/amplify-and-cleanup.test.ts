@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -153,6 +154,8 @@ describe("Missing environment key detection & AWS/YouTube bridge helpers", () =>
     withEnv(
       {
         MOCK_AWS_BRIDGE: undefined,
+        CLOUDFLARE_API_TOKEN: undefined,
+        CLOUDFLARE_ACCOUNT_ID: undefined,
         OPENROUTER_API_KEY: undefined,
         BEDROCK_REGION: undefined,
         BEDROCK_BRIDGE_ACCESS_KEY_ID: undefined,
@@ -166,6 +169,10 @@ describe("Missing environment key detection & AWS/YouTube bridge helpers", () =>
       },
       () => {
         assert.equal(friendlyReadinessLabel("needs_secrets"), "Needs key");
+        assert.deepEqual(detectMissingShimEnvVars("cloudflare-ai"), [
+          "CLOUDFLARE_API_TOKEN",
+          "CLOUDFLARE_ACCOUNT_ID",
+        ]);
         assert.deepEqual(detectMissingShimEnvVars("openrouter"), ["OPENROUTER_API_KEY"]);
         assert.deepEqual(detectMissingShimEnvVars("bedrock"), ["BEDROCK_REGION"]);
         assert.deepEqual(detectMissingShimEnvVars("polly"), [
@@ -203,6 +210,8 @@ describe("Missing environment key detection & AWS/YouTube bridge helpers", () =>
     withEnv(
       {
         MOCK_AWS_BRIDGE: undefined,
+        CLOUDFLARE_API_TOKEN: "dummy-cf-token-123",
+        CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
         OPENROUTER_API_KEY: "test-openrouter-val",
         BEDROCK_REGION: "us-east-1",
         POLLY_USE_IAM_ROLE: "true",
@@ -215,6 +224,7 @@ describe("Missing environment key detection & AWS/YouTube bridge helpers", () =>
         assert.equal(isBedrockConfigured(), true);
         assert.equal(isPollyBridgeConfigured(), true);
         assert.equal(isYouTubeConfigured(), true);
+        assert.deepEqual(detectMissingShimEnvVars("cloudflare-ai"), []);
         assert.deepEqual(detectMissingShimEnvVars("openrouter"), []);
         assert.deepEqual(detectMissingShimEnvVars("bedrock"), []);
         assert.deepEqual(detectMissingShimEnvVars("polly"), []);
@@ -234,7 +244,15 @@ describe("Code cleanup, deduplication & UI contract invariants", () => {
     assert.ok(ZERO_CREDENTIAL_SHIMS.has("playwright"));
     assert.ok(ZERO_CREDENTIAL_SHIMS.has("delegate"));
     assert.ok(ZERO_CREDENTIAL_SHIMS.has("amplify-knowledge-base"));
-    assert.equal(INITIAL_CONNECTION_ORIGINS.length, 15);
+    assert.equal(INITIAL_CONNECTION_ORIGINS.length, 6);
+    assert.deepEqual(INITIAL_CONNECTION_ORIGINS, [
+      "https://agent.meta.ai",
+      "https://claude.ai",
+      "https://oauth-redirect.googleusercontent.com",
+      "https://oauth-redirect-sandbox.googleusercontent.com",
+      "https://oauth-redirect-test.googleusercontent.com",
+      "https://quick.aws.com",
+    ]);
   });
 
   it("keeps Shims categories alphabetical, gates Protected pills on authProtected, and removes Connector Tool Catalog copy", () => {
@@ -263,5 +281,102 @@ describe("Code cleanup, deduplication & UI contract invariants", () => {
     assert.ok(migrationSrc.includes("https://muse.amazon.com"));
     assert.ok(migrationSrc.includes("https://gemini.google.com"));
     assert.ok(migrationSrc.includes("https://quicksight.aws.amazon.com"));
+
+    const setOriginsMigrationSrc = fs.readFileSync(
+      path.join(process.cwd(), "migrations", "20261230050500_set_default_oauth_origins.sql"),
+      "utf-8",
+    );
+    assert.ok(/ENABLE ROW LEVEL SECURITY/i.test(setOriginsMigrationSrc));
+    assert.ok(setOriginsMigrationSrc.includes("https://agent.meta.ai"));
+    assert.ok(setOriginsMigrationSrc.includes("https://claude.ai"));
+    assert.ok(setOriginsMigrationSrc.includes("https://oauth-redirect.googleusercontent.com"));
+    assert.ok(setOriginsMigrationSrc.includes("https://oauth-redirect-sandbox.googleusercontent.com"));
+    assert.ok(setOriginsMigrationSrc.includes("https://oauth-redirect-test.googleusercontent.com"));
+    assert.ok(setOriginsMigrationSrc.includes("https://quick.aws.com"));
+  });
+
+  it("validates top-level setup.sh syntax, help docs, and dry-run commands", () => {
+    const setupPath = path.join(process.cwd(), "setup.sh");
+    assert.ok(fs.existsSync(setupPath), "setup.sh must exist at repo root");
+    execFileSync("bash", ["-n", setupPath]);
+
+    const helpOut = execFileSync("bash", [setupPath, "--help"], { encoding: "utf-8" });
+    for (const cmd of ["core", "s3", "cognito", "cognito-user", "bedrock", "cloudflare", "polly", "openrouter", "youtube", "status"]) {
+      assert.ok(helpOut.includes(cmd), `setup.sh --help must document '${cmd}'`);
+    }
+
+    const dryEnv = {
+      ...process.env,
+      ADMIN_EMAIL: "admin@example.com",
+      ADMIN_PASSWORD: "TestPassword123!",
+    };
+    const s3Out = execFileSync("bash", [setupPath, "s3", "--dry-run", "--non-interactive"], {
+      encoding: "utf-8",
+      env: dryEnv,
+    });
+    assert.ok(s3Out.includes("aws amplifygen3 integration connect s3"));
+
+    const cfOut = execFileSync("bash", [setupPath, "cloudflare", "--dry-run", "--non-interactive"], {
+      encoding: "utf-8",
+      env: {
+        ...dryEnv,
+        CLOUDFLARE_API_TOKEN: "dummy-cf-token-123",
+        CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef",
+      },
+    });
+    assert.ok(cfOut.includes("var set CLOUDFLARE_API_TOKEN --secret"));
+    assert.ok(cfOut.includes("var set CLOUDFLARE_ACCOUNT_ID --secret"));
+    assert.ok(!cfOut.includes("dummy-cf-token-123"), "dry-run must redact CLOUDFLARE_API_TOKEN");
+    assert.ok(!cfOut.includes("0123456789abcdef0123456789abcdef"), "dry-run must redact CLOUDFLARE_ACCOUNT_ID");
+
+    const bedrockOut = execFileSync("bash", [setupPath, "bedrock", "--dry-run", "--non-interactive"], {
+      encoding: "utf-8",
+      env: dryEnv,
+    });
+    assert.ok(bedrockOut.includes("aws amplifygen3 integration connect bedrock"));
+
+    const pollyOut = execFileSync("bash", [setupPath, "polly", "--dry-run", "--non-interactive"], {
+      encoding: "utf-8",
+      env: dryEnv,
+    });
+    assert.ok(pollyOut.includes("POLLY_BRIDGE_ACCESS_KEY_ID"));
+
+    const cogOut = execFileSync("bash", [setupPath, "cognito", "--dry-run", "--non-interactive"], {
+      encoding: "utf-8",
+      env: dryEnv,
+    });
+    assert.ok(cogOut.includes("aws cognito-idp create-user-pool"));
+    assert.ok(cogOut.includes("admin-set-user-password"));
+    assert.ok(cogOut.includes("MCP_OAUTH_SECRET"));
+    assert.ok(!cogOut.includes("TestPassword123!"), "dry-run must redact ADMIN_PASSWORD");
+    assert.ok(!cogOut.includes("COGNITO_REGION"), "cognito setup must omit redundant COGNITO_REGION");
+
+    const addUserOut = execFileSync(
+      "bash",
+      [
+        setupPath,
+        "cognito-user",
+        "--email",
+        "user@example.com",
+        "--group",
+        "shim-protected",
+        "--replace-groups",
+        "--dry-run",
+        "--non-interactive",
+      ],
+      {
+        encoding: "utf-8",
+        env: {
+          ...process.env,
+          USER_PASSWORD: "DummyUserPass123!",
+        },
+      },
+    );
+    assert.ok(addUserOut.includes("create-group"));
+    assert.ok(addUserOut.includes("admin-create-user"));
+    assert.ok(addUserOut.includes("admin-add-user-to-group"));
+    assert.ok(addUserOut.includes("admin-set-user-password"));
+    assert.ok(addUserOut.includes("--permanent"));
+    assert.ok(!addUserOut.includes("DummyUserPass123!"), "dry-run must redact USER_PASSWORD");
   });
 });

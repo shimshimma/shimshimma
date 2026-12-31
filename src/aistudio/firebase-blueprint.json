@@ -27,12 +27,6 @@
           "enum": ["light", "dark"],
           "description": "Preferred Paper or Night theme."
         },
-        "defaultClientId": {
-          "type": "string",
-          "maxLength": 64,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Preferred default chat client ID."
-        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -190,17 +184,12 @@
         },
         "minRole": {
           "type": "string",
-          "enum": ["anonymous", "viewer", "free", "paid", "protected", "admin"],
-          "description": "Minimum MCP role for free tier."
-        },
-        "paidMinRole": {
-          "type": "string",
-          "enum": ["anonymous", "viewer", "free", "paid", "protected", "admin"],
-          "description": "Minimum MCP role for paid tier."
+          "enum": ["anonymous", "viewer", "member", "protected", "admin"],
+          "description": "Minimum MCP role required to run this shim."
         },
         "allowAnonymous": {
           "type": "boolean",
-          "description": "Whether unauthenticated callers may invoke free tier tasks."
+          "description": "Whether unauthenticated callers may invoke this shim."
         },
         "createdAt": {
           "type": "string",
@@ -213,11 +202,11 @@
           "description": "Server update timestamp."
         }
       },
-      "required": ["ownerId", "shimName", "accessClass", "minRole", "paidMinRole", "allowAnonymous", "createdAt", "updatedAt"]
+      "required": ["ownerId", "shimName", "accessClass", "minRole", "allowAnonymous", "createdAt", "updatedAt"]
     },
     "ChatCompanion": {
       "title": "ChatCompanion",
-      "description": "Connected chat client role and tier configuration persisted in Firestore.",
+      "description": "Connected chat client role configuration persisted in Firestore.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -242,11 +231,6 @@
           "enum": ["consumer", "provider", "both"],
           "description": "Delegation participation role."
         },
-        "tier": {
-          "type": "string",
-          "enum": ["free", "paid"],
-          "description": "Client subscription tier."
-        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -258,7 +242,7 @@
           "description": "Server update timestamp."
         }
       },
-      "required": ["ownerId", "clientId", "displayName", "role", "tier", "createdAt", "updatedAt"]
+      "required": ["ownerId", "clientId", "displayName", "role", "createdAt", "updatedAt"]
     },
     "LibraryAssetRecord": {
       "title": "LibraryAssetRecord",
@@ -344,7 +328,7 @@
     },
     "/users/{userId}/clients/{clientId}": {
       "schema": { "$ref": "#/entities/ChatCompanion" },
-      "description": "Connected chat client roles and tiers owned by the user."
+      "description": "Connected chat client roles owned by the user."
     },
     "/users/{userId}/assets/{assetId}": {
       "schema": { "$ref": "#/entities/LibraryAssetRecord" },

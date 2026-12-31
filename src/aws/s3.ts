@@ -1,9 +1,10 @@
 // lib/backup-store.ts
 // Backs up task records (jobs) and asset metadata + binary files (e.g. Polly MP3s)
 // to Amazon S3 via Amplify Gen 3's first-party S3 integration (BUCKET_NAME/BUCKET_REGION).
-import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { ulid } from "ulid";
+import { logDebug, logError, logInfo } from "@/core/logger";
 
 function bucketName(): string {
   return process.env.BUCKET_NAME || process.env.S3_BUCKET || "";
@@ -26,15 +27,23 @@ export async function backupTaskToS3(jobId: string, snapshot: Record<string, unk
   if (!bucket) return null;
 
   const key = `backups/tasks/${jobId}.json`;
-  await s3Client().send(
-    new PutObjectCommand({
-      Bucket: bucket,
-      Key: key,
-      Body: Buffer.from(JSON.stringify({ ...snapshot, backed_up_at: new Date().toISOString() }, null, 2), "utf-8"),
-      ContentType: "application/json",
-    }),
-  );
-  return key;
+  const startedAt = Date.now();
+  const body = Buffer.from(JSON.stringify({ ...snapshot, backed_up_at: new Date().toISOString() }, null, 2), "utf-8");
+  try {
+    await s3Client().send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: key,
+        Body: body,
+        ContentType: "application/json",
+      }),
+    );
+    logDebug("s3.put", { component: "s3", kind: "task_backup", key, bytes: body.length, duration_ms: Math.max(0, Date.now() - startedAt) });
+    return key;
+  } catch (err) {
+    logError("s3.put.failed", err, { component: "s3", kind: "task_backup", key, duration_ms: Math.max(0, Date.now() - startedAt) });
+    throw err;
+  }
 }
 
 export function extensionForContentType(contentType: string): string {
@@ -73,33 +82,52 @@ export async function backupAssetToS3(args: {
   const binKey = `backups/assets/${args.artifactId}.${ext}`;
   const metaKey = `backups/assets/${args.artifactId}.json`;
   const client = s3Client();
+  const startedAt = Date.now();
 
-  await Promise.all([
-    client.send(
-      new PutObjectCommand({
-        Bucket: bucket,
-        Key: binKey,
-        Body: args.bytes,
-        ContentType: args.contentType || "application/octet-stream",
-      }),
-    ),
-    client.send(
-      new PutObjectCommand({
-        Bucket: bucket,
-        Key: metaKey,
-        Body: Buffer.from(
-          JSON.stringify(
-            { ...args.meta, s3_backup_key: binKey, backed_up_at: new Date().toISOString() },
-            null,
-            2,
+  try {
+    await Promise.all([
+      client.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: binKey,
+          Body: args.bytes,
+          ContentType: args.contentType || "application/octet-stream",
+        }),
+      ),
+      client.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: metaKey,
+          Body: Buffer.from(
+            JSON.stringify(
+              { ...args.meta, s3_backup_key: binKey, backed_up_at: new Date().toISOString() },
+              null,
+              2,
+            ),
+            "utf-8",
           ),
-          "utf-8",
-        ),
-        ContentType: "application/json",
-      }),
-    ),
-  ]);
-  return binKey;
+          ContentType: "application/json",
+        }),
+      ),
+    ]);
+    logInfo("s3.upload", {
+      component: "s3",
+      kind: "asset_backup",
+      key: binKey,
+      content_type: args.contentType || "application/octet-stream",
+      bytes: args.bytes.length,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
+    return binKey;
+  } catch (err) {
+    logError("s3.upload.failed", err, {
+      component: "s3",
+      kind: "asset_backup",
+      key: binKey,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
+    throw err;
+  }
 }
 
 export function safeShimKey(shimVersionId: string): string {
@@ -188,17 +216,55 @@ export async function backupKbDocumentToS3(args: {
 export async function getPresignedAssetUrl(
   s3Key: string,
   expiresInSec = 3600,
+  opts?: {
+    responseContentType?: string;
+    responseContentDisposition?: string;
+  },
 ): Promise<string | null> {
   const bucket = bucketName();
   if (!bucket || !s3Key) return null;
+  const startedAt = Date.now();
   try {
     const ttl = Math.min(Math.max(Math.round(expiresInSec), 60), 86400);
-    return await getSignedUrl(
+    const url = await getSignedUrl(
       s3Client(),
-      new GetObjectCommand({ Bucket: bucket, Key: s3Key }),
+      new GetObjectCommand({
+        Bucket: bucket,
+        Key: s3Key,
+        ...(opts?.responseContentType ? { ResponseContentType: opts.responseContentType } : {}),
+        ...(opts?.responseContentDisposition
+          ? { ResponseContentDisposition: opts.responseContentDisposition }
+          : {}),
+      }),
       { expiresIn: ttl },
     );
-  } catch {
+    logDebug("s3.presign", { component: "s3", op: "get", key: s3Key, ttl_sec: ttl, duration_ms: Math.max(0, Date.now() - startedAt) });
+    return url;
+  } catch (err) {
+    logError("s3.presign.failed", err, { component: "s3", op: "get", key: s3Key, duration_ms: Math.max(0, Date.now() - startedAt) });
+    return null;
+  }
+}
+
+export async function headAssetInS3(
+  s3Key: string,
+): Promise<{ byteSize: number; contentType: string; etag: string | null } | null> {
+  const bucket = bucketName();
+  if (!bucket || !isValidStagedS3Key(s3Key)) return null;
+  const startedAt = Date.now();
+  try {
+    const res = await s3Client().send(
+      new HeadObjectCommand({ Bucket: bucket, Key: s3Key }),
+    );
+    const byteSize = Number(res.ContentLength ?? 0);
+    logDebug("s3.head", { component: "s3", key: s3Key, bytes: byteSize, duration_ms: Math.max(0, Date.now() - startedAt) });
+    return {
+      byteSize,
+      contentType: (res.ContentType ?? "").trim(),
+      etag: res.ETag ? res.ETag.replace(/^"+|"+$/g, "") : null,
+    };
+  } catch (err) {
+    logDebug("s3.head.miss", { component: "s3", key: s3Key, error: err instanceof Error ? err.message : String(err), duration_ms: Math.max(0, Date.now() - startedAt) });
     return null;
   }
 }
@@ -207,12 +273,15 @@ export async function readAssetFromS3(s3Key: string): Promise<Buffer | null> {
   const bucket = bucketName();
   if (!bucket || !s3Key) return null;
 
+  const startedAt = Date.now();
   try {
     const res = await s3Client().send(new GetObjectCommand({ Bucket: bucket, Key: s3Key }));
     if (!res.Body) return null;
     const bytes = await res.Body.transformToByteArray();
+    logDebug("s3.get", { component: "s3", key: s3Key, bytes: bytes.byteLength, duration_ms: Math.max(0, Date.now() - startedAt) });
     return Buffer.from(bytes);
-  } catch {
+  } catch (err) {
+    logDebug("s3.get.miss", { component: "s3", key: s3Key, error: err instanceof Error ? err.message : String(err), duration_ms: Math.max(0, Date.now() - startedAt) });
     return null;
   }
 }

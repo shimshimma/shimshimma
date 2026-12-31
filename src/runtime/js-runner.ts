@@ -5,6 +5,7 @@
 // network hostname allowlisting (manifest.network minus private/loopback/metadata IPs).
 import crypto from "node:crypto";
 import vm from "node:vm";
+import { emitLog, logDebug, logError, logInfo, logWarn, sanitizeLogValue, type LogLevel } from "@/core/logger";
 import { assertSafeRemoteUrl, isBlockedHostname, pinnedFetch } from "@/core/net-guard";
 
 const MAX_JS_SHIM_SOURCE_BYTES = 512 * 1024;
@@ -82,7 +83,8 @@ export function precheckJsShimSource(
 
 const SECRET_NAME_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
 const DENIED_EXACT_SECRETS = new Set([
-  "GEMINI_API_KEY",
+  "CLOUDFLARE_API_TOKEN",
+  "CLOUDFLARE_ACCOUNT_ID",
   "GOOGLE_API_KEY",
   "OPENAI_API_KEY",
   "ANTHROPIC_API_KEY",
@@ -318,29 +320,71 @@ function createSandboxGlobals(args: {
   logs: string[];
   inputJson?: string;
   shimVersionId?: string;
+  task?: string;
+  phase?: "ready" | "run";
 }): Record<string, unknown> {
+  const secretValues = Object.values(args.secrets).filter(
+    (v): v is string => typeof v === "string" && v.length >= 6,
+  );
   const capture =
-    (level: string) =>
+    (level: LogLevel) =>
     (...parts: unknown[]) => {
+      const sanitizedParts = parts.map((p) => sanitizeLogValue(p, 0, secretValues));
+      const rendered = sanitizedParts
+        .map((p) => (typeof p === "string" ? p : JSON.stringify(p)))
+        .join(" ")
+        .slice(0, 500);
       if (args.logs.length < 100) {
-        args.logs.push(
-          `[${level}] ${parts
-            .map((p) => (typeof p === "string" ? p : JSON.stringify(p)))
-            .join(" ")
-            .slice(0, 500)}`,
-        );
+        args.logs.push(`[${level}] ${rendered}`);
       }
+      const first = sanitizedParts[0];
+      const message =
+        typeof first === "string"
+          ? first.slice(0, 400)
+          : rendered.slice(0, 400);
+      const extra =
+        sanitizedParts.length === 2 &&
+        sanitizedParts[1] &&
+        typeof sanitizedParts[1] === "object" &&
+        !Array.isArray(sanitizedParts[1])
+          ? (sanitizedParts[1] as Record<string, unknown>)
+          : sanitizedParts.length > 1
+            ? { args: sanitizedParts.slice(1) }
+            : undefined;
+      emitLog(
+        level,
+        "shim.js.log",
+        {
+          component: "shim.sandbox",
+          ...(args.shimVersionId ? { shim: args.shimVersionId } : {}),
+          ...(args.task ? { task: args.task } : {}),
+          ...(args.phase ? { phase: args.phase } : {}),
+          message,
+          ...(extra ? { fields: extra } : {}),
+        },
+        { redactValues: secretValues },
+      );
     };
   // Use null-prototype frozen objects & omit host-realm built-in constructors
   // (Object, Function, Array, JSON, Promise, etc.) so the VM uses its own realm
   // intrinsics and cannot traverse to host Function/process.
   const frozenSecrets = Object.freeze(Object.assign(Object.create(null), args.secrets));
+  const frozenLogger = Object.freeze(
+    Object.assign(Object.create(null), {
+      trace: capture("trace"),
+      debug: capture("debug"),
+      info: capture("info"),
+      warn: capture("warn"),
+      error: capture("error"),
+    }),
+  );
   const frozenCtx = Object.freeze(
     Object.assign(Object.create(null), {
       shim_version_id: args.shimVersionId ?? null,
       secrets: frozenSecrets,
       fetch: args.fetchImpl,
       log: capture("info"),
+      logger: frozenLogger,
     }),
   );
   return {
@@ -350,6 +394,8 @@ function createSandboxGlobals(args: {
     fetch: args.fetchImpl,
     console: Object.freeze(
       Object.assign(Object.create(null), {
+        trace: capture("trace"),
+        debug: capture("debug"),
         log: capture("info"),
         info: capture("info"),
         warn: capture("warn"),
@@ -419,6 +465,7 @@ export async function runJsShimReadyCheck(args: {
     fetchImpl: sandboxedFetch,
     logs,
     shimVersionId: args.shimVersionId,
+    phase: "ready",
   });
 
   const precheck = precheckJsShimSource(args.sourceCode, args.entrypoint || "index.mjs");
@@ -483,6 +530,12 @@ return { compiled: true, hasRunExport: true, hasReadyHook: true, hookResult: __r
     };
 
     if (!outcome.hasRunExport) {
+      logWarn("shim.js.ready_check", {
+        component: "shim.sandbox",
+        shim: args.shimVersionId,
+        ok: false,
+        reason: "missing_run_export",
+      });
       return {
         compiled: true,
         hasReadyHook: outcome.hasReadyHook,
@@ -495,6 +548,12 @@ return { compiled: true, hasRunExport: true, hasReadyHook: true, hookResult: __r
     }
 
     if (!outcome.hasReadyHook) {
+      logDebug("shim.js.ready_check", {
+        component: "shim.sandbox",
+        shim: args.shimVersionId,
+        ok: true,
+        has_ready_hook: false,
+      });
       return {
         compiled: true,
         hasReadyHook: false,
@@ -508,6 +567,12 @@ return { compiled: true, hasRunExport: true, hasReadyHook: true, hookResult: __r
 
     const hr = outcome.hookResult;
     if (hr === true || hr === undefined) {
+      logDebug("shim.js.ready_check", {
+        component: "shim.sandbox",
+        shim: args.shimVersionId,
+        ok: true,
+        has_ready_hook: true,
+      });
       return {
         compiled: true,
         hasReadyHook: true,
@@ -519,6 +584,12 @@ return { compiled: true, hasRunExport: true, hasReadyHook: true, hookResult: __r
       };
     }
     if (hr === false) {
+      logWarn("shim.js.ready_check", {
+        component: "shim.sandbox",
+        shim: args.shimVersionId,
+        ok: false,
+        has_ready_hook: true,
+      });
       return {
         compiled: true,
         hasReadyHook: true,
@@ -548,6 +619,23 @@ return { compiled: true, hasRunExport: true, hasReadyHook: true, hookResult: __r
           : passed
             ? "ready(ctx) passed."
             : "ready(ctx) reported not ready.";
+      if (passed) {
+        logDebug("shim.js.ready_check", {
+          component: "shim.sandbox",
+          shim: args.shimVersionId,
+          ok: true,
+          has_ready_hook: true,
+          checks: checks.length,
+        });
+      } else {
+        logWarn("shim.js.ready_check", {
+          component: "shim.sandbox",
+          shim: args.shimVersionId,
+          ok: false,
+          has_ready_hook: true,
+          summary,
+        });
+      }
       return {
         compiled: true,
         hasReadyHook: true,
@@ -560,6 +648,12 @@ return { compiled: true, hasRunExport: true, hasReadyHook: true, hookResult: __r
       };
     }
 
+    logDebug("shim.js.ready_check", {
+      component: "shim.sandbox",
+      shim: args.shimVersionId,
+      ok: true,
+      has_ready_hook: true,
+    });
     return {
       compiled: true,
       hasReadyHook: true,
@@ -571,6 +665,12 @@ return { compiled: true, hasRunExport: true, hasReadyHook: true, hookResult: __r
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    logWarn("shim.js.ready_check", {
+      component: "shim.sandbox",
+      shim: args.shimVersionId,
+      ok: false,
+      error: msg,
+    });
     return {
       compiled: false,
       hasReadyHook: false,
@@ -584,6 +684,7 @@ return { compiled: true, hasRunExport: true, hasReadyHook: true, hookResult: __r
 }
 
 export async function runJsShimInAmplify(args: {
+  shimVersionId?: string;
   sourceCode: string;
   entrypoint: string;
   manifest: Record<string, unknown>;
@@ -591,6 +692,7 @@ export async function runJsShimInAmplify(args: {
   params: Record<string, unknown>;
   timeoutMs?: number;
 }): Promise<JsShimRunResult> {
+  const startedAt = Date.now();
   const timeoutMs = Math.min(Math.max(Math.round(args.timeoutMs ?? 45_000), 1_000), 45_000);
   const logs: string[] = [];
   const allowedHosts = extractAllowedHostnames(args.manifest.network);
@@ -603,10 +705,27 @@ export async function runJsShimInAmplify(args: {
     fetchImpl: sandboxedFetch,
     logs,
     inputJson: JSON.stringify({ task: args.task, params: args.params }),
+    shimVersionId: args.shimVersionId,
+    task: args.task,
+    phase: "run",
+  });
+
+  logDebug("shim.js.exec.start", {
+    component: "shim.sandbox",
+    shim: args.shimVersionId,
+    task: args.task,
+    entrypoint: args.entrypoint,
+    timeout_ms: timeoutMs,
   });
 
   const precheck = precheckJsShimSource(args.sourceCode, args.entrypoint || "shim.js");
   if (!precheck.ok) {
+    logWarn("shim.js.exec.precheck_failed", {
+      component: "shim.sandbox",
+      shim: args.shimVersionId,
+      task: args.task,
+      errors: precheck.errors,
+    });
     return {
       status: "failed",
       summary: precheck.errors[0] ?? "JS shim precheck failed.",
@@ -717,9 +836,25 @@ export async function runJsShimInAmplify(args: {
         ? (raw.metrics as Record<string, unknown>)
         : {};
 
+    logInfo("shim.js.exec.complete", {
+      component: "shim.sandbox",
+      shim: args.shimVersionId,
+      task: args.task,
+      status,
+      output_count: outputs.length,
+      log_count: logs.length,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
     return { status, summary, outputs, metrics, logs };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    logError("shim.js.exec.failed", err, {
+      component: "shim.sandbox",
+      shim: args.shimVersionId,
+      task: args.task,
+      log_count: logs.length,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
     return {
       status: "failed",
       summary: `JS shim error: ${msg}`.slice(0, 240),

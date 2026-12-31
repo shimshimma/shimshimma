@@ -7,7 +7,6 @@ import {
   type BuiltInShimDefinition,
 } from "@/runtime/types";
 
-const POLLY_STANDARD_USD_PER_CHAR = 0.000004;
 const POLLY_CHUNK_MAX_CHARS = 2600;
 const POLLY_TOTAL_MAX_CHARS = 20000;
 
@@ -104,15 +103,13 @@ export const pollyShim: BuiltInShimDefinition = {
         : "Joanna";
     const languageCode =
       typeof ctx.inputs.language_code === "string" ? ctx.inputs.language_code : undefined;
-    const engineRaw = typeof ctx.inputs.engine === "string" ? ctx.inputs.engine : "auto";
+    const engineRaw = typeof ctx.inputs.engine === "string" ? ctx.inputs.engine : "standard";
     const engine: "neural" | "standard" | "auto" =
       engineRaw === "neural" || engineRaw === "standard" || engineRaw === "auto"
         ? engineRaw
-        : "auto";
+        : "standard";
 
     const chunks = splitScriptIntoChunks(script);
-    const estimatedCost = Number((script.length * POLLY_STANDARD_USD_PER_CHAR).toFixed(4));
-    const spendEntryId = await ctx.debitSpend(estimatedCost);
 
     const audioParts: Buffer[] = [];
     let totalChars = 0;
@@ -138,7 +135,6 @@ export const pollyShim: BuiltInShimDefinition = {
 
     const assetBytes = Buffer.concat(audioParts);
     const sha256 = crypto.createHash("sha256").update(assetBytes).digest("hex");
-    const actualCost = Number((totalChars * POLLY_STANDARD_USD_PER_CHAR).toFixed(4));
 
     const art = await ctx.saveArtifact({
       name: "narration.mp3",
@@ -151,8 +147,6 @@ export const pollyShim: BuiltInShimDefinition = {
         chunks_synthesized: chunks.length,
       },
     });
-
-    await ctx.settleSpend(spendEntryId, actualCost);
 
     const chunkNote = chunks.length > 1 ? `, ${chunks.length} chunks` : "";
     const summary = mock

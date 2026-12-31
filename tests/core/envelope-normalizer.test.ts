@@ -20,9 +20,8 @@ describe("envelope-normalizer", () => {
     assert.equal(normalizeClientIdAlias("aws-quick"), "quick");
     assert.equal(normalizeClientIdAlias("AWS Quick"), "quick");
     assert.equal(normalizeClientIdAlias("google-gemini"), "gemini");
-    assert.equal(normalizeClientIdAlias("paid gemini"), "gemini-paid");
-    assert.equal(normalizeClientIdAlias("gemini-pro"), "gemini-paid");
-    assert.equal(normalizeClientIdAlias("paid muse"), "muse-paid");
+    assert.equal(normalizeClientIdAlias("Google"), "gemini");
+    assert.equal(friendlyClientName("Google"), "Gemini");
     assert.equal(normalizeClientIdAlias("muse-ai"), "muse");
     assert.equal(normalizeClientIdAlias("quick"), "quick");
     assert.equal(normalizeClientIdAlias("custom-bot"), "custom-bot");
@@ -114,15 +113,15 @@ describe("envelope-normalizer", () => {
 describe("ui-labels", () => {
   it("maps internal shim, task, client, state, and readiness IDs to plain English", () => {
     assert.equal(friendlyShimName("delegate@1.0.0"), "Delegate");
-    assert.equal(friendlyShimName("claymation@1.0.0"), "Claymation");
+    assert.equal(friendlyShimName("claymation@1.0.0"), "Claymation 3D");
     assert.equal(friendlyShimName("amplify-knowledge-base"), "Amplify Knowledge Base");
     assert.equal(friendlyShimName("openrouter"), "OpenRouter");
     assert.equal(friendlyShimName("custom-helper@1.0.0"), "Custom Helper");
-    assert.equal(friendlyTaskName("delegate_task"), "Hand off a task");
+    assert.equal(friendlyTaskName("delegate_task"), "Send task");
     assert.equal(friendlyClientName("quick"), "AWS Quick");
     assert.equal(friendlyClientName("gemini"), "Gemini");
-    assert.equal(friendlyClientName("gemini-paid"), "Gemini (Paid)");
-    assert.equal(friendlyClientName("custom-paid"), "Custom (Paid)");
+    assert.equal(friendlyClientName("gemini-fuzzy-ferret"), "Gemini · Fuzzy Ferret");
+    assert.equal(friendlyClientName("claude-calm-otter"), "Claude · Calm Otter");
     assert.equal(friendlyStateLabel("succeeded"), "Done");
     assert.equal(friendlyStateLabel("delegated"), "Waiting on chat");
     assert.equal(friendlyStateLabel("held"), "Needs approval");

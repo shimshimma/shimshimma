@@ -17,6 +17,7 @@
     "test": "K_SERVICE= node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/support/register-ts.mjs --test 'tests/**/*.test.ts'",
     "precompile": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/support/register-ts.mjs scripts/precompile_verify.mjs",
     "configure": "node scripts/configure_app.mjs",
+    "setup": "bash ./setup.sh",
     "verify": "bash scripts/clean_room_verify.sh",
     "verify:shims": "node scripts/verify_shims.mjs"
   },

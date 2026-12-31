@@ -7,7 +7,6 @@ export {
 } from "./auth";
 export {
   updateClientRoleAction,
-  updateClientTierAction,
 } from "./clients";
 export {
   deleteOAuthClientAction,
@@ -25,7 +24,6 @@ export {
 export {
   republishShimAction,
   runShimTaskAction,
-  toggleShimTierAction,
   uninstallShimAction,
   unpublishShimAction,
   type ShimQuickRunResult,
@@ -38,7 +36,3 @@ export {
   restoreFromFirestoreSnapshotAction,
   type RestoreSnapshotInput,
 } from "./firestore";
-export {
-  reloadLabShimsAction,
-  runLabShimAction,
-} from "./lab";

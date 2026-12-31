@@ -3,13 +3,11 @@
 import { revalidatePath } from "next/cache";
 import {
   friendlyClientRoleLabel,
-  friendlyClientTierLabel,
   resolveClientRolePolicy,
-  resolveClientTier,
   type ClientRole,
-  type ClientTier,
 } from "@/core/client-roles";
 import { pool } from "@/aws/db";
+import { logInfo } from "@/core/logger";
 import { authorizeAction, type ActionResult } from "./shared";
 
 export async function updateClientRoleAction(input: {
@@ -51,38 +49,10 @@ export async function updateClientRoleAction(input: {
       capabilities: row.verified_capabilities ?? [],
     });
     revalidatePath("/");
+    logInfo("admin.client.updated", { component: "admin.clients", client_id: clientId, field: "role", value: resolved.role });
     return {
       ok: true,
       message: `${clientId} is now set to ${friendlyClientRoleLabel(resolved.role)}.`,
-    };
-  });
-}
-
-export async function updateClientTierAction(input: {
-  clientId: string;
-  tier: ClientTier;
-}): Promise<ActionResult> {
-  return authorizeAction("Failed to update chat tier.", async () => {
-    const clientId = input.clientId.trim();
-    if (!clientId) {
-      return { ok: false, message: "Client ID is required." };
-    }
-    const resolvedTier = resolveClientTier({ tier: input.tier, clientId });
-    const patch = { tier: resolvedTier };
-    const { rows } = await pool.query<{ client_id: string }>(
-      `UPDATE public.client_profiles
-       SET probe_results_json = COALESCE(probe_results_json, '{}'::jsonb) || $3::jsonb
-       WHERE tenant_id = $1 AND client_id = $2
-       RETURNING client_id`,
-      ["default", clientId, JSON.stringify(patch)],
-    );
-    if (!rows[0]) {
-      return { ok: false, message: `Chat '${clientId}' is not registered yet.` };
-    }
-    revalidatePath("/");
-    return {
-      ok: true,
-      message: `${clientId} is now on the ${friendlyClientTierLabel(resolvedTier)} tier.`,
     };
   });
 }

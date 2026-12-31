@@ -3,33 +3,26 @@
 // and dynamic (amplify_js) shims. Shared by envelope-processor.ts and actions.ts.
 import crypto from "node:crypto";
 import { ulid } from "ulid";
-import { backupAssetToS3, backupTaskToS3, getPresignedAssetUrl, readAssetFromS3 } from "@/aws/s3";
 import {
-  canClientAccessShimTier,
-  inferClientTierFromId,
-  resolveClientTier,
-} from "@/core/client-roles";
+  backupAssetToS3,
+  backupTaskToS3,
+  getPresignedAssetUrl,
+  headAssetInS3,
+  isValidStagedS3Key,
+  readAssetFromS3,
+} from "@/aws/s3";
 import { pool, withTransaction } from "@/aws/db";
 import { recordSystemError } from "@/core/error-log";
+import { logDebug, logError, logInfo, logWarn } from "@/core/logger";
 import { runJsShimInAmplify } from "@/runtime/js-runner";
 import { sanitizeErrorMessage } from "@/core/net-guard";
 import {
   detectQuotaOrLimitFailure,
   formatQuarantineRemaining,
-  isDefaultPaidTierEnabled,
-  quarantineShimTier,
+  parseShimQuarantine,
+  quarantineShim,
 } from "@/runtime/quarantine";
 import { verifyAndPersistShimReadiness } from "@/runtime/readiness";
-import {
-  parseShimTiers,
-  resolveShimTaskTier,
-  summarizeTierLabel,
-} from "@/runtime/tiers";
-import {
-  debitBudget,
-  refundBudget,
-  settleBudget,
-} from "@/core/spend-guard";
 import { getBuiltInShim, listBuiltInShimNames } from "@/runtime/registry";
 import { validateTaskInputs } from "@/runtime/schema-validator";
 import {
@@ -43,12 +36,9 @@ import {
   type ShimManifestShape,
   type ShimQuarantineInfo,
   type ShimTaskOutcome,
-  type ShimTier,
 } from "@/runtime/types";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
-const DEFAULT_DAILY_CAP_USD = Number(process.env.DAILY_SPEND_CAP_USD ?? "5");
-const DEFAULT_MONTHLY_CAP_USD = Number(process.env.MONTHLY_SPEND_CAP_USD ?? "25");
 const IMAGE_ARTIFACT_ID_RE = /^art_[0-9A-Za-z_-]{6,64}$/;
 const ALLOWED_IMAGE_MIMES = new Set([
   "image/png",
@@ -137,6 +127,106 @@ export function extractInputMap(
     out[item.name] = item.value;
   }
   return out;
+}
+
+export function guessMimeFromFilename(filename: string): string {
+  const low = filename.toLowerCase();
+  if (low.endsWith(".mp4")) return "video/mp4";
+  if (low.endsWith(".webm")) return "video/webm";
+  if (low.endsWith(".mov")) return "video/quicktime";
+  if (low.endsWith(".mkv")) return "video/x-matroska";
+  if (low.endsWith(".mp3")) return "audio/mpeg";
+  if (low.endsWith(".wav")) return "audio/wav";
+  if (low.endsWith(".ogg")) return "audio/ogg";
+  if (low.endsWith(".m4a")) return "audio/mp4";
+  if (low.endsWith(".png")) return "image/png";
+  if (low.endsWith(".jpg") || low.endsWith(".jpeg")) return "image/jpeg";
+  if (low.endsWith(".webp")) return "image/webp";
+  if (low.endsWith(".gif")) return "image/gif";
+  if (low.endsWith(".svg")) return "image/svg+xml";
+  if (low.endsWith(".pdf")) return "application/pdf";
+  if (low.endsWith(".html") || low.endsWith(".htm")) return "text/html";
+  if (low.endsWith(".json")) return "application/json";
+  if (low.endsWith(".md")) return "text/markdown";
+  if (low.endsWith(".txt") || low.endsWith(".toml") || low.endsWith(".lock") || low.endsWith(".mod")) {
+    return "text/plain";
+  }
+  if (low.endsWith(".zip")) return "application/zip";
+  return "application/octet-stream";
+}
+
+function isGenericMime(mime?: string | null): boolean {
+  const ct = (mime ?? "").toLowerCase().split(";")[0]?.trim() ?? "";
+  return !ct || ct === "application/octet-stream";
+}
+
+export async function registerS3Artifact(args: {
+  tenantId: string;
+  namespace: string;
+  jobId: string | null;
+  name: string;
+  s3Key: string;
+  contentType?: string;
+  attestation?: "bridge_verified" | "client_delegated";
+  includePresignedUrl?: boolean;
+}): Promise<PersistedArtifact | null> {
+  const s3Key = args.s3Key.trim();
+  if (!isValidStagedS3Key(s3Key)) return null;
+
+  const head = await headAssetInS3(s3Key);
+  if (!head) return null;
+
+  const guessedMime = guessMimeFromFilename(args.name || s3Key);
+  const mimeType =
+    !isGenericMime(args.contentType)
+      ? args.contentType!.trim()
+      : !isGenericMime(head.contentType)
+        ? head.contentType
+        : guessedMime;
+
+  const artifactId = `art_${ulid()}`;
+  const sha256 = crypto
+    .createHash("sha256")
+    .update(`${s3Key}:${head.etag ?? head.byteSize}`)
+    .digest("hex");
+  const downloadUrl = `/api/artifacts/${artifactId}/download`;
+  const inlineUrl = `${downloadUrl}?inline=1`;
+  const attestation = args.attestation ?? "client_delegated";
+
+  await pool.query(
+    `INSERT INTO public.artifacts
+       (artifact_id, tenant_id, namespace, sha256, s3_key, s3_backup_key, mime_type, byte_size,
+        retention_class, attestation, source_job_id, derived_from)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'keep', $9, $10, ARRAY[]::TEXT[])`,
+    [
+      artifactId,
+      args.tenantId,
+      args.namespace,
+      sha256,
+      s3Key,
+      s3Key,
+      mimeType,
+      head.byteSize,
+      attestation,
+      args.jobId,
+    ],
+  );
+
+  const presignedUrl = args.includePresignedUrl
+    ? await getPresignedAssetUrl(s3Key, 3600)
+    : null;
+
+  return {
+    artifact_id: artifactId,
+    name: args.name || s3Key.split("/").pop() || artifactId,
+    mime_type: mimeType,
+    byte_size: head.byteSize,
+    sha256,
+    download_url: downloadUrl,
+    inline_url: inlineUrl,
+    s3_backup_key: s3Key,
+    ...(args.includePresignedUrl ? { presigned_url: presignedUrl } : {}),
+  };
 }
 
 export async function persistShimArtifact(args: {
@@ -253,19 +343,13 @@ function buildErrorResponse(args: {
   };
 }
 
-async function checkOrRecoverShimTier(args: {
+async function checkShimQuarantine(args: {
   tenantId: string;
-  clientId?: string;
   shimVersionId: string;
-  shimName: string;
-  taskName: string;
-  inputs: Record<string, unknown>;
-  costClass?: string | null;
 }): Promise<
-  | { blocked: false; tier: ShimTier }
+  | { blocked: false }
   | {
       blocked: true;
-      tier: ShimTier;
       httpStatus: number;
       code: ShimErrorCode;
       message: string;
@@ -273,7 +357,6 @@ async function checkOrRecoverShimTier(args: {
       quarantine?: ShimQuarantineInfo;
     }
 > {
-  const { tenantId, clientId, shimVersionId, shimName, taskName, inputs, costClass } = args;
   let row: {
     readiness_status: string | null;
     readiness_report_json: Record<string, unknown> | null;
@@ -287,113 +370,27 @@ async function checkOrRecoverShimTier(args: {
        FROM public.shim_versions
        WHERE tenant_id = $1 AND shim_version_id = $2
        LIMIT 1`,
-      [tenantId, shimVersionId],
+      [args.tenantId, args.shimVersionId],
     );
     row = res.rows[0];
   } catch {
-    const fallbackTier = resolveShimTaskTier({
-      shimName,
-      taskName,
-      inputs,
-      costClass,
-    });
-    return { blocked: false, tier: fallbackTier };
+    return { blocked: false };
   }
 
-  const nowMs = Date.now();
-  const tiers = parseShimTiers(
-    shimName,
-    row?.readiness_status,
-    row?.readiness_report_json,
-    {
-      costClass,
-      nowMs,
-      defaultPaidEnabled: isDefaultPaidTierEnabled(),
-    },
-  );
-  const tier = resolveShimTaskTier({
-    shimName,
-    taskName,
-    inputs,
-    costClass,
-    defaultOpenRouterModel: process.env.OPENROUTER_DEFAULT_MODEL?.trim() || undefined,
-    paidEnabled: tiers.paid.enabled,
-    paidQuarantined: tiers.paid.quarantined,
-  });
-  const siblingTier: ShimTier = tier === "free" ? "paid" : "free";
-  const siblingAvailable =
-    tiers[siblingTier].supported &&
-    tiers[siblingTier].enabled &&
-    !tiers[siblingTier].quarantined;
-
-  if (tiers[tier].supported && !tiers[tier].enabled) {
-    const tierLabel = summarizeTierLabel(tier);
+  const parsed = parseShimQuarantine(row?.readiness_status, row?.readiness_report_json, Date.now());
+  if (parsed.active && parsed.info) {
+    const remaining = formatQuarantineRemaining(parsed.remainingMs);
     return {
       blocked: true,
-      tier,
-      httpStatus: 403,
-      code: "SHIM_TIER_DISABLED",
-      message: `${shimVersionId} ${tierLabel.toLowerCase()} is currently disabled.`,
-      hint: siblingAvailable
-        ? `Enable ${tierLabel} in Workshop → Details, or switch this call to ${summarizeTierLabel(siblingTier).toLowerCase()}.`
-        : `Enable ${tierLabel} in Workshop → Details to run this task.`,
-    };
-  }
-
-  if (tiers[tier].quarantined && tiers[tier].quarantine) {
-    const qInfo = tiers[tier].quarantine;
-    const remainingMs = Date.parse(qInfo.quarantine_until) - nowMs;
-    const remaining = formatQuarantineRemaining(remainingMs);
-    const tierLabel = summarizeTierLabel(tier);
-    return {
-      blocked: true,
-      tier,
       httpStatus: 429,
       code: "SHIM_QUARANTINED",
-      message: `${shimVersionId} (${tierLabel.toLowerCase()}) is quarantined after hitting ${qInfo.error_code}. Next automatic check in ${remaining} (${qInfo.quarantine_until}).`,
-      hint: siblingAvailable
-        ? `${summarizeTierLabel(siblingTier)} is still active. Otherwise wait for the 3-hour re-check or click Test in Workshop → Details.`
-        : "Wait for the automatic 3-hour re-check, or click Test in Workshop → Details to check early.",
-      quarantine: qInfo,
+      message: `${args.shimVersionId} is quarantined after hitting ${parsed.info.error_code}. Next automatic check in ${remaining} (${parsed.info.quarantine_until}).`,
+      hint: "Wait for the automatic 3-hour re-check, or run a readiness check in Shims → Access & Health.",
+      quarantine: parsed.info,
     };
   }
 
-  const enforcePaidClientGate =
-    process.env.REQUIRE_PAID_CLIENT_FOR_PAID_SHIMS?.trim().toLowerCase() === "true";
-  if (enforcePaidClientGate && tier === "paid" && clientId && clientId !== "amplify_ui") {
-    let profileTierRaw: unknown;
-    try {
-      const profileRes = await pool.query<{ probe_results_json: Record<string, unknown> | null }>(
-        `SELECT probe_results_json
-         FROM public.client_profiles
-         WHERE tenant_id = $1 AND client_id = $2
-         LIMIT 1`,
-        [tenantId, clientId],
-      );
-      profileTierRaw = profileRes.rows[0]?.probe_results_json?.tier;
-    } catch {
-      profileTierRaw = inferClientTierFromId(clientId);
-    }
-    const clientTier = resolveClientTier({ tier: profileTierRaw, clientId });
-    const accessCheck = canClientAccessShimTier({
-      clientId,
-      clientTier,
-      shimTier: tier,
-      enforcePaidClientGate,
-    });
-    if (!accessCheck.ok) {
-      return {
-        blocked: true,
-        tier,
-        httpStatus: 403,
-        code: accessCheck.code,
-        message: accessCheck.reason,
-        hint: accessCheck.hint,
-      };
-    }
-  }
-
-  return { blocked: false, tier };
+  return { blocked: false };
 }
 
 async function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
@@ -506,62 +503,49 @@ export async function executeBuiltInShim(args: {
     }
   }
 
-  // Enforce per-tier enablement & 3-hour quarantine before running
-  const tierCheck = await checkOrRecoverShimTier({
+  // Enforce shim-level quarantine before running
+  const qCheck = await checkShimQuarantine({
     tenantId: args.tenantId,
-    clientId: args.clientId,
     shimVersionId: args.shimVersionId,
-    shimName: args.shimName,
-    taskName: args.taskName,
-    inputs: validatedInputs,
-    costClass: args.manifest.cost_class,
   });
-  if (tierCheck.blocked) {
+  if (qCheck.blocked) {
     recordSystemError({
       severity: "warn",
       category: "shim",
-      code: tierCheck.code,
-      message: tierCheck.message,
-      hint: tierCheck.hint,
+      code: qCheck.code,
+      message: qCheck.message,
+      hint: qCheck.hint,
       shim: args.shimVersionId,
       task: args.taskName,
       request_id: args.requestId,
       client_id: args.clientId,
-      http_status: tierCheck.httpStatus,
-      details: {
-        tier: tierCheck.tier,
-        ...(tierCheck.quarantine
-          ? { quarantine_until: tierCheck.quarantine.quarantine_until }
-          : {}),
-      },
+      http_status: qCheck.httpStatus,
+      details: qCheck.quarantine
+        ? { quarantine_until: qCheck.quarantine.quarantine_until }
+        : undefined,
     });
     return {
-      httpStatus: tierCheck.httpStatus,
+      httpStatus: qCheck.httpStatus,
       jobResult: {
-        tier: tierCheck.tier,
-        error_code: tierCheck.code,
-        error_message: tierCheck.message,
-        error_hint: tierCheck.hint,
-        ...(tierCheck.quarantine ? { quarantine: tierCheck.quarantine } : {}),
+        error_code: qCheck.code,
+        error_message: qCheck.message,
+        error_hint: qCheck.hint,
+        ...(qCheck.quarantine ? { quarantine: qCheck.quarantine } : {}),
       },
       responseBody: buildErrorResponse({
         requestId: args.requestId,
         operation,
-        httpStatus: tierCheck.httpStatus,
+        httpStatus: qCheck.httpStatus,
         status: "rejected",
-        errorCode: tierCheck.code,
-        error: tierCheck.message,
-        errorHint: tierCheck.hint,
-        errorDetails: {
-          tier: tierCheck.tier,
-          ...(tierCheck.quarantine
-            ? { quarantine_until: tierCheck.quarantine.quarantine_until }
-            : {}),
-        },
+        errorCode: qCheck.code,
+        error: qCheck.message,
+        errorHint: qCheck.hint,
+        errorDetails: qCheck.quarantine
+          ? { quarantine_until: qCheck.quarantine.quarantine_until }
+          : undefined,
       }),
     };
   }
-  const activeTier = tierCheck.tier;
 
   // Insert running job row (always populating request_id)
   await pool.query(
@@ -583,16 +567,8 @@ export async function executeBuiltInShim(args: {
     ],
   );
 
-  const pendingSpend = new Set<string>();
   const logs: string[] = [];
   const startedAt = Date.now();
-
-  const refundAllPending = async () => {
-    for (const entryId of Array.from(pendingSpend)) {
-      pendingSpend.delete(entryId);
-      await refundBudget(entryId).catch(() => {});
-    }
-  };
 
   const ctx: ShimExecutionContext = {
     tenantId: args.tenantId,
@@ -609,7 +585,6 @@ export async function executeBuiltInShim(args: {
     manifest: args.manifest,
     rawInputs: args.rawInputs,
     inputs: validatedInputs,
-    resolvedTier: activeTier,
     async saveArtifact(opts) {
       return persistShimArtifact({
         tenantId: args.tenantId,
@@ -637,38 +612,29 @@ export async function executeBuiltInShim(args: {
         s3Key: opts?.s3Key,
       });
     },
-    async debitSpend(estimatedCostUsd: number) {
-      const entryId = await debitBudget({
-        jobId: args.jobId,
-        shimName: args.shimName,
-        estimatedCostUsd,
-        dailyCapUsd: DEFAULT_DAILY_CAP_USD,
-        monthlyCapUsd: DEFAULT_MONTHLY_CAP_USD,
-        tenantId: args.tenantId,
-      });
-      pendingSpend.add(entryId);
-      await pool.query("UPDATE public.jobs SET spend_entry_id = $2 WHERE job_id = $1", [
-        args.jobId,
-        entryId,
-      ]);
-      return entryId;
-    },
-    async settleSpend(entryId: string, actualCostUsd: number) {
-      pendingSpend.delete(entryId);
-      await settleBudget(entryId, actualCostUsd);
-    },
-    async refundSpend(entryId: string) {
-      if (pendingSpend.has(entryId)) {
-        pendingSpend.delete(entryId);
-        await refundBudget(entryId).catch(() => {});
-      }
-    },
     log(message: string) {
+      const clean = message.slice(0, 500);
       if (logs.length < 200) {
-        logs.push(message.slice(0, 500));
+        logs.push(clean);
       }
+      logDebug("shim.builtin.log", {
+        component: "shim.runtime",
+        shim: args.shimVersionId,
+        task: args.taskName,
+        job_id: args.jobId,
+        message: clean,
+      });
     },
   };
+
+  logInfo("shim.run.start", {
+    component: "shim.runtime",
+    runtime: "aws_bridge",
+    shim: args.shimVersionId,
+    task: args.taskName,
+    job_id: args.jobId,
+    client_id: args.clientId,
+  });
 
   try {
     const outcome: ShimTaskOutcome = await runWithTimeout(
@@ -678,9 +644,6 @@ export async function executeBuiltInShim(args: {
     );
 
     const state = outcome.state === "failed" ? "failed" : "succeeded";
-    if (state === "failed") {
-      await refundAllPending();
-    }
 
     const durationMs = Math.max(0, Date.now() - startedAt);
     const errorCode = outcome.errorCode ?? (state === "failed" ? "SHIM_FAILED" : undefined);
@@ -696,25 +659,52 @@ export async function executeBuiltInShim(args: {
         message: errorMessage ?? outcome.summary,
       });
       if (qDet.matched) {
-        const qRes = await quarantineShimTier({
+        const qRes = await quarantineShim({
           tenantId: args.tenantId,
           shimVersionId: args.shimVersionId,
-          shimName: args.shimName,
-          tier: activeTier,
           taskName: args.taskName,
           code: qDet.code,
           reason: qDet.reason,
         }).catch(() => null);
         quarantineInfo = qRes?.info ?? null;
         if (quarantineInfo) {
-          errorHint = `${summarizeTierLabel(activeTier)} quarantined until ${quarantineInfo.quarantine_until} (auto-rechecks in ${formatQuarantineRemaining(quarantineInfo.retry_after_sec * 1000)}).${errorHint ? ` ${errorHint}` : ""}`;
+          logWarn("shim.quarantine.triggered", {
+            component: "shim.runtime",
+            shim: args.shimVersionId,
+            task: args.taskName,
+            code: qDet.code,
+            until: quarantineInfo.quarantine_until,
+          });
+          errorHint = `Quarantined until ${quarantineInfo.quarantine_until} (auto-rechecks in ${formatQuarantineRemaining(quarantineInfo.retry_after_sec * 1000)}).${errorHint ? ` ${errorHint}` : ""}`;
         }
       }
+      logError("shim.run.failed", errorMessage ?? outcome.summary, {
+        component: "shim.runtime",
+        runtime: "aws_bridge",
+        shim: args.shimVersionId,
+        task: args.taskName,
+        job_id: args.jobId,
+        client_id: args.clientId,
+        error_code: errorCode,
+        duration_ms: durationMs,
+      });
+    } else {
+      logInfo("shim.run.complete", {
+        component: "shim.runtime",
+        runtime: "aws_bridge",
+        shim: args.shimVersionId,
+        task: args.taskName,
+        job_id: args.jobId,
+        client_id: args.clientId,
+        status: state,
+        output_count: Array.isArray(outcome.result?.outputs) ? outcome.result.outputs.length : 0,
+        log_count: logs.length,
+        duration_ms: durationMs,
+      });
     }
     const jobResult: Record<string, unknown> = {
       summary: sanitizeErrorMessage(outcome.summary).slice(0, 240),
       duration_ms: durationMs,
-      tier: activeTier,
       ...(logs.length > 0 ? { logs } : {}),
       ...(errorCode ? { error_code: errorCode } : {}),
       ...(outcome.errorName ? { error_name: outcome.errorName } : {}),
@@ -805,8 +795,6 @@ export async function executeBuiltInShim(args: {
 
     return { httpStatus, responseBody, jobResult };
   } catch (err) {
-    await refundAllPending();
-
     const durationMs = Math.max(0, Date.now() - startedAt);
     const enriched = classifyShimError(err, { shim: args.shimVersionId, task: args.taskName });
     let finalHint = enriched.hint;
@@ -818,25 +806,22 @@ export async function executeBuiltInShim(args: {
       message: enriched.message,
     });
     if (qDet.matched) {
-      const qRes = await quarantineShimTier({
+      const qRes = await quarantineShim({
         tenantId: args.tenantId,
         shimVersionId: args.shimVersionId,
-        shimName: args.shimName,
-        tier: activeTier,
         taskName: args.taskName,
         code: qDet.code,
         reason: qDet.reason,
       }).catch(() => null);
       quarantineInfo = qRes?.info ?? null;
       if (quarantineInfo) {
-        finalHint = `${summarizeTierLabel(activeTier)} quarantined until ${quarantineInfo.quarantine_until} (auto-rechecks in ${formatQuarantineRemaining(quarantineInfo.retry_after_sec * 1000)}).${finalHint ? ` ${finalHint}` : ""}`;
+        finalHint = `Quarantined until ${quarantineInfo.quarantine_until} (auto-rechecks in ${formatQuarantineRemaining(quarantineInfo.retry_after_sec * 1000)}).${finalHint ? ` ${finalHint}` : ""}`;
       }
     }
     const summary = `${enriched.errorName}: ${enriched.message}`.slice(0, 240);
     const jobResult: Record<string, unknown> = {
       summary,
       duration_ms: durationMs,
-      tier: activeTier,
       error_code: enriched.code,
       error_name: enriched.errorName,
       error_message: enriched.message,
@@ -974,51 +959,43 @@ export async function executeDynamicJsShim(args: {
     validatedParams = schemaRes.value;
   }
 
-  // Enforce per-tier enablement & 3-hour quarantine before running
-  const dynShimName = args.shimVersionId.split("@")[0] ?? args.shimVersionId;
-  const dynTierCheck = await checkOrRecoverShimTier({
+  // Enforce shim-level quarantine before running
+  const dynQCheck = await checkShimQuarantine({
     tenantId: args.tenantId,
     shimVersionId: args.shimVersionId,
-    shimName: dynShimName,
-    taskName: args.taskName,
-    inputs: validatedParams,
-    costClass: args.manifest.cost_class,
   });
-  if (dynTierCheck.blocked) {
+  if (dynQCheck.blocked) {
     recordSystemError({
       severity: "warn",
       category: "shim",
-      code: dynTierCheck.code,
-      message: dynTierCheck.message,
-      hint: dynTierCheck.hint,
+      code: dynQCheck.code,
+      message: dynQCheck.message,
+      hint: dynQCheck.hint,
       shim: args.shimVersionId,
       task: args.taskName,
       request_id: args.requestId,
       client_id: args.clientId,
-      http_status: dynTierCheck.httpStatus,
-      details: { tier: dynTierCheck.tier },
+      http_status: dynQCheck.httpStatus,
     });
     return {
-      httpStatus: dynTierCheck.httpStatus,
+      httpStatus: dynQCheck.httpStatus,
       jobResult: {
-        tier: dynTierCheck.tier,
-        error_code: dynTierCheck.code,
-        error_message: dynTierCheck.message,
-        error_hint: dynTierCheck.hint,
-        ...(dynTierCheck.quarantine ? { quarantine: dynTierCheck.quarantine } : {}),
+        error_code: dynQCheck.code,
+        error_message: dynQCheck.message,
+        error_hint: dynQCheck.hint,
+        ...(dynQCheck.quarantine ? { quarantine: dynQCheck.quarantine } : {}),
       },
       responseBody: buildErrorResponse({
         requestId: args.requestId,
         operation,
-        httpStatus: dynTierCheck.httpStatus,
+        httpStatus: dynQCheck.httpStatus,
         status: "rejected",
-        errorCode: dynTierCheck.code,
-        error: dynTierCheck.message,
-        errorHint: dynTierCheck.hint,
+        errorCode: dynQCheck.code,
+        error: dynQCheck.message,
+        errorHint: dynQCheck.hint,
       }),
     };
   }
-  const dynActiveTier = dynTierCheck.tier;
 
   // First-run readiness gate: verify unverified/stale/failed dynamic shims before executing
   if (args.readinessStatus !== "ready") {
@@ -1129,7 +1106,16 @@ export async function executeDynamicJsShim(args: {
   }
 
   const startedAt = Date.now();
+  logInfo("shim.run.start", {
+    component: "shim.runtime",
+    runtime: "amplify_js",
+    shim: args.shimVersionId,
+    task: args.taskName,
+    job_id: args.jobId,
+    client_id: args.clientId,
+  });
   const jsResult = await runJsShimInAmplify({
+    shimVersionId: args.shimVersionId,
     sourceCode: args.sourceCode,
     entrypoint: args.entrypoint,
     manifest: args.manifest as Record<string, unknown>,
@@ -1201,11 +1187,9 @@ export async function executeDynamicJsShim(args: {
       message: jsResult.error ?? jsResult.summary,
     });
     if (qDet.matched) {
-      const qRes = await quarantineShimTier({
+      const qRes = await quarantineShim({
         tenantId: args.tenantId,
         shimVersionId: args.shimVersionId,
-        shimName: dynShimName,
-        tier: dynActiveTier,
         taskName: args.taskName,
         code: qDet.code,
         reason: qDet.reason,

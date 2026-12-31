@@ -1,6 +1,7 @@
 // app/api/mcp/oauth/register/route.ts
 // RFC 7591 stateless Dynamic Client Registration endpoint for MCP OAuth 2.1.
 import { NextResponse } from "next/server";
+import { createLogger, extractRequestLogContext } from "@/core/logger";
 import { isMcpOAuthConfigured, isMcpOAuthEnabled, registerDynamicClient } from "@/mcp/auth";
 import {
   loadPermissionsSnapshot,
@@ -66,7 +67,10 @@ export async function OPTIONS() {
 }
 
 export async function POST(request: Request) {
+  const startedAt = Date.now();
+  const log = createLogger("oauth.dcr", extractRequestLogContext(request));
   if (!isMcpOAuthEnabled()) {
+    log.warn("oauth.dcr.rejected", { reason: "oauth_disabled", status: 404 });
     return NextResponse.json(
       {
         error: "oauth_disabled",
@@ -130,14 +134,28 @@ export async function POST(request: Request) {
     );
   }
   const clientName = typeof body.client_name === "string" ? body.client_name : undefined;
+  const alias = typeof body.alias === "string" ? body.alias : undefined;
+  const tokenEndpointAuthMethod =
+    typeof body.token_endpoint_auth_method === "string"
+      ? body.token_endpoint_auth_method
+      : undefined;
 
   const { oauthSettings } = await loadPermissionsSnapshot("default");
   const reg = registerDynamicClient({
     clientName,
+    alias,
     redirectUris,
     allowedRedirectOrigins: oauthSettings.allowed_redirect_origins,
+    tokenEndpointAuthMethod,
   });
   if (!reg.ok) {
+    log.warn("oauth.dcr.rejected", {
+      reason: "invalid_redirect_uri",
+      redirect_uri_count: redirectUris.length,
+      client_name: clientName,
+      error: reg.error,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
     return NextResponse.json(
       { error: "invalid_redirect_uri", error_description: reg.error },
       { status: 400, headers: CORS_HEADERS },
@@ -148,18 +166,35 @@ export async function POST(request: Request) {
   await recordOAuthClientRegistration({
     clientId: reg.clientId,
     clientName: reg.clientName,
+    alias: reg.alias,
     redirectUris: reg.redirectUris,
   }).catch(() => {});
+
+  log.info("oauth.dcr.registered", {
+    client_id: reg.clientId,
+    client_name: reg.clientName,
+    alias: reg.alias,
+    redirect_uri_count: reg.redirectUris.length,
+    auth_method: reg.tokenEndpointAuthMethod,
+    duration_ms: Math.max(0, Date.now() - startedAt),
+  });
 
   return NextResponse.json(
     {
       client_id: reg.clientId,
+      ...(reg.clientSecret
+        ? {
+            client_secret: reg.clientSecret,
+            client_secret_expires_at: reg.clientSecretExpiresAt ?? 0,
+          }
+        : {}),
       client_id_issued_at: Math.floor(Date.now() / 1000),
       client_name: reg.clientName,
+      alias: reg.alias,
       redirect_uris: reg.redirectUris,
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
-      token_endpoint_auth_method: "none",
+      token_endpoint_auth_method: reg.tokenEndpointAuthMethod,
       scope: oauthSettings.scopes_supported.join(" "),
     },
     { status: 201, headers: { ...CORS_HEADERS, "Cache-Control": "no-store" } },

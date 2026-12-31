@@ -1,9 +1,7 @@
 "use client";
 
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -16,7 +14,12 @@ import {
   signOut,
   type User,
 } from "firebase/auth";
-import { restoreFromFirestoreSnapshotAction } from "@/app/actions";
+import { restoreFromFirestoreSnapshotAction } from "@/app/actions/firestore";
+import {
+  FirebaseContext,
+  useFirebaseWorkspace,
+  type FirebaseContextValue,
+} from "@/aistudio/firebase-context";
 import {
   getFirebaseClient,
   isFirebaseClientConfigured,
@@ -35,54 +38,7 @@ import type { ShimPermissionRule } from "@/mcp/policy";
 import type { ClientSummary, RunRecord } from "@/core/runs-summary";
 import type { InstalledShim } from "@/runtime/store";
 
-export interface FirebaseContextValue {
-  enabled: boolean;
-  configured: boolean;
-  projectId: string | null;
-  databaseId: string | null;
-  user: User | null;
-  authReady: boolean;
-  connectionStatus: "checking" | "connected" | "offline" | "unconfigured";
-  syncState: "idle" | "syncing" | "synced" | "error";
-  syncMessage: string | null;
-  lastSyncedAt: string | null;
-  counts: FirestoreWorkspaceCounts | null;
-  signInWithGoogle: () => Promise<void>;
-  signOutGoogle: () => Promise<void>;
-  syncSnapshot: (args: {
-    theme: "light" | "dark";
-    shims: InstalledShim[];
-    runs: RunRecord[];
-    permissions: ShimPermissionRule[];
-    clients: ClientSummary[];
-    assets: LibraryAsset[];
-  }) => Promise<void>;
-  restoreSnapshot: () => Promise<{ ok: boolean; message: string }>;
-  persistTheme: (theme: "light" | "dark") => Promise<void>;
-}
-
-const FirebaseContext = createContext<FirebaseContextValue>({
-  enabled: false,
-  configured: false,
-  projectId: null,
-  databaseId: null,
-  user: null,
-  authReady: true,
-  connectionStatus: "unconfigured",
-  syncState: "idle",
-  syncMessage: null,
-  lastSyncedAt: null,
-  counts: null,
-  signInWithGoogle: async () => undefined,
-  signOutGoogle: async () => undefined,
-  syncSnapshot: async () => undefined,
-  restoreSnapshot: async () => ({ ok: false, message: "Firestore is not configured." }),
-  persistTheme: async () => undefined,
-});
-
-export function useFirebaseWorkspace(): FirebaseContextValue {
-  return useContext(FirebaseContext);
-}
+export { useFirebaseWorkspace, type FirebaseContextValue };
 
 export default function FirebaseProvider({
   enabled,

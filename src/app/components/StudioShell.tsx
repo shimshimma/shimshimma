@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signOutOperatorAction } from "@/app/actions";
 import type { RuntimeMode } from "@/core/app-config";
 import type { SystemErrorEntry } from "@/core/error-log";
 import type { LibraryAsset } from "@/core/library";
+import type { LogEventEntry } from "@/core/logger";
 import type {
   OAuthClientRule,
   OAuthPrincipalRule,
@@ -18,21 +20,34 @@ import type { RunsSummaryResponse } from "@/core/runs-summary";
 import type { InstalledShim } from "@/runtime/store";
 import { friendlyShimName } from "@/core/ui-labels";
 import type {
+  AdminCloudConsoleData,
   ControlPanelShareLinks,
   HealthCheckItem,
   RuntimeSystemInfo,
 } from "@/core/workspace-status";
-import FirebaseErrorBoundary from "@/aistudio/FirebaseErrorBoundary";
-import FirebaseProvider, { useFirebaseWorkspace } from "@/aistudio/FirebaseProvider";
+import { useFirebaseWorkspace } from "@/aistudio/firebase-context";
 import { BrandEmblem, ThemeToggleButton } from "./BrandMarks";
 import HomeDesk from "./HomeDesk";
-import SettingsWorkspace from "./SettingsWorkspace";
-import SignInModal from "./SignInModal";
 import { notifyStudioRefresh, useStudioSync } from "./useStudioSync";
-import WorkshopPanel from "./WorkshopPanel";
+
+const FirebaseErrorBoundary = dynamic(() => import("@/aistudio/FirebaseErrorBoundary"), {
+  ssr: false,
+});
+const FirebaseProvider = dynamic(() => import("@/aistudio/FirebaseProvider"), {
+  ssr: false,
+});
+const WorkshopPanel = dynamic(() => import("./WorkshopPanel"));
+const SettingsWorkspace = dynamic(() => import("./SettingsWorkspace"));
+const SignInModal = dynamic(() => import("./SignInModal"));
 
 export type WorkspaceTab = "runs" | "shims" | "settings";
-export type SettingsSectionId = "general" | "connections" | "access" | "health";
+export type SettingsSectionId =
+  | "amplify"
+  | "connections"
+  | "oauth"
+  | "access"
+  | "health"
+  | "general";
 export type ShimWorkbenchMode = "try" | "access";
 
 interface StudioShellProps {
@@ -47,6 +62,8 @@ interface StudioShellProps {
   assets: LibraryAsset[];
   checks: HealthCheckItem[];
   systemInfo?: RuntimeSystemInfo | null;
+  adminCloudConsole?: AdminCloudConsoleData | null;
+  recentLogs?: LogEventEntry[];
   recentErrors: SystemErrorEntry[];
   shimPermissions: ShimPermissionRule[];
   oauthPrincipals: OAuthPrincipalRule[];
@@ -101,6 +118,8 @@ function StudioShellInner(
     assets,
     checks,
     systemInfo,
+    adminCloudConsole,
+    recentLogs,
     recentErrors,
     shimPermissions,
     oauthPrincipals,
@@ -175,10 +194,12 @@ function StudioShellInner(
       }
       const rawSec = sp.get("section");
       if (
-        rawSec === "general" ||
+        rawSec === "amplify" ||
         rawSec === "connections" ||
+        rawSec === "oauth" ||
         rawSec === "access" ||
-        rawSec === "health"
+        rawSec === "health" ||
+        rawSec === "general"
       ) {
         setSettingsSection(rawSec);
       }
@@ -282,17 +303,26 @@ function StudioShellInner(
     return active > 0 || held > 0 ? Math.max(active, held) : 0;
   }, [runsData]);
 
+  const amplifyAppLink = useMemo(
+    () => adminCloudConsole?.links.find((l) => l.id === "amplify-app")?.href ?? null,
+    [adminCloudConsole],
+  );
+
   const popoutTitle = useMemo(() => {
     if (tab === "runs") return "Runs";
     if (tab === "settings") {
       const label =
-        settingsSection === "connections"
-          ? "Connections"
-          : settingsSection === "access"
-            ? "Access & OAuth"
-            : settingsSection === "health"
-              ? "Health & Spend"
-              : "General";
+        settingsSection === "amplify"
+          ? "Amplify"
+          : settingsSection === "connections"
+            ? "Connections"
+            : settingsSection === "oauth"
+              ? "OAuth"
+              : settingsSection === "access"
+                ? "Access"
+                : settingsSection === "health"
+                  ? "Health"
+                  : "General";
       return `Settings · ${label}`;
     }
     const activeShim = shims.find((s) => s.shim_version_id === selectedShimId);
@@ -307,13 +337,22 @@ function StudioShellInner(
     ? "cs-shell cs-shell-popout"
     : tab === "shims"
       ? "cs-shell cs-shell-wide"
-      : "cs-shell";
+      : tab === "runs"
+        ? "cs-shell cs-shell-runs"
+        : "cs-shell";
+
+  const topbarInnerClass =
+    tab === "shims"
+      ? "cs-topbar-inner cs-topbar-wide"
+      : tab === "runs"
+        ? "cs-topbar-inner cs-topbar-runs"
+        : "cs-topbar-inner";
 
   return (
     <>
       {!popout && (
         <header className="cs-topbar">
-          <div className={tab === "shims" ? "cs-topbar-inner cs-topbar-wide" : "cs-topbar-inner"}>
+          <div className={topbarInnerClass}>
             <button
               type="button"
               className="cs-wordmark"
@@ -364,6 +403,17 @@ function StudioShellInner(
 
             <div className="cs-masthead-actions">
               {!canEdit && <span className="cs-meta cs-hide-mobile">Read only</span>}
+              {canEdit && amplifyAppLink && (
+                <a
+                  href={amplifyAppLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="cs-btn cs-btn-quiet cs-hide-mobile"
+                  title="Open AWS Amplify console"
+                >
+                  Amplify ↗
+                </a>
+              )}
               {shareLinks.visible && shareLinks.mcpUrl && (
                 <button
                   type="button"
@@ -477,23 +527,10 @@ function StudioShellInner(
             <div className="cs-top-bars">
               <div className="cs-banner-readonly">
                 <span>
-                  {shareLinks.visible && shareLinks.mcpUrl ? (
-                    <>
-                      <strong>Read-only preview.</strong> Use Connector URL in the header to link your assistant to
-                      enabled shims, or{" "}
-                      {canSignIn
-                        ? "sign in to manage shims, approvals, and settings."
-                        : "sign in through SSO to make changes."}
-                    </>
-                  ) : (
-                    <>
-                      <strong>Read-only preview.</strong> Private run summaries, assistant IDs, and access rules are
-                      hidden.
-                      {canSignIn
-                        ? " Sign in to run shims, approve requests, or manage settings."
-                        : " Sign in through SSO to make changes."}
-                    </>
-                  )}
+                  <strong>Read-only view.</strong>{" "}
+                  {canSignIn
+                    ? "Sign in to run shims or change settings."
+                    : "Sign in through SSO to make changes."}
                 </span>
                 {canSignIn && (
                   <button type="button" className="cs-link-btn" onClick={() => setSignInOpen(true)}>
@@ -557,9 +594,10 @@ function StudioShellInner(
           theme={theme}
           onChangeTheme={handleChangeTheme}
           mcpUrl={shareLinks.visible ? shareLinks.mcpUrl : null}
-          spend={runsData?.spend}
           checks={checks}
           systemInfo={systemInfo}
+          adminCloudConsole={adminCloudConsole}
+          recentLogs={recentLogs}
           recentErrors={recentErrors}
           shims={shims}
           shimPermissions={shimPermissions}
@@ -624,10 +662,14 @@ export default function StudioShell(props: StudioShellProps) {
     }
   };
 
+  if (props.runtimeMode !== "aistudio") {
+    return <StudioShellInner {...props} theme={theme} onChangeTheme={changeTheme} />;
+  }
+
   return (
     <FirebaseErrorBoundary>
       <FirebaseProvider
-        enabled={props.runtimeMode === "aistudio"}
+        enabled
         theme={theme}
         onThemeHydrated={(remote: "light" | "dark") => {
           setTheme(remote);

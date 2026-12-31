@@ -36,7 +36,7 @@ if (fs.existsSync(path.join(root, "shimshimma-bus"))) fail("shimshimma-bus/ shou
 if (fs.existsSync(path.join(root, "src", "lib"))) fail("src/lib/ should stay removed; use src/{aws,aistudio,mcp,runtime,core}/");
 if (fs.existsSync(path.join(root, "src", "shims"))) fail("src/shims/ should stay removed; use src/runtime/");
 if (fs.existsSync(path.join(root, "aistudio"))) fail("root aistudio/ should stay merged into src/aistudio/");
-for (const retiredShim of ["dep-audit", "link-check", "pip", "skill-eval", "typst-preparation", "web-read"]) {
+for (const retiredShim of ["dep-audit", "gemini", "link-check", "pip", "skill-eval", "typst-preparation", "web-read"]) {
   if (fs.existsSync(path.join(shimsDir, retiredShim))) {
     fail(`Retired shim directory should not exist: shims/${retiredShim}/`);
   }

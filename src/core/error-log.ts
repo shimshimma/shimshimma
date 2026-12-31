@@ -131,6 +131,8 @@ export function recordSystemError(
       client_id: entry.client_id,
       hint: entry.hint,
       http_status: entry.http_status,
+      duration_ms: entry.duration_ms,
+      details: entry.details,
     });
   } else {
     logWarn(`system.${entry.category}.${entry.code.toLowerCase()}`, {
@@ -141,6 +143,9 @@ export function recordSystemError(
       request_id: entry.request_id,
       client_id: entry.client_id,
       hint: entry.hint,
+      http_status: entry.http_status,
+      duration_ms: entry.duration_ms,
+      details: entry.details,
     });
   }
 

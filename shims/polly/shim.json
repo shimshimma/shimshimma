@@ -24,12 +24,12 @@
       "example_inputs": [
         { "name": "script", "mode": "inline", "value": "Welcome to ShimShimma. Your audio file is ready." },
         { "name": "voice_id", "mode": "inline", "value": "Joanna" },
-        { "name": "engine", "mode": "inline", "value": "auto" }
+        { "name": "engine", "mode": "inline", "value": "standard" }
       ],
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["script", "voice_id"],
+        "required": ["script"],
         "properties": {
           "script": {
             "type": "string",
@@ -38,7 +38,8 @@
           },
           "voice_id": {
             "type": "string",
-            "description": "Amazon Polly voice name (e.g. 'Joanna', 'Matthew', 'Amy', 'Brian', 'Ruth', 'Lupe')."
+            "default": "Joanna",
+            "description": "Amazon Polly voice name (default: 'Joanna')."
           },
           "language_code": {
             "type": "string",
@@ -46,13 +47,15 @@
           },
           "engine": {
             "type": "string",
-            "enum": ["auto", "neural", "standard"],
-            "description": "Voice engine: 'auto' (tries neural, falls back to standard), 'neural', or 'standard'."
+            "enum": ["standard", "neural", "auto"],
+            "default": "standard",
+            "description": "Voice engine (default: 'standard')."
           },
           "mode": {
             "type": "string",
             "enum": ["auto", "async_s3", "sync_chunked"],
-            "description": "Synthesis mode: 'auto' (recommended), 'sync_chunked', or 'async_s3'."
+            "default": "auto",
+            "description": "Synthesis mode (default: 'auto')."
           }
         }
       },

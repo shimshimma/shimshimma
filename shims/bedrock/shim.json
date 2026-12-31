@@ -90,8 +90,8 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 8192,
-            "default": 512,
-            "description": "Maximum tokens to generate (1 to 8,192, default: 512)."
+            "default": 256,
+            "description": "Maximum tokens to generate (1 to 8,192, default: 256)."
           }
         }
       },
@@ -146,8 +146,8 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 8192,
-            "default": 512,
-            "description": "Maximum tokens per model (1 to 8,192, default: 512)."
+            "default": 256,
+            "description": "Maximum tokens per model (1 to 8,192, default: 256)."
           }
         }
       },

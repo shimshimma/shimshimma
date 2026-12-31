@@ -17,11 +17,8 @@ export type ShimErrorCode =
   | "NOT_FOUND"
   | "SHIM_NOT_READY"
   | "SHIM_QUARANTINED"
-  | "SHIM_TIER_DISABLED"
-  | "CLIENT_TIER_REQUIRED"
   | "SHIM_TIMEOUT"
   | "UPSTREAM_ERROR"
-  | "BUDGET_EXCEEDED"
   | "AUTH_FAILED"
   | "RATE_LIMITED"
   | "QUOTA_EXCEEDED"
@@ -29,8 +26,6 @@ export type ShimErrorCode =
   | "INTERNAL_ERROR"
   | "SHIM_ERROR"
   | "JS_SHIM_ERROR";
-
-export type ShimTier = "free" | "paid";
 
 export interface ShimQuarantineInfo {
   quarantined_at: string;
@@ -40,18 +35,6 @@ export interface ShimQuarantineInfo {
   trigger_task: string;
   retry_after_sec: number;
   strike_count: number;
-}
-
-export interface ShimTierState {
-  supported: boolean;
-  enabled: boolean;
-  quarantined: boolean;
-  quarantine: ShimQuarantineInfo | null;
-}
-
-export interface ShimTiersMap {
-  free: ShimTierState;
-  paid: ShimTierState;
 }
 
 export class ShimError extends Error {
@@ -192,13 +175,13 @@ export class ShimQuotaError extends ShimError {
   constructor(
     message: string,
     opts?: {
-      code?: "RATE_LIMITED" | "QUOTA_EXCEEDED" | "BUDGET_EXCEEDED";
+      code?: "RATE_LIMITED" | "QUOTA_EXCEEDED";
       hint?: string;
       details?: Record<string, unknown>;
     },
   ) {
     super(message, {
-      httpStatus: opts?.code === "BUDGET_EXCEEDED" ? 402 : 429,
+      httpStatus: 429,
       code: opts?.code ?? "QUOTA_EXCEEDED",
       errorName: "ShimQuotaError",
       hint:
@@ -239,16 +222,6 @@ export function classifyShimError(
   const rawMsg = err instanceof Error ? err.message : String(err);
   const message = sanitizeErrorMessage(rawMsg);
   const combined = `${rawName} ${rawMsg}`;
-
-  if (rawName === "BudgetExceededError" || /budget exceeded|spend cap/i.test(combined)) {
-    return {
-      httpStatus: 402,
-      code: "BUDGET_EXCEEDED",
-      errorName: rawName,
-      message,
-      hint: "Adjust DAILY_SPEND_CAP_USD or MONTHLY_SPEND_CAP_USD in environment settings if you want to raise the limit.",
-    };
-  }
 
   if (
     /quotaExceeded|ServiceQuotaExceededException|LimitExceededException|insufficient_quota|insufficient_credits|dailyLimitExceeded|exceeded your current quota|quota exceeded|usage limit|credit limit/i.test(
@@ -406,7 +379,6 @@ export interface ShimExecutionContext {
   readonly manifest: ShimManifestShape;
   readonly rawInputs: Array<{ name: string; mode?: string; value?: unknown }>;
   readonly inputs: Record<string, unknown>;
-  readonly resolvedTier?: ShimTier;
   saveArtifact(opts: {
     name: string;
     contentType: string;
@@ -424,9 +396,6 @@ export interface ShimExecutionContext {
       s3Key?: string;
     },
   ): Promise<PersistedArtifact>;
-  debitSpend(estimatedCostUsd: number): Promise<string>;
-  settleSpend(entryId: string, actualCostUsd: number): Promise<void>;
-  refundSpend(entryId: string): Promise<void>;
   log(message: string): void;
 }
 

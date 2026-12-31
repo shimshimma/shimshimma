@@ -1,12 +1,11 @@
 // lib/mcp/policy.ts
-// Client-safe RBAC & Protected / Tiered shim authorization policy for ShimShimma MCP.
+// Client-safe RBAC & Protected shim authorization policy for ShimShimma MCP.
 // Supports both Amazon Cognito group mapping and database-level overrides
 // (`shim_permissions`, `oauth_principals`, `oauth_clients`).
 // Zero Node/DB imports so WorkshopPanel and SettingsDrawer can import safely.
-import { normalizeShimSlug, resolveShimTaskTier } from "@/runtime/tiers";
-import type { ShimTier } from "@/runtime/types";
+import { normalizeShimSlug } from "@/core/ui-labels";
 
-export type McpRole = "anonymous" | "viewer" | "free" | "paid" | "protected" | "admin";
+export type McpRole = "anonymous" | "viewer" | "member" | "protected" | "admin";
 export type ShimAccessClass = "open" | "protected" | "disabled";
 export type OAuthPrincipalMatchType = "email" | "sub" | "group" | "default" | "anonymous";
 
@@ -22,7 +21,6 @@ export interface ShimPermissionRule {
   shim_name: string;
   access_class: ShimAccessClass;
   min_role: McpRole;
-  paid_min_role: McpRole;
   allow_anonymous: boolean;
   required_scopes: string[];
   notes?: string | null;
@@ -49,6 +47,7 @@ export interface OAuthPrincipalRule {
 export interface OAuthClientRule {
   client_id: string;
   client_name: string;
+  alias?: string | null;
   redirect_uris: string[];
   allowed_scopes: string[];
   max_role: McpRole;
@@ -61,7 +60,6 @@ export interface OAuthClientRule {
 export interface OAuthSettingsRule {
   allowed_redirect_origins: string[];
   scopes_supported: string[];
-  default_client_id: string;
   access_token_ttl_sec: number;
   refresh_token_ttl_sec: number;
   updated_by?: string;
@@ -84,8 +82,7 @@ export interface ResolvedPrincipalPolicy {
 
 export const MCP_ROLES: readonly McpRole[] = [
   "viewer",
-  "free",
-  "paid",
+  "member",
   "protected",
   "admin",
 ];
@@ -93,10 +90,9 @@ export const MCP_ROLES: readonly McpRole[] = [
 const ROLE_RANK: Record<McpRole, number> = {
   anonymous: -1,
   viewer: 0,
-  free: 1,
-  paid: 2,
-  protected: 3,
-  admin: 4,
+  member: 1,
+  protected: 2,
+  admin: 3,
 };
 
 const CANONICAL_ROLE_SET = new Set<string>(MCP_ROLES);
@@ -126,14 +122,12 @@ function expandRolesUpTo(role: McpRole): McpRole[] {
   return MCP_ROLES.filter((r) => ROLE_RANK[r] <= rank);
 }
 
-function matchesShimPattern(list: readonly string[], shimBase: string, tier?: ShimTier): boolean {
+function matchesShimPattern(list: readonly string[], shimBase: string): boolean {
   const exactBase = shimBase.toLowerCase();
-  const exactTier = tier ? `${exactBase}:${tier}` : null;
   for (const raw of list) {
     const entry = normalizeToken(raw);
     if (!entry) continue;
     if (entry === "*" || entry === exactBase) return true;
-    if (exactTier && entry === exactTier) return true;
   }
   return false;
 }
@@ -172,7 +166,6 @@ export function resolveEffectiveShimPermission(
     shim_name: base,
     access_class: "protected",
     min_role: "protected",
-    paid_min_role: "protected",
     allow_anonymous: false,
     required_scopes: ["mcp:tools"],
   };
@@ -197,6 +190,8 @@ export function resolveMcpRolesFromCognitoGroups(
     );
     if (dbRule) {
       matched.add(dbRule.role);
+    } else if (key === "free" || key === "paid" || key === "shim-free" || key === "shim-paid") {
+      matched.add("member");
     } else if (CANONICAL_ROLE_SET.has(key)) {
       matched.add(key as McpRole);
     }
@@ -216,16 +211,13 @@ export function hasMinimumRole(roles: readonly McpRole[], required: McpRole): bo
 export function hasExplicitShimGroup(
   groups: readonly string[],
   shimNameOrId: string,
-  tier?: ShimTier,
 ): boolean {
   const base = normalizeShimSlug(shimNameOrId);
   if (!base) return false;
   const exactAll = `shim:${base}`;
-  const exactTier = tier ? `shim:${base}:${tier}` : null;
   for (const raw of groups) {
     const key = raw.trim().toLowerCase();
     if (key === exactAll) return true;
-    if (exactTier && key === exactTier) return true;
   }
   return false;
 }
@@ -301,7 +293,7 @@ export function resolvePrincipalFromDbRules(args: {
       enabled: true,
       role,
       roles: expandRolesUpTo(role),
-      canUpload: ROLE_RANK[role] >= ROLE_RANK.free,
+      canUpload: ROLE_RANK[role] >= ROLE_RANK.member,
       canDelegate: ROLE_RANK[role] >= ROLE_RANK.protected,
       allowedShims: [],
       deniedShims: [],
@@ -365,7 +357,7 @@ export function resolvePrincipalFromDbRules(args: {
       enabled: true,
       role,
       roles: expandRolesUpTo(role),
-      canUpload: ROLE_RANK[role] >= ROLE_RANK.free,
+      canUpload: ROLE_RANK[role] >= ROLE_RANK.member,
       canDelegate:
         ROLE_RANK[role] >= ROLE_RANK.protected ||
         hasExplicitShimGroup(principal.groups, "delegate"),
@@ -406,7 +398,7 @@ export function resolvePrincipalFromDbRules(args: {
   );
   const role = clientRule ? capRole(rawRole, clientRule.max_role) : rawRole;
   const canUpload =
-    effectiveMatches.some((r) => r.can_upload) || ROLE_RANK[role] >= ROLE_RANK.free;
+    effectiveMatches.some((r) => r.can_upload) || ROLE_RANK[role] >= ROLE_RANK.member;
   const canDelegate =
     !matchesShimPattern(deniedShims, "delegate") &&
     (effectiveMatches.some((r) => r.can_delegate) ||
@@ -495,14 +487,14 @@ export function canAccessUpload(
       hint: "Reconnect your MCP client via OAuth to request 'mcp:tools'.",
     };
   }
-  if (policy ? policy.canUpload : hasMinimumRole(principal.roles, "free")) {
+  if (policy ? policy.canUpload : hasMinimumRole(principal.roles, "member")) {
     return { allowed: true };
   }
   return {
     allowed: false,
     code: "MCP_FORBIDDEN",
     message: "Your current permission level is read-only and cannot upload files.",
-    hint: "Ask your workspace admin to grant upload access (or role 'free'+) in Settings → Access & OAuth permissions.",
+    hint: "Ask your workspace admin to grant upload access (or role 'member'+) in Settings → Access & OAuth permissions.",
   };
 }
 
@@ -604,21 +596,20 @@ export function authorizeMcpShimCall(args: {
   principal: McpPrincipalAuth;
   shimName: string;
   taskName: string;
-  inputs: Record<string, unknown>;
+  inputs?: Record<string, unknown>;
   costClass?: string | null;
   defaultOpenRouterModel?: string;
   shimPermission?: ShimPermissionRule | null;
   resolvedPolicy?: ResolvedPrincipalPolicy | null;
   grantedScopes?: readonly string[];
 }):
-  | { allowed: true; accessClass: ShimAccessClass; tier: ShimTier }
+  | { allowed: true; accessClass: ShimAccessClass }
   | {
       allowed: false;
       code: "MCP_FORBIDDEN" | "MCP_AUTH_REQUIRED";
       requiresAuth?: boolean;
       requiredRole: McpRole;
       accessClass: ShimAccessClass;
-      tier: ShimTier;
       message: string;
       hint: string;
     } {
@@ -627,14 +618,7 @@ export function authorizeMcpShimCall(args: {
     dbRule: args.shimPermission,
   });
   const accessClass = effectivePerm.access_class;
-  const tier = resolveShimTaskTier({
-    shimName: base,
-    taskName: args.taskName,
-    inputs: args.inputs,
-    costClass: args.costClass,
-    defaultOpenRouterModel: args.defaultOpenRouterModel,
-  });
-  const requiredRole = tier === "paid" ? effectivePerm.paid_min_role : effectivePerm.min_role;
+  const requiredRole = effectivePerm.min_role;
   const policy = args.resolvedPolicy;
 
   // 1. Disabled user, disabled OAuth client, or disabled anonymous access
@@ -644,9 +628,8 @@ export function authorizeMcpShimCall(args: {
         allowed: false,
         code: "MCP_AUTH_REQUIRED",
         requiresAuth: true,
-        requiredRole: "free",
+        requiredRole: "member",
         accessClass,
-        tier,
         message: policy.disabledReason ?? "Anonymous MCP access is disabled. Sign in via OAuth.",
         hint: "Connect with OAuth to access ShimShimma shims.",
       };
@@ -656,7 +639,6 @@ export function authorizeMcpShimCall(args: {
       code: "MCP_FORBIDDEN",
       requiredRole,
       accessClass,
-      tier,
       message: policy.disabledReason ?? "Your access has been disabled by an administrator.",
       hint: "Contact your workspace admin to re-enable access in Settings → Access & OAuth permissions.",
     };
@@ -669,42 +651,28 @@ export function authorizeMcpShimCall(args: {
       code: "MCP_FORBIDDEN",
       requiredRole,
       accessClass,
-      tier,
       message: `Shim '${base}' is currently disabled for MCP calls.`,
       hint: `An operator can re-enable '${base}' in Workshop → Details → MCP access & roles.`,
     };
   }
 
   // 3. Explicit deny wins over everything (including admin)
-  if (policy && matchesShimPattern(policy.deniedShims, base, tier)) {
+  if (policy && matchesShimPattern(policy.deniedShims, base)) {
     return {
       allowed: false,
       code: "MCP_FORBIDDEN",
       requiredRole,
       accessClass,
-      tier,
       message: `Shim '${base}' is explicitly denied by your database permission rule.`,
       hint: "Ask your workspace admin to remove it from denied_shims in Settings → Access & OAuth permissions.",
     };
   }
 
-  // 3b. Anonymous step-up policy: free tier only, DB allow_anonymous=true (or explicit allowedShims)
+  // 3b. Anonymous step-up policy: DB allow_anonymous=true (or explicit allowedShims)
   if (args.principal.provider === "anonymous") {
-    if (tier === "paid") {
-      return {
-        allowed: false,
-        code: "MCP_AUTH_REQUIRED",
-        requiresAuth: true,
-        requiredRole: effectivePerm.paid_min_role,
-        accessClass,
-        tier,
-        message: `Sign in via OAuth to run '${base}:${args.taskName}' on the paid tier.`,
-        hint: "Anonymous access is limited to free, no-consequence shims.",
-      };
-    }
     const explicitlyAllowedAnon =
       effectivePerm.allow_anonymous ||
-      Boolean(policy && matchesShimPattern(policy.allowedShims, base, "free"));
+      Boolean(policy && matchesShimPattern(policy.allowedShims, base));
     if (!explicitlyAllowedAnon) {
       return {
         allowed: false,
@@ -712,9 +680,8 @@ export function authorizeMcpShimCall(args: {
         requiresAuth: true,
         requiredRole,
         accessClass,
-        tier,
-        message: `Sign in via OAuth to run '${base}:${args.taskName}'. Anonymous access is limited to public no-consequence shims.`,
-        hint: "Connect with OAuth to unlock protected and paid shims.",
+        message: `Sign in via OAuth to run '${base}:${args.taskName}'. Anonymous access is limited to public shims.`,
+        hint: "Connect with OAuth to unlock protected shims.",
       };
     }
     if (policy && !hasRequiredScopes(effectivePerm.required_scopes, policy.allowedScopes)) {
@@ -724,12 +691,11 @@ export function authorizeMcpShimCall(args: {
         requiresAuth: true,
         requiredRole,
         accessClass,
-        tier,
         message: `Sign in via OAuth with scope(s): ${effectivePerm.required_scopes.join(", ")}.`,
         hint: "Connect with OAuth to access this shim.",
       };
     }
-    return { allowed: true, accessClass, tier };
+    return { allowed: true, accessClass };
   }
 
   // 4. Required OAuth scopes check (against DB policy scopes and token granted scopes)
@@ -739,7 +705,6 @@ export function authorizeMcpShimCall(args: {
       code: "MCP_FORBIDDEN",
       requiredRole,
       accessClass,
-      tier,
       message: `Shim '${base}' requires OAuth scope(s): ${effectivePerm.required_scopes.join(", ")}.`,
       hint: "Ask your workspace admin to add the required scope(s) in Settings → Access & OAuth permissions.",
     };
@@ -750,7 +715,6 @@ export function authorizeMcpShimCall(args: {
       code: "MCP_FORBIDDEN",
       requiredRole,
       accessClass,
-      tier,
       message: `Your OAuth token is missing required scope(s): ${effectivePerm.required_scopes.join(", ")}.`,
       hint: "Reconnect your MCP client to request the required scope(s).",
     };
@@ -760,26 +724,21 @@ export function authorizeMcpShimCall(args: {
 
   // 5. Admin bypasses role-rank checks (unless disabled/denied/missing scope above)
   if (hasMinimumRole(roles, "admin")) {
-    return { allowed: true, accessClass, tier };
+    return { allowed: true, accessClass };
   }
 
   // 6. Explicit per-shim allowlist override (DB allowed_shims or Cognito shim:<name> group)
   if (
-    (policy && matchesShimPattern(policy.allowedShims, base, tier)) ||
-    hasExplicitShimGroup(args.principal.groups, base, tier)
+    (policy && matchesShimPattern(policy.allowedShims, base)) ||
+    hasExplicitShimGroup(args.principal.groups, base)
   ) {
-    return { allowed: true, accessClass, tier };
+    return { allowed: true, accessClass };
   }
 
   // 7. Role-rank check driven by DB shim_permissions (or built-in defaults)
   if (hasMinimumRole(roles, requiredRole)) {
-    return { allowed: true, accessClass, tier };
+    return { allowed: true, accessClass };
   }
-
-  const openRouterHint =
-    base === "openrouter" && tier === "paid"
-      ? " You can also switch to a ':free' model (tier: 'free') with your current role."
-      : "";
 
   if (accessClass === "protected") {
     return {
@@ -787,21 +746,8 @@ export function authorizeMcpShimCall(args: {
       code: "MCP_FORBIDDEN",
       requiredRole,
       accessClass,
-      tier,
       message: `Shim '${base}' is protected and requires the '${requiredRole}' role (or explicit permission for '${base}').`,
       hint: `Ask your workspace admin to grant '${requiredRole}' or allow '${base}' in Settings → Access & OAuth permissions (or Cognito).`,
-    };
-  }
-
-  if (tier === "paid") {
-    return {
-      allowed: false,
-      code: "MCP_FORBIDDEN",
-      requiredRole,
-      accessClass,
-      tier,
-      message: `Running '${base}:${args.taskName}' on the paid tier requires the '${requiredRole}' role (or explicit permission for '${base}:paid').`,
-      hint: `Ask your workspace admin to grant '${requiredRole}' or allow '${base}:paid' in Settings → Access & OAuth permissions.${openRouterHint}`,
     };
   }
 
@@ -810,7 +756,6 @@ export function authorizeMcpShimCall(args: {
     code: "MCP_FORBIDDEN",
     requiredRole,
     accessClass,
-    tier,
     message: `Your current role cannot execute '${base}:${args.taskName}' (requires '${requiredRole}').`,
     hint: `Ask your workspace admin to grant '${requiredRole}' (or allow '${base}') in Settings → Access & OAuth permissions.`,
   };
@@ -956,7 +901,6 @@ export function getToolAuthorizationSummary(args: {
   shimName: string;
   taskName: string;
   costClass?: string | null;
-  hasDualTiers?: boolean;
   shimPermission?: ShimPermissionRule | null;
   resolvedPolicy?: ResolvedPrincipalPolicy | null;
   grantedScopes?: readonly string[];
@@ -966,52 +910,12 @@ export function getToolAuthorizationSummary(args: {
   anonymous_allowed: boolean;
   requires_auth?: boolean;
   required_role: McpRole;
-  authorized_tiers?: { free: boolean; paid: boolean };
 } {
   const effectivePerm = resolveEffectiveShimPermission(args.shimName, {
     dbRule: args.shimPermission,
   });
   const access = effectivePerm.access_class;
   const anonymousAllowed = effectivePerm.allow_anonymous && access !== "disabled";
-
-  if (args.hasDualTiers) {
-    const freeAuth = authorizeMcpShimCall({
-      principal: args.principal,
-      shimName: args.shimName,
-      taskName: args.taskName,
-      inputs: { tier: "free" },
-      costClass: args.costClass,
-      shimPermission: args.shimPermission,
-      resolvedPolicy: args.resolvedPolicy,
-      grantedScopes: args.grantedScopes,
-    });
-    const paidAuth = authorizeMcpShimCall({
-      principal: args.principal,
-      shimName: args.shimName,
-      taskName: args.taskName,
-      inputs: { tier: "paid" },
-      costClass: args.costClass,
-      shimPermission: args.shimPermission,
-      resolvedPolicy: args.resolvedPolicy,
-      grantedScopes: args.grantedScopes,
-    });
-    const anyAllowed = freeAuth.allowed || paidAuth.allowed;
-    const requiresAuth =
-      !anyAllowed &&
-      ((!freeAuth.allowed && Boolean(freeAuth.requiresAuth)) ||
-        (!paidAuth.allowed && Boolean(paidAuth.requiresAuth)));
-    return {
-      access,
-      authorized: anyAllowed,
-      anonymous_allowed: anonymousAllowed,
-      ...(requiresAuth ? { requires_auth: true } : {}),
-      required_role: freeAuth.allowed ? effectivePerm.min_role : effectivePerm.paid_min_role,
-      authorized_tiers: {
-        free: freeAuth.allowed,
-        paid: paidAuth.allowed,
-      },
-    };
-  }
 
   const check = authorizeMcpShimCall({
     principal: args.principal,
@@ -1029,10 +933,80 @@ export function getToolAuthorizationSummary(args: {
     authorized: check.allowed,
     anonymous_allowed: anonymousAllowed,
     ...(!check.allowed && check.requiresAuth ? { requires_auth: true } : {}),
-    required_role: check.allowed
-      ? check.tier === "paid"
-        ? effectivePerm.paid_min_role
-        : effectivePerm.min_role
-      : check.requiredRole,
+    required_role: check.allowed ? effectivePerm.min_role : check.requiredRole,
   };
+}
+
+export interface OAuthRedirectOriginEntry {
+  scheme: "http" | "https";
+  host: string;
+}
+
+function hasControlOrWhitespace(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function parseOAuthRedirectOriginsText(
+  raw: string,
+): { ok: true; entries: OAuthRedirectOriginEntry[] } | { ok: false; invalid: string } {
+  const seen = new Set<string>();
+  const entries: OAuthRedirectOriginEntry[] = [];
+  for (const piece of raw.split(/[\n,]+/)) {
+    const item = piece.trim();
+    if (!item) continue;
+    let parsed: URL;
+    try {
+      parsed = new URL(item);
+    } catch {
+      return { ok: false, invalid: item };
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return { ok: false, invalid: item };
+    }
+    if (parsed.username || parsed.password || !parsed.host) {
+      return { ok: false, invalid: item };
+    }
+    const scheme = parsed.protocol === "http:" ? "http" : "https";
+    const host = parsed.host.toLowerCase();
+    const key = `${scheme}://${host}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      entries.push({ scheme, host });
+    }
+  }
+  return { ok: true, entries };
+}
+
+export function serializeOAuthRedirectOriginEntries(
+  entries: readonly { scheme: string; host: string }[],
+): { ok: true; origins: string[] } | { ok: false; invalid: string } {
+  const seen = new Set<string>();
+  const origins: string[] = [];
+  for (const entry of entries) {
+    const scheme = typeof entry.scheme === "string" ? entry.scheme.trim().toLowerCase() : "";
+    const host = typeof entry.host === "string" ? entry.host.trim() : "";
+    const label = `${scheme}://${host}`;
+    if ((scheme !== "http" && scheme !== "https") || !host || hasControlOrWhitespace(host)) {
+      return { ok: false, invalid: label };
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(label);
+    } catch {
+      return { ok: false, invalid: label };
+    }
+    if (parsed.username || parsed.password || !parsed.host) {
+      return { ok: false, invalid: label };
+    }
+    const origin = parsed.origin.toLowerCase();
+    if (!seen.has(origin)) {
+      seen.add(origin);
+      origins.push(origin);
+    }
+  }
+  return { ok: true, origins };
 }

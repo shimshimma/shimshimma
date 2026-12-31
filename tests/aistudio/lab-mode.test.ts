@@ -116,12 +116,20 @@ describe("Shim Lab mode (SHIMSHIMMA_LAB_MODE)", () => {
     assert.throws(() => buildLabShimZipFromDisk("../../secret"), /Invalid or missing shim/);
   });
 
-  it("keeps ShimLabView free of inline style={{...}} objects", () => {
+  it("keeps ShimLabView isolated with lab.css, direct lab actions, and zero inline styles", () => {
     const viewSrc = fs.readFileSync(
       path.join(process.cwd(), "src", "aistudio", "ShimLabView.tsx"),
       "utf-8",
     );
+    const globalsCss = fs.readFileSync(
+      path.join(process.cwd(), "src", "app", "globals.css"),
+      "utf-8",
+    );
     assert.ok(!viewSrc.includes("style={{"));
+    assert.ok(viewSrc.includes('import "./lab.css"'));
+    assert.ok(viewSrc.includes('from "@/app/actions/lab"'));
+    assert.ok(!viewSrc.includes('from "@/app/actions"'));
+    assert.ok(!globalsCss.includes(".cs-lab-"), "globals.css must not contain Lab-only .cs-lab-* rules");
   });
 
   it("defaults npm run dev and .env.example to aistudio mode with no bun.lock in root", () => {

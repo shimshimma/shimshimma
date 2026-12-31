@@ -4,10 +4,11 @@
 // OPENROUTER_SITE_URL / OPENROUTER_APP_NAME). Never exposes raw API keys.
 import crypto from "node:crypto";
 import { getAppBrandName, getConfiguredAppOrigin } from "@/core/app-config";
+import { logError, logInfo } from "@/core/logger";
 import { pinnedFetch } from "@/core/net-guard";
 
 const DEFAULT_BASE_URL = "https://openrouter.ai/api/v1";
-const DEFAULT_MODEL = "openrouter/auto";
+const DEFAULT_MODEL = "google/gemma-3-27b-it:free";
 const REQUEST_TIMEOUT_MS = 60_000;
 const CONCURRENCY_BATCH_SIZE = 6;
 const MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9._:/-]{1,199}$/i;
@@ -452,12 +453,22 @@ export async function callOpenRouterChat(args: {
     const generationId = typeof parsed?.id === "string" && parsed.id ? parsed.id : null;
     const finishReason = typeof first.finish_reason === "string" && first.finish_reason ? first.finish_reason : "stop";
 
+    const latency_ms = Date.now() - started;
+    logInfo("engine.openrouter.complete", {
+      component: "engine.openrouter",
+      model: modelUsed,
+      prompt_tokens: promptTokens,
+      completion_tokens: completionTokens,
+      finish_reason: finishReason,
+      cost_usd: costUsd,
+      duration_ms: latency_ms,
+    });
     return {
       model_requested: modelRequested,
       model_used: modelUsed,
       ok: true,
       reply,
-      latency_ms: Date.now() - started,
+      latency_ms,
       prompt_tokens: promptTokens,
       completion_tokens: completionTokens,
       total_tokens: totalTokens,
@@ -468,12 +479,18 @@ export async function callOpenRouterChat(args: {
   } catch (err) {
     const errName = err instanceof Error ? err.name : "OpenRouterError";
     const errMsg = err instanceof Error ? err.message : String(err);
+    const latency_ms = Date.now() - started;
+    logError("engine.openrouter.failed", err, {
+      component: "engine.openrouter",
+      model: modelRequested,
+      duration_ms: latency_ms,
+    });
     return {
       model_requested: modelRequested,
       model_used: modelRequested,
       ok: false,
       reply: "",
-      latency_ms: Date.now() - started,
+      latency_ms,
       prompt_tokens: 0,
       completion_tokens: 0,
       total_tokens: 0,

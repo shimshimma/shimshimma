@@ -4,8 +4,9 @@
 // HTML5 `<video>` playback & scrubbing. Serves from Postgres first, S3 backup second.
 import { NextResponse } from "next/server";
 import { pool } from "@/aws/db";
-import { extensionForContentType, readAssetFromS3 } from "@/aws/s3";
+import { extensionForContentType, getPresignedAssetUrl, isValidStagedS3Key, readAssetFromS3 } from "@/aws/s3";
 import { errorResponse } from "@/core/http";
+import { createLogger, extractRequestLogContext } from "@/core/logger";
 import { isOperatorPasswordAuthEnabled, isRequestOperatorAuthorized } from "@/core/operator-auth";
 
 export const dynamic = "force-dynamic";
@@ -43,12 +44,16 @@ export async function GET(
   request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
+  const startedAt = Date.now();
+  const log = createLogger("artifact.download", extractRequestLogContext(request));
   try {
     const { id } = await context.params;
     if (!id || !ARTIFACT_ID_RE.test(id)) {
+      log.warn("artifact.download.invalid_id", { status: 400 });
       return NextResponse.json({ status: "error", error: "Invalid artifact_id" }, { status: 400 });
     }
     if (!isRequestOperatorAuthorized(request, id)) {
+      log.warn("artifact.download.unauthorized", { artifact_id: id, status: 401 });
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
         "Cache-Control": "no-store",
@@ -66,11 +71,12 @@ export async function GET(
       artifact_id: string;
       sha256: string;
       mime_type: string;
+      s3_key: string | null;
       s3_backup_key: string | null;
       content_type: string | null;
       data_base64: string | null;
     }>(
-      `SELECT a.artifact_id, a.sha256, a.mime_type, a.s3_backup_key,
+      `SELECT a.artifact_id, a.sha256, a.mime_type, a.s3_key, a.s3_backup_key,
               b.content_type, b.data_base64
        FROM public.artifacts a
        LEFT JOIN public.artifact_blobs b ON b.artifact_id = a.artifact_id
@@ -80,17 +86,8 @@ export async function GET(
 
     const row = rows[0];
     if (!row) {
+      log.warn("artifact.download.not_found", { artifact_id: id, status: 404 });
       return NextResponse.json({ status: "error", error: `Artifact not found: ${id}` }, { status: 404 });
-    }
-
-    let bytes: Buffer | null = row.data_base64 ? Buffer.from(row.data_base64, "base64") : null;
-    let source = "postgres";
-    if (!bytes && row.s3_backup_key) {
-      bytes = await readAssetFromS3(row.s3_backup_key);
-      source = "s3_backup";
-    }
-    if (!bytes) {
-      return NextResponse.json({ status: "error", error: `Artifact content unavailable: ${id}` }, { status: 404 });
     }
 
     const contentType = row.content_type || row.mime_type || "application/octet-stream";
@@ -104,6 +101,46 @@ export async function GET(
     const serveInline = wantsInline && !isActiveContent;
     const safeFilename = `${row.artifact_id}.${ext}`.replace(/[^0-9A-Za-z._-]/g, "_");
     const disposition = `${serveInline ? "inline" : "attachment"}; filename="${safeFilename}"`;
+
+    const s3Key =
+      row.s3_backup_key || (row.s3_key && isValidStagedS3Key(row.s3_key) ? row.s3_key : null);
+
+    // Redirect S3-backed media directly to a disposition-aware presigned URL so
+    // large videos (>6 MB Amplify compute response cap) and HTTP Range scrubbing work.
+    if (!row.data_base64 && s3Key && !isActiveContent) {
+      const presigned = await getPresignedAssetUrl(s3Key, 300, {
+        responseContentType: contentType,
+        responseContentDisposition: disposition,
+      });
+      if (presigned) {
+        log.info("artifact.download", {
+          artifact_id: id,
+          mode: "s3_redirect",
+          inline: serveInline,
+          content_type: contentType,
+          status: 302,
+          duration_ms: Math.max(0, Date.now() - startedAt),
+        });
+        return NextResponse.redirect(presigned, {
+          status: 302,
+          headers: {
+            "Cache-Control": "no-store",
+            "X-Artifact-Source": "s3_redirect",
+          },
+        });
+      }
+    }
+
+    let bytes: Buffer | null = row.data_base64 ? Buffer.from(row.data_base64, "base64") : null;
+    let source = "postgres";
+    if (!bytes && s3Key) {
+      bytes = await readAssetFromS3(s3Key);
+      source = "s3_backup";
+    }
+    if (!bytes) {
+      log.warn("artifact.download.missing_bytes", { artifact_id: id, status: 404 });
+      return NextResponse.json({ status: "error", error: `Artifact content unavailable: ${id}` }, { status: 404 });
+    }
 
     const etag = `"sha256:${row.sha256}"`;
     const rangeHeader = request.headers.get("range");
@@ -154,6 +191,15 @@ export async function GET(
         });
       }
       const chunk = bytes.subarray(range.start, range.end + 1);
+      log.info("artifact.download", {
+        artifact_id: id,
+        mode: source,
+        inline: serveInline,
+        content_type: contentType,
+        bytes: chunk.length,
+        status: 206,
+        duration_ms: Math.max(0, Date.now() - startedAt),
+      });
       return new NextResponse(new Uint8Array(chunk), {
         status: 206,
         headers: {
@@ -164,6 +210,15 @@ export async function GET(
       });
     }
 
+    log.info("artifact.download", {
+      artifact_id: id,
+      mode: source,
+      inline: serveInline,
+      content_type: contentType,
+      bytes: bytes.length,
+      status: 200,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
     return new NextResponse(new Uint8Array(bytes), {
       status: 200,
       headers: {
@@ -172,6 +227,7 @@ export async function GET(
       },
     });
   } catch (err) {
+    log.error("artifact.download.error", err, { duration_ms: Math.max(0, Date.now() - startedAt) });
     return errorResponse(err);
   }
 }

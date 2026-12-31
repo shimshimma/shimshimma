@@ -1,7 +1,7 @@
 const SKILL_REPO = "fournarin/claymation";
 const SKILL_INSTALL_CMD = "npx skills add fournarin/claymation";
 const NPM_INSTALL_CMD = "npm install claymation three@0.188.0";
-const DEFAULT_MODEL = "google/gemini-2.5-flash";
+const DEFAULT_MODEL = "google/gemma-3-27b-it:free";
 const OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions";
 const ALLOWED_SHAPES = new Set([
   "sphere",
@@ -35,10 +35,10 @@ const ALLOWED_AXES = new Set(["x", "y", "z"]);
 const MAX_PARTS = 64;
 
 const RECOMMENDED_VISION_MODELS = [
-  { id: "google/gemini-2.5-flash", tier: "paid", note: "Fast, strong spatial vision for structured 3D clay JSON." },
-  { id: "openai/gpt-4o-mini", tier: "paid", note: "Low-cost vision model with reliable JSON formatting." },
-  { id: "anthropic/claude-sonnet-4", tier: "paid", note: "High-detail sculpting and hierarchical rigging." },
-  { id: "google/gemma-3-27b-it:free", tier: "free", note: "Free-tier multimodal option on OpenRouter (subject to rate limits)." },
+  { id: "google/gemma-3-27b-it:free", note: "Default multimodal option on OpenRouter (subject to rate limits)." },
+  { id: "google/gemini-2.5-flash", note: "Fast, strong spatial vision for structured 3D clay JSON." },
+  { id: "openai/gpt-4o-mini", note: "Low-cost vision model with reliable JSON formatting." },
+  { id: "anthropic/claude-sonnet-4", note: "High-detail sculpting and hierarchical rigging." },
 ];
 
 const CLAYMATION_LOOK_RULES = [
@@ -1191,13 +1191,6 @@ export async function run(input, ctx) {
     }
 
     const model = String(params.model || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
-    if (params.tier === "free" && !model.toLowerCase().endsWith(":free")) {
-      return {
-        status: "failed",
-        summary: `Model '${model}' is not a ':free' OpenRouter model. Pick a ':free' vision model (such as google/gemma-3-27b-it:free) or omit tier: 'free'.`,
-        outputs: [],
-      };
-    }
 
     let resolvedImageUrl = null;
     if (typeof params.image_data_url === "string" && params.image_data_url.trim()) {

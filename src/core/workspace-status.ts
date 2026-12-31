@@ -5,12 +5,15 @@ import os from "node:os";
 import {
   buildAmplifyVarCommand,
   getAppEnvironment,
+  getAppName,
+  getAppRegion,
   getCognitoCallbackUrl,
   getConfiguredAppOrigin,
   getRuntimeMode,
   getStorageBackendLabel,
   isAiStudioMode,
 } from "@/core/app-config";
+import { getLogLevel, type LogThreshold } from "@/core/logger";
 import { getBedrockRegion, isBedrockConfigured, isPollyBridgeConfigured } from "@/aws/bridge";
 import { isS3BackupConfigured } from "@/aws/s3";
 import type { SystemErrorEntry } from "@/core/error-log";
@@ -23,6 +26,7 @@ import {
   isMcpOpenAccessEnabled,
 } from "@/mcp/auth";
 import { isCognitoJwtConfigured, isCognitoOAuthConfigured } from "@/aws/cognito";
+import { isCloudflareConfigured } from "@/runtime/engines/cloudflare";
 import { isOpenRouterConfigured } from "@/runtime/engines/openrouter";
 import { getOperatorAuthStatus } from "@/core/operator-auth";
 import { getPlaywrightConfigStatus } from "@/runtime/engines/playwright";
@@ -171,6 +175,214 @@ export function getControlPanelShareLinks(opts: {
 
 export { ZERO_CREDENTIAL_SHIMS, isZeroCredentialShim } from "@/core/ui-labels";
 
+export interface AdminCloudLink {
+  id: string;
+  label: string;
+  description: string;
+  href: string;
+  category: "amplify" | "logs" | "monitoring" | "aws";
+  badge?: string;
+}
+
+export interface AdminCliShortcut {
+  label: string;
+  command: string;
+}
+
+export interface AdminCloudConsoleData {
+  region: string;
+  appName: string;
+  environment: string;
+  logLevel: LogThreshold;
+  links: AdminCloudLink[];
+  cliShortcuts: AdminCliShortcut[];
+}
+
+export function encodeCloudWatchLogGroup(groupName: string): string {
+  return groupName.replace(/\//g, "$252F");
+}
+
+function buildCloudWatchLogGroupUrl(region: string, groupName: string): string {
+  return `https://${region}.console.aws.amazon.com/cloudwatch/home?region=${encodeURIComponent(region)}#logsV2:log-groups/log-group/${encodeCloudWatchLogGroup(groupName)}`;
+}
+
+export function buildAdminCloudConsoleData(): AdminCloudConsoleData {
+  const region = getAppRegion();
+  const appName = getAppName();
+  const environment = getAppEnvironment();
+  const logLevel = getLogLevel();
+  const appId = process.env.AMPLIFY_APP_ID?.trim() || "";
+  const bucket = (process.env.BUCKET_NAME || process.env.S3_BUCKET || "").trim();
+  const bucketRegion = (process.env.BUCKET_REGION || region).trim();
+  const poolId = process.env.COGNITO_USER_POOL_ID?.trim() || "";
+  const poolRegionMatch = poolId.match(/^([a-z]{2}-[a-z]+-\d+)_/);
+  const cognitoRegion = poolRegionMatch?.[1] || process.env.COGNITO_REGION?.trim() || region;
+  const bedrockRegion = getBedrockRegion();
+
+  const runtimeGroup = `/aws/amplifygen3/${appName}/${environment}/runtime-logs.local`;
+  const accessGroup = `/aws/amplifygen3/${appName}/${environment}/access-logs`;
+  const dbGroup = `/aws/amplifygen3/${appName}/${environment}/database-logs`;
+  const buildGroup = `/aws/amplifygen3/${appName}/build`;
+  const wafGroup = `/aws/amplifygen3/${appName}/${environment}/waf`;
+
+  const amplifyHref = appId
+    ? `https://${region}.console.aws.amazon.com/amplify/apps/${encodeURIComponent(appId)}`
+    : `https://${region}.console.aws.amazon.com/amplify/apps`;
+
+  const cognitoHref = poolId
+    ? `https://${cognitoRegion}.console.aws.amazon.com/cognito/v2/idp/user-pools/${encodeURIComponent(poolId)}/users?region=${encodeURIComponent(cognitoRegion)}`
+    : `https://${cognitoRegion}.console.aws.amazon.com/cognito/v2/idp/user-pools?region=${encodeURIComponent(cognitoRegion)}`;
+
+  const s3Href = bucket
+    ? `https://s3.console.aws.amazon.com/s3/buckets/${encodeURIComponent(bucket)}?region=${encodeURIComponent(bucketRegion)}`
+    : `https://s3.console.aws.amazon.com/s3/buckets?region=${encodeURIComponent(bucketRegion)}`;
+
+  const rawLinks: AdminCloudLink[] = [
+    {
+      id: "amplify-app",
+      label: "Amplify Console",
+      description: `App '${appName}' (${environment}): deployments, env vars & secrets, domains.`,
+      href: amplifyHref,
+      category: "amplify",
+      badge: "App",
+    },
+    {
+      id: "database-logs",
+      label: "Database Logs",
+      description: "Managed Postgres errors, slow queries, and DDL statements (100% sampled).",
+      href: buildCloudWatchLogGroupUrl(region, dbGroup),
+      category: "amplify",
+      badge: "Postgres",
+    },
+    {
+      id: "cw-runtime",
+      label: "Runtime Logs",
+      description: "100% of structured JSON app logs (MCP, OAuth, shims, engines, DB, S3).",
+      href: buildCloudWatchLogGroupUrl(region, runtimeGroup),
+      category: "logs",
+      badge: "100%",
+    },
+    {
+      id: "cw-access",
+      label: "Access Logs",
+      description: "HTTP web & backend /rest + /auth request logs (5% default in production).",
+      href: buildCloudWatchLogGroupUrl(region, accessGroup),
+      category: "logs",
+      badge: "HTTP",
+    },
+    {
+      id: "cw-build",
+      label: "Build & Deploy Logs",
+      description: "Full deployment build output and migration logs ([migrate]).",
+      href: buildCloudWatchLogGroupUrl(region, buildGroup),
+      category: "logs",
+      badge: "Build",
+    },
+    {
+      id: "cw-waf",
+      label: "Firewall (WAF) Logs",
+      description: "AWS WAF allow/block request decisions (enable sampling via logs-config).",
+      href: buildCloudWatchLogGroupUrl(region, wafGroup),
+      category: "logs",
+      badge: "WAF",
+    },
+    {
+      id: "cw-insights",
+      label: "CloudWatch Logs Insights",
+      description: "Run structured JSON queries across runtime, access, and database logs.",
+      href: `https://${region}.console.aws.amazon.com/cloudwatch/home?region=${encodeURIComponent(region)}#logsV2:logs-insights`,
+      category: "logs",
+      badge: "Query",
+    },
+    {
+      id: "cw-metrics",
+      label: "CloudWatch Metrics",
+      description: "Unsampled AWS/AmplifyGen3 metrics (Web*, Compute*, Waf*, Backend*, Database*).",
+      href: `https://${region}.console.aws.amazon.com/cloudwatch/home?region=${encodeURIComponent(region)}#metricsV2:graph=~();namespace=AWS/AmplifyGen3`,
+      category: "monitoring",
+      badge: "Unsampled",
+    },
+    {
+      id: "cw-alarms",
+      label: "CloudWatch Alarms",
+      description: "Create and review alarms for 5xx errors, throttling, latency, and storage.",
+      href: `https://${region}.console.aws.amazon.com/cloudwatch/home?region=${encodeURIComponent(region)}#alarmsV2:`,
+      category: "monitoring",
+      badge: "Alerts",
+    },
+    {
+      id: "secrets-manager",
+      label: "AWS Secrets Manager",
+      description: `Regional secrets console (${region}). Amplify env secrets live under Amplify Console.`,
+      href: `https://${region}.console.aws.amazon.com/secretsmanager/listsecrets?region=${encodeURIComponent(region)}`,
+      category: "aws",
+      badge: "Secrets",
+    },
+    {
+      id: "cognito",
+      label: "Amazon Cognito",
+      description: poolId ? `User Pool ${poolId}: users, passwords, and shim-* groups.` : "User pools, users, and shim-* groups.",
+      href: cognitoHref,
+      category: "aws",
+      badge: "Auth",
+    },
+    {
+      id: "s3",
+      label: "Amazon S3",
+      description: bucket ? `Bucket '${bucket}': uploads, artifacts, and backups.` : "S3 buckets for uploads, artifacts, and backups.",
+      href: s3Href,
+      category: "aws",
+      badge: "Storage",
+    },
+    {
+      id: "bedrock",
+      label: "Amazon Bedrock",
+      description: `Model access and inference overview in ${bedrockRegion}.`,
+      href: `https://${bedrockRegion}.console.aws.amazon.com/bedrock/home?region=${encodeURIComponent(bedrockRegion)}#/overview`,
+      category: "aws",
+      badge: "AI",
+    },
+  ];
+
+  const links = rawLinks.filter((item) => Boolean(parseSafeHttpsUrl(item.href)));
+
+  const cliShortcuts: AdminCliShortcut[] = [
+    {
+      label: "Tail live runtime logs",
+      command: `aws amplifygen3 logs get -e ${environment} -a ${appName} --region ${region} -f`,
+    },
+    {
+      label: "Filter error & warn JSON logs",
+      command: `aws amplifygen3 logs get -e ${environment} -a ${appName} --region ${region} --filter '{ $.level = "error" || $.level = "warn" }'`,
+    },
+    {
+      label: "Read Postgres database logs",
+      command: `aws amplifygen3 logs get --log-type database -e ${environment} -a ${appName} --region ${region} --since 1h`,
+    },
+    {
+      label: "Set runtime LOG_LEVEL to debug",
+      command: `aws amplifygen3 var set LOG_LEVEL debug -e ${environment} -a ${appName} --region ${region}`,
+    },
+    {
+      label: "List Amplify env vars & secrets",
+      command: `aws amplifygen3 var list -e ${environment} -a ${appName} --region ${region}`,
+    },
+    {
+      label: "Open Managed Postgres SQL shell",
+      command: `aws amplifygen3 db connect -e ${environment} -a ${appName} --region ${region}`,
+    },
+  ];
+
+  return {
+    region,
+    appName,
+    environment,
+    logLevel,
+    links,
+    cliShortcuts,
+  };
+}
+
 export function buildWorkspaceChecks(opts: {
   includeSetupCommands: boolean;
   origin?: string;
@@ -192,6 +404,7 @@ export function buildWorkspaceChecks(opts: {
   const pollyBridgeConfigured = isPollyBridgeConfigured();
   const bedrockConfigured = isBedrockConfigured();
   const bedrockRegion = getBedrockRegion();
+  const cloudflareConfigured = isCloudflareConfigured();
   const openrouterConfigured = isOpenRouterConfigured();
   const operatorAuth = getOperatorAuthStatus();
   const playwrightStatus = getPlaywrightConfigStatus();
@@ -307,6 +520,15 @@ export function buildWorkspaceChecks(opts: {
       detail: mockAwsBridge ? `Test mode (${bedrockRegion})` : bedrockConfigured ? `Ready (${bedrockRegion})` : "Connect Bedrock to compare AWS models",
     },
     {
+      label: "Cloudflare Workers AI",
+      ok: cloudflareConfigured,
+      optional: true,
+      detail: mockAwsBridge ? "Test mode" : cloudflareConfigured ? "Ready" : "Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID",
+      setupCmd: cloudflareConfigured
+        ? undefined
+        : maybeCmd(buildAmplifyVarCommand("CLOUDFLARE_API_TOKEN", { secret: true, env: activeEnv })),
+    },
+    {
       label: "OpenRouter",
       ok: openrouterConfigured,
       optional: true,
@@ -402,28 +624,6 @@ export function redactForReadOnlyView(input: {
       }
     : null;
 
-  const redactTier = (raw: unknown) => {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-    const t = raw as {
-      supported?: unknown;
-      enabled?: unknown;
-      quarantined?: unknown;
-      quarantine?: { quarantine_until?: unknown } | null;
-    };
-    const until =
-      t.quarantine &&
-      typeof t.quarantine === "object" &&
-      typeof t.quarantine.quarantine_until === "string"
-        ? t.quarantine.quarantine_until
-        : null;
-    return {
-      supported: Boolean(t.supported),
-      enabled: Boolean(t.enabled),
-      quarantined: Boolean(t.quarantined),
-      quarantine: until ? { quarantine_until: until } : null,
-    };
-  };
-
   const shims: InstalledShim[] = input.shims.map((s) => {
     const rawQ = s.readiness_report?.quarantine;
     const quarantineUntil =
@@ -434,20 +634,11 @@ export function redactForReadOnlyView(input: {
       typeof (rawQ as { quarantine_until?: unknown }).quarantine_until === "string"
         ? (rawQ as { quarantine_until: string }).quarantine_until
         : null;
-    const rawTiers = s.readiness_report?.tiers;
-    const safeTiers =
-      rawTiers && typeof rawTiers === "object" && !Array.isArray(rawTiers)
-        ? {
-            free: redactTier((rawTiers as Record<string, unknown>).free),
-            paid: redactTier((rawTiers as Record<string, unknown>).paid),
-          }
-        : undefined;
     return {
       ...s,
       manifest_json: {},
       readiness_report: {
         ...(quarantineUntil ? { quarantine: { quarantine_until: quarantineUntil } } : {}),
-        ...(safeTiers ? { tiers: safeTiers } : {}),
       },
       recent_revisions: [],
     };

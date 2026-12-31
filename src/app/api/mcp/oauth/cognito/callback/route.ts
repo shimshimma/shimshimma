@@ -5,12 +5,14 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { isAiStudioMode } from "@/core/app-config";
+import { createLogger, extractRequestLogContext } from "@/core/logger";
 import {
+  MCP_COGNITO_STATE_COOKIE,
   createAuthorizationCode,
   getPublicOrigin,
   isMcpOAuthConfigured,
   isMcpOAuthEnabled,
-  verifyCognitoStateToken,
+  verifyCognitoStateCookieBundle,
 } from "@/mcp/auth";
 import {
   exchangeCognitoAuthorizationCode,
@@ -42,6 +44,19 @@ function constantTimeEqualsUtf8(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+function clearMcpStateCookie(res: NextResponse): NextResponse {
+  const aiStudio = isAiStudioMode();
+  res.headers.set("Cache-Control", "no-store");
+  res.cookies.set(MCP_COGNITO_STATE_COOKIE, "", {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: aiStudio || process.env.NODE_ENV === "production",
+    path: "/api/mcp/oauth/cognito/callback",
+    maxAge: 0,
+  });
+  return res;
+}
+
 function redirectClearingNonce(url: string): NextResponse {
   const aiStudio = isAiStudioMode();
   const res = NextResponse.redirect(url, 302);
@@ -62,8 +77,12 @@ async function handleOperatorCognitoCallback(
   cogCode: string | null,
   cogError: string | null,
 ): Promise<NextResponse> {
+  const log = createLogger("auth.cognito", extractRequestLogContext(request));
   const origin = getPublicOrigin(request) || new URL(request.url).origin;
-  const fail = (code: string) => redirectClearingNonce(`${origin}/?auth_error=${encodeURIComponent(code)}`);
+  const fail = (code: string) => {
+    log.warn("auth.cognito.callback_denied", { reason: code });
+    return redirectClearingNonce(`${origin}/?auth_error=${encodeURIComponent(code)}`);
+  };
 
   if (!isOperatorCognitoAuthConfigured()) {
     return fail("cognito_not_configured");
@@ -132,6 +151,11 @@ async function handleOperatorCognitoCallback(
   const safeReturnTo =
     state.return_to.startsWith("/") && !state.return_to.startsWith("//") ? state.return_to : "/";
   const res = redirectClearingNonce(`${origin}${safeReturnTo}`);
+  log.info("auth.cognito.callback_ok", {
+    groups: verified.claims.groups,
+    role: resolved.role,
+    return_to: safeReturnTo,
+  });
   const aiStudio = isAiStudioMode();
   res.cookies.set(SESSION_COOKIE_NAME, sessionToken, {
     httpOnly: true,
@@ -167,12 +191,18 @@ export async function GET(request: Request) {
     );
   }
 
-  const state = verifyCognitoStateToken(rawState);
+  const mcpStateCookie = extractCookieValue(
+    request.headers.get("cookie"),
+    MCP_COGNITO_STATE_COOKIE,
+  );
+  const state = verifyCognitoStateCookieBundle(rawState, mcpStateCookie);
 
   if (!state) {
-    return NextResponse.json(
-      { error: "invalid_request", error_description: "Invalid or expired Cognito state." },
-      { status: 400 },
+    return clearMcpStateCookie(
+      NextResponse.json(
+        { error: "invalid_request", error_description: "Invalid or expired Cognito state." },
+        { status: 400 },
+      ),
     );
   }
 
@@ -181,7 +211,7 @@ export async function GET(request: Request) {
     target.searchParams.set("error", error);
     target.searchParams.set("error_description", desc.slice(0, 200));
     if (state.mcp_state) target.searchParams.set("state", state.mcp_state);
-    return NextResponse.redirect(target, 302);
+    return clearMcpStateCookie(NextResponse.redirect(target, 302));
   };
 
   if (cogError) {
@@ -235,5 +265,11 @@ export async function GET(request: Request) {
   const target = new URL(state.mcp_redirect_uri);
   target.searchParams.set("code", mcpCode);
   if (state.mcp_state) target.searchParams.set("state", state.mcp_state);
-  return NextResponse.redirect(target, 302);
+  createLogger("oauth.cognito", extractRequestLogContext(request)).info("oauth.authorize.issued", {
+    provider: "cognito",
+    client_id: state.mcp_client_id,
+    roles,
+    groups: verified.claims.groups,
+  });
+  return clearMcpStateCookie(NextResponse.redirect(target, 302));
 }

@@ -33,6 +33,26 @@ npm run configure -- --name <your-app-name> --region us-east-1 --env production
 
 Before a first deploy, check `aws amplifygen3 app get --app <name>` so you do not overwrite an unrelated app.
 
+## Interactive / Programmatic AWS Setup (`./setup.sh`)
+
+After running `aws login`, you can provision AWS infrastructure and wire the minimal Amplify Gen 3 variables/secrets from one zero-dependency bash script (`./setup.sh`, also aliased as `npm run setup`):
+
+```bash
+./setup.sh status      # Inspect live Amplify vars & shim readiness (flags redundant vars)
+./setup.sh core        # Recommended baseline: S3 bucket + Cognito pool/groups/admin + MCP_OAUTH_SECRET
+./setup.sh s3          # Create/reuse encrypted TLS-only S3 bucket & connect integration
+./setup.sh cognito     # Invite-only User Pool, Hosted UI, App Client, 5 RBAC groups & shim-admin
+./setup.sh cognito-user # Add/update an OAuth user with a permanent password (alias: add-user)
+                        # Supports --email, --group/--groups (auto-created), --replace-groups, --pool-id
+./setup.sh bedrock     # Connect first-party Bedrock integration (zero static IAM keys) + probe
+./setup.sh cloudflare  # Set CLOUDFLARE_API_TOKEN & CLOUDFLARE_ACCOUNT_ID (secrets)
+./setup.sh polly       # Create least-privilege Polly IAM user & secrets (or pass --iam-role)
+./setup.sh openrouter  # Set OPENROUTER_API_KEY (secret) & optional default model
+./setup.sh youtube     # Set YOUTUBE_CLIENT_ID / SECRET / REFRESH_TOKEN (secrets)
+```
+
+Useful flags: `--dry-run` (prints every `aws` / `aws amplifygen3` command without mutating), `--config setup.local.env` (sources a gitignored `KEY=VALUE` file), `--non-interactive`, `--app <name>`, `--env <env>`, `--region <region>`, `--origin <https://...>`. Run `./setup.sh --help` for the full list of described variables. The script never deploys automatically — run `aws amplifygen3 deploy -e <env> --region <region>` afterward so new variables take effect.
+
 ## First-Party AWS Integrations
 
 Prefer first-party integrations over static IAM keys:
@@ -92,79 +112,158 @@ aws amplifygen3 var list --all -e production
 | | `MAINTENANCE_MODE` | Plaintext | Set `true` to return `503` across the app |
 | **MCP OAuth & Cognito** | `MCP_OAUTH_ENABLED` | Plaintext | Optional (`true` default in `amplify`; set `false` to disable OAuth 2.1 endpoints completely) |
 | | `MCP_REQUIRE_AUTH` | Plaintext | Optional (`true` default in `amplify`; set `false` to allow unauthenticated MCP calls) |
-| | `MCP_UNAUTHENTICATED_ROLE` | Plaintext | Role granted when `MCP_REQUIRE_AUTH=false` (`free` default in `amplify`, `admin` in `aistudio`) |
+| | `MCP_UNAUTHENTICATED_ROLE` | Plaintext | Role granted when `MCP_REQUIRE_AUTH=false` (`member` default in `amplify`, `admin` in `aistudio`) |
 | | `MCP_OAUTH_SECRET` | **Secret** | Signing secret for `/api/mcp` OAuth 2.1 + PKCE (`S256`) |
 | | `MCP_BEARER_TOKEN` | **Secret** | Optional static Bearer token for CLI/test MCP clients |
 | | `MCP_ALLOWED_REDIRECT_ORIGINS` | Plaintext | Optional extra comma-separated redirect origins (primary list in `oauth_settings`) |
-| | `MCP_DEFAULT_CLIENT_ID` | Plaintext | Optional fallback client ID (primary value in `oauth_settings`) |
 | | `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `COGNITO_DOMAIN`, `COGNITO_REGION` | Plaintext | Enables Cognito Hosted UI AuthN + RS256 JWKS (`cognito:groups`) for both MCP OAuth and Studio "Sign in to manage" |
 | | `COGNITO_CLIENT_SECRET` | **Secret** | Only needed if the Cognito App Client is confidential |
-| **Cloud Bridges & Guardrails** | `OPENROUTER_API_KEY`, `OPENROUTER_DEFAULT_MODEL` | **Secret** / Plaintext | OpenRouter key & default model (`openrouter/auto`; used by `openrouter` and `claymation.generate_model`) |
+| **Cloud Bridges & Guardrails** | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_DEFAULT_MODEL` | **Secret** / **Secret** / Plaintext | Cloudflare Workers AI token, account ID & optional default model (used by `cloudflare-ai`; `./setup.sh cloudflare`) |
+| | `OPENROUTER_API_KEY`, `OPENROUTER_DEFAULT_MODEL` | **Secret** / Plaintext | OpenRouter key & default model (`openrouter/auto`; used by `openrouter` and `claymation.generate_model`) |
 | | `POLLY_USE_IAM_ROLE` | Plaintext | Set `true` to use the attached Amplify IAM role for Amazon Polly instead of static keys |
 | | `POLLY_BRIDGE_ACCESS_KEY_ID`, `POLLY_BRIDGE_SECRET_ACCESS_KEY` | **Secret** | Narrow IAM credentials for `polly` (when `POLLY_USE_IAM_ROLE` is not set) |
 | | `BEDROCK_REGION`, `BEDROCK_BRIDGE_ACCESS_KEY_ID`, `BEDROCK_BRIDGE_SECRET_ACCESS_KEY` | Plaintext / **Secret** | Bedrock region (`us-east-1`) and optional bridge keys |
 | | `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REFRESH_TOKEN` | **Secret** | YouTube Data API v3 OAuth credentials for `youtube-upload` |
 | | `MOCK_AWS_BRIDGE` | Plaintext | Set `true` for offline/mock Polly & Bedrock |
-| | `DAILY_SPEND_CAP_USD`, `MONTHLY_SPEND_CAP_USD` | Plaintext | Spend guard caps (defaults `5` / `25`) |
 | | `SHIM_QUARANTINE_HOURS` | Plaintext | Cooldown hours after upstream quota errors (default `3`) |
-| | `SHIM_PAID_TIER_DEFAULT` | Plaintext | `enabled` (default) or `disabled` |
-| | `REQUIRE_PAID_CLIENT_FOR_PAID_SHIMS` | Plaintext | Set `true` to require a paid client for paid shim tasks |
 | | `CHROMIUM_PACK_URL`, `PLAYWRIGHT_FFMPEG_SHA256` | Plaintext | Optional Chromium pack HTTPS URL / ffmpeg SHA-256 pin |
 
-## Cognito Hosted UI Setup
+## Cognito Infrastructure Setup (One-Shot AWS CLI)
 
-When enabling Amazon Cognito authentication (default for both Studio sign-in and MCP OAuth):
-- **Callback URL:** `https://<your-origin>/api/mcp/oauth/cognito/callback`
-- **Sign-out URL:** `https://<your-origin>/`
-- **Groups matching default `public.oauth_principals` rows:** `shim-viewer`, `shim-free`, `shim-paid`, `shim-protected`, `shim-admin` (`shim-admin` unlocks Studio management).
+Run this single block to provision an invite-only Amazon Cognito User Pool, Hosted UI domain, confidential OAuth App Client, all 4 RBAC groups (`shim-viewer`, `shim-member`, `shim-protected`, `shim-admin`), and your initial `shim-admin` user with a permanent password (`CONFIRMED` status), then wire all variables and secrets directly into Amplify Gen 3. Works in both `bash` and `zsh` with no `jq` dependency:
 
-### Create OAuth Users & Set Permanent Passwords
+```bash
+set -euo pipefail
 
-Use the AWS Cognito Users API (`aws cognito-idp`) to provision users, assign their RBAC group, and replace each user's expiring temporary password with a permanent password so they start in `CONFIRMED` status:
+# --- Edit these 6 values before running ---
+APP_NAME="shim"
+AWS_REGION="us-east-1"
+AMPLIFY_ENV="production"
+APP_ORIGIN="https://${APP_NAME}.amplify.app"
+ADMIN_EMAIL="admin@example.com"
+ADMIN_PASSWORD='<STRONG_PASSWORD>'   # >=8 chars: upper, lower, number, symbol (keep single quotes)
+# ------------------------------------------
 
-1. **Create the RBAC groups** in your User Pool (at minimum `shim-admin`, plus any of `shim-viewer`, `shim-free`, `shim-paid`, `shim-protected` you plan to assign):
-   ```bash
-   aws cognito-idp create-group \
-     --user-pool-id <USER_POOL_ID> \
-     --region us-east-1 \
-     --group-name shim-admin
-   ```
+# 1. Create invite-only User Pool (email sign-in, deletion protection on)
+COGNITO_USER_POOL_ID="$(aws cognito-idp create-user-pool \
+  --region "${AWS_REGION}" \
+  --pool-name "${APP_NAME}" \
+  --username-attributes email \
+  --auto-verified-attributes email \
+  --username-configuration CaseSensitive=false \
+  --admin-create-user-config AllowAdminCreateUserOnly=true,UnusedAccountValidityDays=7 \
+  --deletion-protection ACTIVE \
+  --policies "PasswordPolicy={MinimumLength=8,RequireUppercase=true,RequireLowercase=true,RequireNumbers=true,RequireSymbols=true,TemporaryPasswordValidityDays=7}" \
+  --query 'UserPool.Id' --output text)"
+echo "Created User Pool: ${COGNITO_USER_POOL_ID}"
 
-2. **Create each OAuth user** (`--message-action SUPPRESS` skips sending a temporary-password email):
-   ```bash
-   aws cognito-idp admin-create-user \
-     --user-pool-id <USER_POOL_ID> \
-     --region us-east-1 \
-     --username <user@example.com> \
-     --user-attributes Name=email,Value=<user@example.com> Name=email_verified,Value=true \
-     --message-action SUPPRESS
-   ```
+# 2. Create Hosted UI domain prefix derived from the pool ID
+COGNITO_DOMAIN_PREFIX="$(printf '%s' "${COGNITO_USER_POOL_ID}" | tr '[:upper:]' '[:lower:]' | tr -d '_-')"
+aws cognito-idp create-user-pool-domain \
+  --region "${AWS_REGION}" \
+  --user-pool-id "${COGNITO_USER_POOL_ID}" \
+  --domain "${COGNITO_DOMAIN_PREFIX}" >/dev/null
+COGNITO_DOMAIN="${COGNITO_DOMAIN_PREFIX}.auth.${AWS_REGION}.amazoncognito.com"
+echo "Created Domain: ${COGNITO_DOMAIN}"
 
-3. **Assign the user to a group** (`shim-admin` for Studio management and full MCP access, or `shim-free` / `shim-paid` / `shim-protected` / `shim-viewer` for scoped clients):
-   ```bash
-   aws cognito-idp admin-add-user-to-group \
-     --user-pool-id <USER_POOL_ID> \
-     --region us-east-1 \
-     --username <user@example.com> \
-     --group-name shim-admin
-   ```
+# 3. Create confidential OAuth App Client (Authorization Code + PKCE, OIDC scopes)
+COGNITO_CLIENT_ID="$(aws cognito-idp create-user-pool-client \
+  --region "${AWS_REGION}" \
+  --user-pool-id "${COGNITO_USER_POOL_ID}" \
+  --client-name "${APP_NAME}-mcp" \
+  --generate-secret \
+  --allowed-o-auth-flows-user-pool-client \
+  --allowed-o-auth-flows code \
+  --allowed-o-auth-scopes openid email profile \
+  --supported-identity-providers COGNITO \
+  --explicit-auth-flows ALLOW_REFRESH_TOKEN_AUTH ALLOW_USER_AUTH ALLOW_USER_SRP_AUTH \
+  --callback-urls "${APP_ORIGIN}/api/mcp/oauth/cognito/callback" \
+  --logout-urls "${APP_ORIGIN}/" \
+  --query 'UserPoolClient.ClientId' --output text)"
 
-4. **Convert the temporary password to a permanent password** using `AdminSetUserPassword` (`--permanent`). Newly created Cognito users start in `FORCE_CHANGE_PASSWORD` status with an expiring temporary password; `--permanent` moves them directly to `CONFIRMED` so OAuth and Studio sign-in work immediately without a forced password-change prompt:
-   ```bash
-   aws cognito-idp admin-set-user-password \
-     --user-pool-id <USER_POOL_ID> \
-     --region us-east-1 \
-     --username <user@example.com> \
-     --password '<STRONG_PASSWORD>' \
-     --permanent
-   ```
-   - Keep the password in single quotes so shell characters such as `!` or `$` are passed literally, and ensure it satisfies the pool password policy (default: at least 8 characters with uppercase, lowercase, a number, and a symbol).
-   - If your pool assigns UUID usernames (`sub`), look up the exact `Username` and confirm every user now shows `"UserStatus": "CONFIRMED"` and `"Enabled": true`:
-     ```bash
-     aws cognito-idp list-users \
-       --user-pool-id <USER_POOL_ID> \
-       --region us-east-1
-     ```
+COGNITO_CLIENT_SECRET="$(aws cognito-idp describe-user-pool-client \
+  --region "${AWS_REGION}" \
+  --user-pool-id "${COGNITO_USER_POOL_ID}" \
+  --client-id "${COGNITO_CLIENT_ID}" \
+  --query 'UserPoolClient.ClientSecret' --output text)"
+echo "Created App Client: ${COGNITO_CLIENT_ID}"
+
+# 4. Create the 5 RBAC groups matching public.oauth_principals
+for GROUP in shim-viewer shim-free shim-paid shim-protected shim-admin; do
+  aws cognito-idp create-group \
+    --region "${AWS_REGION}" \
+    --user-pool-id "${COGNITO_USER_POOL_ID}" \
+    --group-name "${GROUP}" >/dev/null
+done
+echo "Created RBAC groups: shim-viewer, shim-free, shim-paid, shim-protected, shim-admin"
+
+# 5. Create initial admin user, assign shim-admin, and set a permanent password
+ADMIN_USERNAME="$(aws cognito-idp admin-create-user \
+  --region "${AWS_REGION}" \
+  --user-pool-id "${COGNITO_USER_POOL_ID}" \
+  --username "${ADMIN_EMAIL}" \
+  --user-attributes Name=email,Value="${ADMIN_EMAIL}" Name=email_verified,Value=true \
+  --message-action SUPPRESS \
+  --query 'User.Username' --output text)"
+
+aws cognito-idp admin-add-user-to-group \
+  --region "${AWS_REGION}" \
+  --user-pool-id "${COGNITO_USER_POOL_ID}" \
+  --username "${ADMIN_USERNAME}" \
+  --group-name shim-admin
+
+aws cognito-idp admin-set-user-password \
+  --region "${AWS_REGION}" \
+  --user-pool-id "${COGNITO_USER_POOL_ID}" \
+  --username "${ADMIN_USERNAME}" \
+  --password "${ADMIN_PASSWORD}" \
+  --permanent
+
+# 6. Wire Cognito + MCP OAuth env vars & secrets into Amplify Gen 3
+MCP_OAUTH_SECRET="$(openssl rand -hex 32)"
+aws amplifygen3 var set AMPLIFY_APP_ORIGIN "${APP_ORIGIN}" --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}"
+aws amplifygen3 var set COGNITO_USER_POOL_ID "${COGNITO_USER_POOL_ID}" --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}"
+aws amplifygen3 var set COGNITO_CLIENT_ID "${COGNITO_CLIENT_ID}" --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}"
+aws amplifygen3 var set COGNITO_DOMAIN "${COGNITO_DOMAIN}" --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}"
+aws amplifygen3 var set COGNITO_REGION "${AWS_REGION}" --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}"
+printf %s "${COGNITO_CLIENT_SECRET}" | aws amplifygen3 var set COGNITO_CLIENT_SECRET --secret --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}"
+printf %s "${MCP_OAUTH_SECRET}" | aws amplifygen3 var set MCP_OAUTH_SECRET --secret --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}"
+
+# 7. Verify user shows UserStatus=CONFIRMED and Enabled=true
+aws cognito-idp list-users \
+  --region "${AWS_REGION}" \
+  --user-pool-id "${COGNITO_USER_POOL_ID}" \
+  --query 'Users[].{Username:Username,Status:UserStatus,Enabled:Enabled,Email:Attributes[?Name==`email`].Value|[0]}'
+
+echo "Done. Deploy to apply the new env vars/secrets: aws amplifygen3 deploy -e ${AMPLIFY_ENV} --region ${AWS_REGION}"
+```
+
+> **Notes:**
+> - Keep `ADMIN_PASSWORD` in single quotes so characters like `!` or `$` are passed literally.
+> - Variables and secrets take effect on the **next deploy**. Re-setting a secret without `--secret` downgrades it to plaintext.
+> - If you already have a User Pool and only want to add `shim-admin` or rotate credentials, run only steps 4–6 against your existing `COGNITO_USER_POOL_ID`.
+
+### Add Additional OAuth Users Later
+
+To add more users to an existing pool (use `shim-admin` for Studio management, or `shim-viewer` / `shim-free` / `shim-paid` / `shim-protected` for scoped MCP access) and skip the expiring `FORCE_CHANGE_PASSWORD` prompt:
+
+```bash
+NEW_USER_EMAIL="teammate@example.com"
+NEW_USER_PASSWORD='<STRONG_PASSWORD>'
+NEW_USER_GROUP="shim-paid"
+
+NEW_USERNAME="$(aws cognito-idp admin-create-user \
+  --region "${AWS_REGION}" --user-pool-id "${COGNITO_USER_POOL_ID}" \
+  --username "${NEW_USER_EMAIL}" \
+  --user-attributes Name=email,Value="${NEW_USER_EMAIL}" Name=email_verified,Value=true \
+  --message-action SUPPRESS --query 'User.Username' --output text)"
+aws cognito-idp admin-add-user-to-group \
+  --region "${AWS_REGION}" --user-pool-id "${COGNITO_USER_POOL_ID}" \
+  --username "${NEW_USERNAME}" --group-name "${NEW_USER_GROUP}"
+aws cognito-idp admin-set-user-password \
+  --region "${AWS_REGION}" --user-pool-id "${COGNITO_USER_POOL_ID}" \
+  --username "${NEW_USERNAME}" --password "${NEW_USER_PASSWORD}" --permanent
+```
 
 ## Deploy, Monitor & Smoke Test
 

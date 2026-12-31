@@ -33,7 +33,9 @@ import type { RunsSummaryResponse } from "@/core/runs-summary";
 import type { InstalledShim } from "@/runtime/store";
 import { formatMemoryBytes, formatUptime } from "@/core/ui-labels";
 import {
+  buildAdminCloudConsoleData,
   buildWorkspaceChecks,
+  encodeCloudWatchLogGroup,
   getControlPanelShareLinks,
   getRuntimeSystemInfo,
   isZeroCredentialShim,
@@ -539,6 +541,46 @@ describe("control panel share links", () => {
       assert.equal(shareCheck.optional, true);
       assert.ok(shareCheck.setupCmd?.includes("PUBLIC_SHARE_LINKS"));
     });
+  });
+
+  it("builds encoded admin AWS Console quick links and CLI shortcuts", () => {
+    withEnvVars(
+      {
+        SHIMSHIMMA_APP_NAME: "shim",
+        AMPLIFY_ENVIRONMENT_NAME: "production",
+        AWS_REGION: "us-east-1",
+        COGNITO_USER_POOL_ID: "us-east-1_tW5c16FNa",
+        BUCKET_NAME: "my-shim-bucket",
+        LOG_LEVEL: "debug",
+      },
+      () => {
+        assert.equal(
+          encodeCloudWatchLogGroup("/aws/amplifygen3/shim/production/runtime-logs.local"),
+          "$252Faws$252Famplifygen3$252Fshim$252Fproduction$252Fruntime-logs.local",
+        );
+        const data = buildAdminCloudConsoleData();
+        assert.equal(data.appName, "shim");
+        assert.equal(data.environment, "production");
+        assert.equal(data.region, "us-east-1");
+        assert.equal(data.logLevel, "debug");
+
+        const byId = new Map(data.links.map((l) => [l.id, l.href]));
+        assert.ok(byId.get("amplify-app")?.includes("console.aws.amazon.com/amplify"));
+        assert.ok(byId.get("cw-runtime")?.includes("$252Fruntime-logs.local"));
+        assert.ok(byId.get("cw-access")?.includes("$252Faccess-logs"));
+        assert.ok(byId.get("database-logs")?.includes("$252Fdatabase-logs"));
+        assert.ok(byId.get("cw-build")?.includes("$252Fbuild"));
+        assert.ok(byId.get("cw-waf")?.includes("$252Fwaf"));
+        assert.ok(byId.get("cw-insights")?.includes("logs-insights"));
+        assert.ok(byId.get("cw-metrics")?.includes("AWS/AmplifyGen3"));
+        assert.ok(byId.get("cw-alarms")?.includes("alarmsV2"));
+        assert.ok(byId.get("secrets-manager")?.includes("secretsmanager"));
+        assert.ok(byId.get("cognito")?.includes("us-east-1_tW5c16FNa"));
+        assert.ok(byId.get("s3")?.includes("my-shim-bucket"));
+        assert.ok(byId.get("bedrock")?.includes("bedrock"));
+        assert.ok(data.cliShortcuts.some((s) => s.command.includes("aws amplifygen3 logs get")));
+      },
+    );
   });
 
   it("denies custom shims from declaring auth or operator password secrets", () => {

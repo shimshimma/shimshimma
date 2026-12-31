@@ -23,6 +23,7 @@ amplify.local.json
 # Environment & Secrets
 .env*
 !.env.example
+setup.local.env
 *.pem
 *.key
 

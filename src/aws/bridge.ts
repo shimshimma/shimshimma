@@ -15,6 +15,7 @@ import {
   type LanguageCode,
 } from "@aws-sdk/client-polly";
 import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
+import { logDebug, logError, logInfo } from "@/core/logger";
 
 const isMock = () => process.env.MOCK_AWS_BRIDGE === "true";
 const region = () => process.env.AWS_REGION ?? "us-east-1";
@@ -156,35 +157,55 @@ export async function synthesizePollySync(args: {
   let res;
   let usedEngine: "neural" | "standard";
 
-  if (requestedEngine === "standard") {
-    usedEngine = "standard";
-    res = await client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "standard" }));
-  } else if (requestedEngine === "neural") {
-    usedEngine = "neural";
-    res = await client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "neural" }));
-  } else {
-    usedEngine = "neural";
-    try {
+  const startedAt = Date.now();
+  logDebug("engine.polly.call", { component: "engine.polly", voice: args.voiceId, chars: args.text.length, engine: requestedEngine });
+  try {
+    if (requestedEngine === "standard") {
+      usedEngine = "standard";
+      res = await client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "standard" }));
+    } else if (requestedEngine === "neural") {
+      usedEngine = "neural";
       res = await client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "neural" }));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const name = err instanceof Error ? err.name : "";
-      if (
-        name === "ValidationException" &&
-        (msg.toLowerCase().includes("neural") || msg.toLowerCase().includes("engine"))
-      ) {
-        usedEngine = "standard";
-        res = await client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "standard" }));
-      } else {
-        throw err;
+    } else {
+      usedEngine = "neural";
+      try {
+        res = await client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "neural" }));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const name = err instanceof Error ? err.name : "";
+        if (
+          name === "ValidationException" &&
+          (msg.toLowerCase().includes("neural") || msg.toLowerCase().includes("engine"))
+        ) {
+          usedEngine = "standard";
+          res = await client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "standard" }));
+        } else {
+          throw err;
+        }
       }
     }
+  } catch (err) {
+    logError("engine.polly.failed", err, {
+      component: "engine.polly",
+      voice: args.voiceId,
+      engine: usedEngine!,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
+    throw err;
   }
 
   const bytes = res.AudioStream ? await res.AudioStream.transformToByteArray() : new Uint8Array(0);
   assertValidMp3Bytes(bytes);
 
   const buf = Buffer.from(bytes);
+  logInfo("engine.polly.complete", {
+    component: "engine.polly",
+    voice: args.voiceId,
+    engine: usedEngine,
+    bytes: buf.length,
+    chars: res.RequestCharacters ?? args.text.length,
+    duration_ms: Math.max(0, Date.now() - startedAt),
+  });
   return {
     mock: false,
     audioBase64: buf.toString("base64"),
@@ -413,23 +434,42 @@ export async function converseBedrockModel(args: {
       .join("\n")
       .trim();
 
+  const latency_ms = Date.now() - started;
+    const input_tokens = res.usage?.inputTokens ?? 0;
+    const output_tokens = res.usage?.outputTokens ?? 0;
+    logInfo("engine.bedrock.complete", {
+      component: "engine.bedrock",
+      model: modelId,
+      region: getBedrockRegion(),
+      input_tokens,
+      output_tokens,
+      stop_reason: res.stopReason ?? "end_turn",
+      duration_ms: latency_ms,
+    });
     return {
       model_id: modelId,
       ok: true,
       reply,
-      latency_ms: Date.now() - started,
-      input_tokens: res.usage?.inputTokens ?? 0,
-      output_tokens: res.usage?.outputTokens ?? 0,
+      latency_ms,
+      input_tokens,
+      output_tokens,
       stop_reason: res.stopReason ?? "end_turn",
     };
   } catch (err) {
     const errName = err instanceof Error ? err.name : "BedrockError";
     const errMsg = err instanceof Error ? err.message : String(err);
+    const latency_ms = Date.now() - started;
+    logError("engine.bedrock.failed", err, {
+      component: "engine.bedrock",
+      model: modelId,
+      region: getBedrockRegion(),
+      duration_ms: latency_ms,
+    });
     return {
       model_id: modelId,
       ok: false,
       reply: "",
-      latency_ms: Date.now() - started,
+      latency_ms,
       input_tokens: 0,
       output_tokens: 0,
       stop_reason: "error",

@@ -1,0 +1,914 @@
+#!/usr/bin/env bash
+# setup.sh — Zero-dependency AWS infrastructure & Amplify Gen 3 setup CLI for Shim Shimma.
+# Works in bash 3.2+ (macOS default) and bash 5.x (Linux) with no jq dependency.
+#
+# Run `./setup.sh --help` for subcommands, flags, and config variables.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+read_default_app_name() {
+  local cfg="${ROOT_DIR}/amplify.jsonc"
+  if [[ -f "${cfg}" ]]; then
+    local found
+    found="$(sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${cfg}" | head -n 1 || true)"
+    if [[ -n "${found}" ]]; then
+      printf '%s' "${found}"
+      return
+    fi
+  fi
+  printf '%s' "shim"
+}
+
+usage() {
+  cat <<'EOF'
+Shim Shimma — AWS Setup CLI (./setup.sh)
+
+Usage:
+  ./setup.sh <command> [options]
+
+Subcommands:
+  core           Recommended baseline: runs 's3' then 'cognito'
+  s3             Create/reuse encrypted TLS-only S3 bucket & connect Amplify S3 integration
+  cognito        Create/reuse invite-only Cognito User Pool, Hosted UI domain, confidential
+                 App Client, 5 RBAC groups, initial shim-admin user (permanent password),
+                 and wire minimal Cognito + MCP_OAUTH_SECRET vars into Amplify Gen 3
+  cognito-user   Add/update an OAuth user in an existing Cognito pool with a permanent password
+                 (alias: add-user; auto-creates missing group(s))
+  bedrock        Connect Amplify first-party Bedrock integration (no static IAM keys) and probe access
+  cloudflare     Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets (+ optional default model)
+  polly          Create least-privilege Polly IAM user & set Amplify secrets (or use --iam-role)
+  openrouter     Set OPENROUTER_API_KEY (secret) and optional OPENROUTER_DEFAULT_MODEL
+  youtube        Set YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN (secrets)
+  status         Inspect live Amplify vars and report readiness for Core + every aws_bridge shim
+
+Global options:
+  --app <name>          Amplify app name (default: from amplify.jsonc)
+  --env <env>           Amplify environment (default: production)
+  --region <region>     AWS region (default: us-east-1)
+  --origin <https://..> Public app origin with no trailing slash (default: https://<app>.amplify.app)
+  --config <file>       Source a local KEY=VALUE file (e.g. setup.local.env, gitignored)
+  --dry-run             Print every AWS/Amplify command without mutating anything
+  --non-interactive     Never prompt; require values via flags, env vars, or --config
+  -h, --help            Show this help message
+
+Subcommand options:
+  --bucket <name>       Override S3 bucket name (default: <app>-uploads-<account-id>)
+  --model-arn <arn>     Pin a Bedrock model/inference profile ARN (for 'bedrock')
+  --iam-role            Set POLLY_USE_IAM_ROLE=true instead of creating IAM keys (for 'polly')
+  --pool-id <id>        Cognito User Pool ID (for 'cognito' / 'cognito-user')
+  --email <email>       User email (for 'cognito-user' / 'add-user')
+  --password <pass>     Permanent password (for 'cognito-user'; prefer USER_PASSWORD env var)
+  --group <name>        Target Cognito group or comma-separated list (alias: --groups)
+  --replace-groups      Remove user from any other Cognito groups so only --group remains
+
+Described environment / setup.local.env variables:
+  APP_NAME                 Amplify Gen 3 app name
+  AMPLIFY_ENV              Amplify environment (default: production)
+  AWS_REGION               AWS region (default: us-east-1)
+  APP_ORIGIN               Public HTTPS origin (no trailing slash)
+  S3_BUCKET_NAME           S3 bucket name for uploads/media/backups
+  S3_INTEGRATION_NAME      Amplify S3 integration name (default: <app>_uploads)
+  COGNITO_USER_POOL_ID     Existing Cognito User Pool ID (auto-created by 'cognito' if unset)
+  ADMIN_EMAIL              Initial shim-admin email (for 'cognito')
+  ADMIN_PASSWORD           Initial shim-admin permanent password (for 'cognito'; >=8 chars, Aa1!)
+  MCP_OAUTH_SECRET         OAuth signing secret (auto-generated via openssl if unset)
+  USER_EMAIL               New user email (for 'cognito-user')
+  USER_PASSWORD            New user permanent password (for 'cognito-user')
+  USER_GROUP               RBAC group for new user (default: shim-paid)
+  BEDROCK_INTEGRATION_NAME Amplify Bedrock integration name (default: <app>_bedrock)
+  BEDROCK_MODEL_ARN        Optional Bedrock foundation model / inference profile ARN
+  POLLY_IAM_USER_NAME      IAM user name for Polly bridge (default: <app>-polly-bridge)
+  CLOUDFLARE_API_TOKEN     Cloudflare API token with Workers AI permission (stored as secret)
+  CLOUDFLARE_ACCOUNT_ID    Cloudflare Account ID (stored as secret)
+  CLOUDFLARE_DEFAULT_MODEL Optional default Workers AI model (e.g. @cf/meta/llama-3.3-70b-instruct-fp8-fast)
+  OPENROUTER_API_KEY       OpenRouter API key (stored as secret)
+  OPENROUTER_DEFAULT_MODEL Optional default OpenRouter model (e.g. openrouter/auto)
+  YOUTUBE_CLIENT_ID        Google OAuth Client ID (stored as secret)
+  YOUTUBE_CLIENT_SECRET    Google OAuth Client Secret (stored as secret)
+  YOUTUBE_REFRESH_TOKEN    Google OAuth Refresh Token (stored as secret)
+
+Examples:
+  ./setup.sh status
+  ./setup.sh core --dry-run
+  ./setup.sh core
+  ./setup.sh bedrock --model-arn arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-lite-v1:0
+  ./setup.sh cloudflare
+  ./setup.sh polly --iam-role
+  ./setup.sh cognito-user --email user@example.com --group shim-protected --replace-groups
+EOF
+}
+
+COMMAND=""
+CONFIG_FILE=""
+DRY_RUN=0
+NON_INTERACTIVE=0
+IAM_ROLE_MODE=0
+REPLACE_GROUPS=0
+
+CLI_APP_NAME=""
+CLI_AMPLIFY_ENV=""
+CLI_AWS_REGION=""
+CLI_APP_ORIGIN=""
+CLI_BUCKET=""
+CLI_MODEL_ARN=""
+CLI_POOL_ID=""
+CLI_USER_EMAIL=""
+CLI_USER_PASSWORD=""
+CLI_USER_GROUP=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    core|s3|cognito|cognito-user|add-user|bedrock|cloudflare|polly|openrouter|youtube|status)
+      if [[ -n "${COMMAND}" ]]; then
+        echo "Error: Unexpected extra command '$1' (already saw '${COMMAND}')." >&2
+        exit 1
+      fi
+      if [[ "$1" == "add-user" ]]; then
+        COMMAND="cognito-user"
+      else
+        COMMAND="$1"
+      fi
+      shift
+      ;;
+    --app) CLI_APP_NAME="${2:?Missing value for --app}"; shift 2 ;;
+    --app=*) CLI_APP_NAME="${1#*=}"; shift ;;
+    --env|-e) CLI_AMPLIFY_ENV="${2:?Missing value for --env}"; shift 2 ;;
+    --env=*) CLI_AMPLIFY_ENV="${1#*=}"; shift ;;
+    --region) CLI_AWS_REGION="${2:?Missing value for --region}"; shift 2 ;;
+    --region=*) CLI_AWS_REGION="${1#*=}"; shift ;;
+    --origin) CLI_APP_ORIGIN="${2:?Missing value for --origin}"; shift 2 ;;
+    --origin=*) CLI_APP_ORIGIN="${1#*=}"; shift ;;
+    --config) CONFIG_FILE="${2:?Missing value for --config}"; shift 2 ;;
+    --config=*) CONFIG_FILE="${1#*=}"; shift ;;
+    --bucket) CLI_BUCKET="${2:?Missing value for --bucket}"; shift 2 ;;
+    --bucket=*) CLI_BUCKET="${1#*=}"; shift ;;
+    --model-arn) CLI_MODEL_ARN="${2:?Missing value for --model-arn}"; shift 2 ;;
+    --model-arn=*) CLI_MODEL_ARN="${1#*=}"; shift ;;
+    --pool-id) CLI_POOL_ID="${2:?Missing value for --pool-id}"; shift 2 ;;
+    --pool-id=*) CLI_POOL_ID="${1#*=}"; shift ;;
+    --email) CLI_USER_EMAIL="${2:?Missing value for --email}"; shift 2 ;;
+    --email=*) CLI_USER_EMAIL="${1#*=}"; shift ;;
+    --password) CLI_USER_PASSWORD="${2:?Missing value for --password}"; shift 2 ;;
+    --password=*) CLI_USER_PASSWORD="${1#*=}"; shift ;;
+    --group|--groups) CLI_USER_GROUP="${2:?Missing value for $1}"; shift 2 ;;
+    --group=*|--groups=*) CLI_USER_GROUP="${1#*=}"; shift ;;
+    --replace-groups) REPLACE_GROUPS=1; shift ;;
+    --iam-role) IAM_ROLE_MODE=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --non-interactive) NON_INTERACTIVE=1; shift ;;
+    -h|--help|help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Error: Unknown argument '$1'. Run './setup.sh --help' for usage." >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [[ -z "${COMMAND}" ]]; then
+  usage
+  exit 1
+fi
+
+if [[ -n "${CONFIG_FILE}" ]]; then
+  if [[ ! -f "${CONFIG_FILE}" ]]; then
+    echo "Error: Config file not found: ${CONFIG_FILE}" >&2
+    exit 1
+  fi
+  # shellcheck disable=SC1090
+  source "${CONFIG_FILE}"
+fi
+
+APP_NAME="${CLI_APP_NAME:-${APP_NAME:-$(read_default_app_name)}}"
+AMPLIFY_ENV="${CLI_AMPLIFY_ENV:-${AMPLIFY_ENV:-production}}"
+AWS_REGION="${CLI_AWS_REGION:-${AWS_REGION:-us-east-1}}"
+APP_ORIGIN="${CLI_APP_ORIGIN:-${APP_ORIGIN:-https://${APP_NAME}.amplify.app}}"
+APP_ORIGIN="${APP_ORIGIN%/}"
+S3_BUCKET_NAME="${CLI_BUCKET:-${S3_BUCKET_NAME:-}}"
+S3_INTEGRATION_NAME="${S3_INTEGRATION_NAME:-${APP_NAME}_uploads}"
+BEDROCK_INTEGRATION_NAME="${BEDROCK_INTEGRATION_NAME:-${APP_NAME}_bedrock}"
+BEDROCK_MODEL_ARN="${CLI_MODEL_ARN:-${BEDROCK_MODEL_ARN:-}}"
+POLLY_IAM_USER_NAME="${POLLY_IAM_USER_NAME:-${APP_NAME}-polly-bridge}"
+COGNITO_USER_POOL_ID="${CLI_POOL_ID:-${COGNITO_USER_POOL_ID:-}}"
+USER_EMAIL="${CLI_USER_EMAIL:-${USER_EMAIL:-}}"
+USER_PASSWORD="${CLI_USER_PASSWORD:-${USER_PASSWORD:-}}"
+USER_GROUP="${CLI_USER_GROUP:-${USER_GROUP:-shim-paid}}"
+
+# --- Helpers ---
+
+log_step() {
+  printf '\n==> %s\n' "$1"
+}
+
+log_warn() {
+  printf 'WARNING: %s\n' "$1" >&2
+}
+
+die() {
+  printf 'ERROR: %s\n' "$1" >&2
+  exit 1
+}
+
+require_cmd() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    die "Required command '$1' is not installed or not in PATH."
+  fi
+}
+
+print_cmd() {
+  printf '  [dry-run]'
+  local arg
+  for arg in "$@"; do
+    printf ' %q' "${arg}"
+  done
+  printf '\n'
+}
+
+prompt_var() {
+  local var_name="$1"
+  local prompt_text="$2"
+  local default_val="${3:-}"
+  local current_val="${!var_name:-}"
+
+  if [[ -n "${current_val}" ]]; then
+    return 0
+  fi
+  if [[ "${NON_INTERACTIVE}" -eq 1 ]]; then
+    if [[ -n "${default_val}" ]]; then
+      printf -v "${var_name}" '%s' "${default_val}"
+      return 0
+    fi
+    die "Missing required variable '${var_name}' in --non-interactive mode."
+  fi
+
+  local input=""
+  if [[ -n "${default_val}" ]]; then
+    read -r -p "${prompt_text} [${default_val}]: " input
+    input="${input:-${default_val}}"
+  else
+    read -r -p "${prompt_text}: " input
+  fi
+  if [[ -z "${input}" ]]; then
+    die "'${var_name}' cannot be empty."
+  fi
+  printf -v "${var_name}" '%s' "${input}"
+}
+
+prompt_secret() {
+  local var_name="$1"
+  local prompt_text="$2"
+  local current_val="${!var_name:-}"
+
+  if [[ -n "${current_val}" ]]; then
+    return 0
+  fi
+  if [[ "${NON_INTERACTIVE}" -eq 1 ]]; then
+    die "Missing required secret '${var_name}' in --non-interactive mode."
+  fi
+
+  local input=""
+  read -r -s -p "${prompt_text}: " input
+  printf '\n'
+  if [[ -z "${input}" ]]; then
+    die "'${var_name}' cannot be empty."
+  fi
+  printf -v "${var_name}" '%s' "${input}"
+}
+
+set_amplify_var() {
+  local key="$1"
+  local val="$2"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    print_cmd aws amplifygen3 var set "${key}" "${val}" --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}"
+    return 0
+  fi
+  aws amplifygen3 var set "${key}" "${val}" --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}" >/dev/null
+  printf '  Set %s\n' "${key}"
+}
+
+set_amplify_secret() {
+  local key="$1"
+  local val="$2"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    printf '  [dry-run] printf %%s <redacted> | aws amplifygen3 var set %s --secret --app %s -e %s --region %s\n' \
+      "${key}" "${APP_NAME}" "${AMPLIFY_ENV}" "${AWS_REGION}"
+    return 0
+  fi
+  printf '%s' "${val}" | aws amplifygen3 var set "${key}" --secret --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}" >/dev/null
+  printf '  Set %s (secret)\n' "${key}"
+}
+
+AWS_ACCOUNT_ID=""
+ensure_aws_session() {
+  require_cmd aws
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    AWS_ACCOUNT_ID="000000000000"
+    return 0
+  fi
+  AWS_ACCOUNT_ID="$(aws sts get-caller-identity --query 'Account' --output text 2>/dev/null || true)"
+  if [[ -z "${AWS_ACCOUNT_ID}" || "${AWS_ACCOUNT_ID}" == "None" ]]; then
+    die "No active AWS credentials found. Run 'aws login' first and retry."
+  fi
+  printf 'AWS session active (account %s, region %s, app %s, env %s)\n' \
+    "${AWS_ACCOUNT_ID}" "${AWS_REGION}" "${APP_NAME}" "${AMPLIFY_ENV}"
+}
+
+print_deploy_reminder() {
+  cat <<EOF
+
+Next step — deploy so Amplify picks up the updated variables/integrations:
+  aws amplifygen3 deploy -e ${AMPLIFY_ENV} --region ${AWS_REGION}
+EOF
+}
+
+# --- Subcommands ---
+
+setup_s3() {
+  log_step "Setting up Amazon S3 (${APP_NAME} / ${AMPLIFY_ENV} / ${AWS_REGION})"
+  local bucket="${S3_BUCKET_NAME:-${APP_NAME}-uploads-${AWS_ACCOUNT_ID}}"
+  if [[ "${NON_INTERACTIVE}" -eq 0 && -z "${S3_BUCKET_NAME}" ]]; then
+    local typed=""
+    read -r -p "S3 bucket name [${bucket}]: " typed
+    bucket="${typed:-${bucket}}"
+  fi
+
+  local policy_json
+  policy_json="{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"DenyInsecureTransport\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"s3:*\",\"Resource\":[\"arn:aws:s3:::${bucket}\",\"arn:aws:s3:::${bucket}/*\"],\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"false\"}}}]}"
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    if [[ "${AWS_REGION}" == "us-east-1" ]]; then
+      print_cmd aws s3api create-bucket --bucket "${bucket}" --region "${AWS_REGION}"
+    else
+      print_cmd aws s3api create-bucket --bucket "${bucket}" --region "${AWS_REGION}" \
+        --create-bucket-configuration "LocationConstraint=${AWS_REGION}"
+    fi
+    print_cmd aws s3api put-public-access-block --bucket "${bucket}" --region "${AWS_REGION}" \
+      --public-access-block-configuration "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"
+    print_cmd aws s3api put-bucket-encryption --bucket "${bucket}" --region "${AWS_REGION}" \
+      --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+    print_cmd aws s3api put-bucket-policy --bucket "${bucket}" --region "${AWS_REGION}" --policy "${policy_json}"
+    print_cmd aws amplifygen3 integration connect s3 --name "${S3_INTEGRATION_NAME}" --id "${bucket}" \
+      --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}"
+    return 0
+  fi
+
+  if aws s3api head-bucket --bucket "${bucket}" --region "${AWS_REGION}" >/dev/null 2>&1; then
+    printf '  Reusing existing S3 bucket: %s\n' "${bucket}"
+  else
+    printf '  Creating S3 bucket: %s\n' "${bucket}"
+    if [[ "${AWS_REGION}" == "us-east-1" ]]; then
+      aws s3api create-bucket --bucket "${bucket}" --region "${AWS_REGION}" >/dev/null
+    else
+      aws s3api create-bucket --bucket "${bucket}" --region "${AWS_REGION}" \
+        --create-bucket-configuration "LocationConstraint=${AWS_REGION}" >/dev/null
+    fi
+  fi
+
+  aws s3api put-public-access-block --bucket "${bucket}" --region "${AWS_REGION}" \
+    --public-access-block-configuration "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"
+  aws s3api put-bucket-encryption --bucket "${bucket}" --region "${AWS_REGION}" \
+    --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+  aws s3api put-bucket-policy --bucket "${bucket}" --region "${AWS_REGION}" --policy "${policy_json}"
+  aws amplifygen3 integration connect s3 --name "${S3_INTEGRATION_NAME}" --id "${bucket}" \
+    --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}"
+  printf '  Connected Amplify S3 integration "%s" -> %s (injects BUCKET_NAME, BUCKET_REGION)\n' \
+    "${S3_INTEGRATION_NAME}" "${bucket}"
+}
+
+ensure_cognito_group() {
+  local pool_id="$1"
+  local group="$2"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    print_cmd aws cognito-idp create-group --region "${AWS_REGION}" --user-pool-id "${pool_id}" --group-name "${group}"
+    return 0
+  fi
+  if ! aws cognito-idp get-group --region "${AWS_REGION}" --user-pool-id "${pool_id}" --group-name "${group}" >/dev/null 2>&1; then
+    aws cognito-idp create-group --region "${AWS_REGION}" --user-pool-id "${pool_id}" --group-name "${group}" >/dev/null
+    printf '  Created Cognito group: %s\n' "${group}"
+  fi
+}
+
+warn_if_custom_group() {
+  local group="$1"
+  case "${group}" in
+    shim-viewer|shim-free|shim-paid|shim-protected|shim-admin|shim:*)
+      ;;
+    *)
+      log_warn "Group '${group}' is not a default DB principal group (shim-viewer, shim-free, shim-paid, shim-protected, shim-admin, or shim:<slug>). Add/verify a matching 'group' rule in Settings -> Access & OAuth permissions so it does not fall back to the DB default role."
+      ;;
+  esac
+}
+
+add_cognito_user_to_pool() {
+  local pool_id="$1"
+  local email="$2"
+  local password="$3"
+  local groups_csv="$4"
+  local replace_groups="${5:-0}"
+
+  local raw_groups=()
+  local target_groups=()
+  local requested_set=" "
+  local g=""
+  IFS=',' read -r -a raw_groups <<< "${groups_csv}"
+  for g in "${raw_groups[@]}"; do
+    g="$(printf '%s' "${g}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    if [[ -n "${g}" && "${requested_set}" != *" ${g} "* ]]; then
+      target_groups+=("${g}")
+      requested_set="${requested_set}${g} "
+    fi
+  done
+  if [[ ${#target_groups[@]} -eq 0 ]]; then
+    die "At least one Cognito group name is required."
+  fi
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    for g in "${target_groups[@]}"; do
+      ensure_cognito_group "${pool_id}" "${g}"
+      warn_if_custom_group "${g}"
+    done
+    print_cmd aws cognito-idp admin-create-user --region "${AWS_REGION}" --user-pool-id "${pool_id}" \
+      --username "${email}" --user-attributes "Name=email,Value=${email}" "Name=email_verified,Value=true" \
+      --message-action SUPPRESS
+    if [[ "${replace_groups}" -eq 1 ]]; then
+      print_cmd aws cognito-idp admin-list-groups-for-user --region "${AWS_REGION}" --user-pool-id "${pool_id}" \
+        --username "${email}" --query 'Groups[].GroupName' --output text
+      printf '  [dry-run] Remove user from any existing Cognito group not in: %s\n' "${groups_csv}"
+    fi
+    for g in "${target_groups[@]}"; do
+      print_cmd aws cognito-idp admin-add-user-to-group --region "${AWS_REGION}" --user-pool-id "${pool_id}" \
+        --username "${email}" --group-name "${g}"
+    done
+    printf '  [dry-run] aws cognito-idp admin-set-user-password --region %s --user-pool-id %s --username %s --password <redacted> --permanent\n' \
+      "${AWS_REGION}" "${pool_id}" "${email}"
+    return 0
+  fi
+
+  for g in "${target_groups[@]}"; do
+    ensure_cognito_group "${pool_id}" "${g}"
+    warn_if_custom_group "${g}"
+  done
+
+  local username=""
+  username="$(aws cognito-idp admin-get-user \
+    --region "${AWS_REGION}" --user-pool-id "${pool_id}" --username "${email}" \
+    --query 'Username' --output text 2>/dev/null || true)"
+  if [[ -z "${username}" || "${username}" == "None" ]]; then
+    username="$(aws cognito-idp admin-create-user \
+      --region "${AWS_REGION}" \
+      --user-pool-id "${pool_id}" \
+      --username "${email}" \
+      --user-attributes "Name=email,Value=${email}" "Name=email_verified,Value=true" \
+      --message-action SUPPRESS \
+      --query 'User.Username' --output text)"
+    printf '  Created user: %s (%s)\n' "${email}" "${username}"
+  else
+    printf '  Reusing existing user: %s (%s)\n' "${email}" "${username}"
+  fi
+
+  if [[ "${replace_groups}" -eq 1 ]]; then
+    local existing_groups_raw=""
+    existing_groups_raw="$(aws cognito-idp admin-list-groups-for-user \
+      --region "${AWS_REGION}" --user-pool-id "${pool_id}" --username "${username}" \
+      --query 'Groups[].GroupName' --output text 2>/dev/null || true)"
+    local existing=""
+    for existing in ${existing_groups_raw}; do
+      if [[ "${existing}" != "None" && "${requested_set}" != *" ${existing} "* ]]; then
+        aws cognito-idp admin-remove-user-from-group \
+          --region "${AWS_REGION}" --user-pool-id "${pool_id}" \
+          --username "${username}" --group-name "${existing}"
+        printf '  Removed user from group: %s\n' "${existing}"
+      fi
+    done
+  fi
+
+  for g in "${target_groups[@]}"; do
+    aws cognito-idp admin-add-user-to-group \
+      --region "${AWS_REGION}" \
+      --user-pool-id "${pool_id}" \
+      --username "${username}" \
+      --group-name "${g}"
+  done
+
+  aws cognito-idp admin-set-user-password \
+    --region "${AWS_REGION}" \
+    --user-pool-id "${pool_id}" \
+    --username "${username}" \
+    --password "${password}" \
+    --permanent
+  printf '  Set permanent password & assigned group(s) "%s" (UserStatus=CONFIRMED)\n' "${groups_csv}"
+}
+
+setup_cognito() {
+  log_step "Setting up Amazon Cognito & MCP OAuth (${APP_NAME} / ${AMPLIFY_ENV} / ${AWS_REGION})"
+  require_cmd openssl
+
+  prompt_var ADMIN_EMAIL "Initial shim-admin email"
+  prompt_secret ADMIN_PASSWORD "Initial shim-admin permanent password (>=8 chars, upper/lower/number/symbol)"
+
+  local pool_id="${COGNITO_USER_POOL_ID:-}"
+  local domain_prefix=""
+  local domain=""
+  local client_id=""
+  local client_secret=""
+  local oauth_secret="${MCP_OAUTH_SECRET:-$(openssl rand -hex 32)}"
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    pool_id="${pool_id:-<USER_POOL_ID>}"
+    domain_prefix="$(printf '%s' "${pool_id}" | tr '[:upper:]' '[:lower:]' | tr -d '_-')"
+    domain="${domain_prefix}.auth.${AWS_REGION}.amazoncognito.com"
+    client_id="<CLIENT_ID>"
+    client_secret="<CLIENT_SECRET>"
+
+    print_cmd aws cognito-idp create-user-pool --region "${AWS_REGION}" --pool-name "${APP_NAME}" \
+      --username-attributes email --auto-verified-attributes email \
+      --username-configuration CaseSensitive=false \
+      --admin-create-user-config AllowAdminCreateUserOnly=true,UnusedAccountValidityDays=7 \
+      --deletion-protection ACTIVE \
+      --policies "PasswordPolicy={MinimumLength=8,RequireUppercase=true,RequireLowercase=true,RequireNumbers=true,RequireSymbols=true,TemporaryPasswordValidityDays=7}"
+    print_cmd aws cognito-idp create-user-pool-domain --region "${AWS_REGION}" \
+      --user-pool-id "${pool_id}" --domain "${domain_prefix}"
+    print_cmd aws cognito-idp create-user-pool-client --region "${AWS_REGION}" \
+      --user-pool-id "${pool_id}" --client-name "${APP_NAME}-mcp" --generate-secret \
+      --allowed-o-auth-flows-user-pool-client --allowed-o-auth-flows code \
+      --allowed-o-auth-scopes openid email profile \
+      --supported-identity-providers COGNITO \
+      --explicit-auth-flows ALLOW_REFRESH_TOKEN_AUTH ALLOW_USER_AUTH ALLOW_USER_SRP_AUTH \
+      --callback-urls "${APP_ORIGIN}/api/mcp/oauth/cognito/callback" \
+      --logout-urls "${APP_ORIGIN}/"
+    local g
+    for g in shim-viewer shim-free shim-paid shim-protected shim-admin; do
+      print_cmd aws cognito-idp create-group --region "${AWS_REGION}" --user-pool-id "${pool_id}" --group-name "${g}"
+    done
+    add_cognito_user_to_pool "${pool_id}" "${ADMIN_EMAIL}" "${ADMIN_PASSWORD}" "shim-admin"
+    set_amplify_var AMPLIFY_APP_ORIGIN "${APP_ORIGIN}"
+    set_amplify_var COGNITO_USER_POOL_ID "${pool_id}"
+    set_amplify_var COGNITO_CLIENT_ID "${client_id}"
+    set_amplify_var COGNITO_DOMAIN "${domain}"
+    set_amplify_secret COGNITO_CLIENT_SECRET "${client_secret}"
+    set_amplify_secret MCP_OAUTH_SECRET "${oauth_secret}"
+    return 0
+  fi
+
+  # 1. User Pool
+  if [[ -z "${pool_id}" ]]; then
+    pool_id="$(aws cognito-idp list-user-pools --region "${AWS_REGION}" --max-results 60 \
+      --query "UserPools[?Name=='${APP_NAME}'].Id | [0]" --output text 2>/dev/null || true)"
+    if [[ "${pool_id}" == "None" ]]; then
+      pool_id=""
+    fi
+  fi
+  if [[ -z "${pool_id}" ]]; then
+    pool_id="$(aws cognito-idp create-user-pool \
+      --region "${AWS_REGION}" \
+      --pool-name "${APP_NAME}" \
+      --username-attributes email \
+      --auto-verified-attributes email \
+      --username-configuration CaseSensitive=false \
+      --admin-create-user-config AllowAdminCreateUserOnly=true,UnusedAccountValidityDays=7 \
+      --deletion-protection ACTIVE \
+      --policies "PasswordPolicy={MinimumLength=8,RequireUppercase=true,RequireLowercase=true,RequireNumbers=true,RequireSymbols=true,TemporaryPasswordValidityDays=7}" \
+      --query 'UserPool.Id' --output text)"
+    printf '  Created User Pool: %s\n' "${pool_id}"
+  else
+    printf '  Reusing User Pool: %s\n' "${pool_id}"
+  fi
+
+  # 2. Hosted UI Domain
+  domain_prefix="$(aws cognito-idp describe-user-pool --region "${AWS_REGION}" --user-pool-id "${pool_id}" \
+    --query 'UserPool.Domain' --output text 2>/dev/null || true)"
+  if [[ -z "${domain_prefix}" || "${domain_prefix}" == "None" ]]; then
+    domain_prefix="$(printf '%s' "${pool_id}" | tr '[:upper:]' '[:lower:]' | tr -d '_-')"
+    aws cognito-idp create-user-pool-domain \
+      --region "${AWS_REGION}" \
+      --user-pool-id "${pool_id}" \
+      --domain "${domain_prefix}" >/dev/null
+    printf '  Created Hosted UI domain prefix: %s\n' "${domain_prefix}"
+  else
+    printf '  Reusing Hosted UI domain prefix: %s\n' "${domain_prefix}"
+  fi
+  domain="${domain_prefix}.auth.${AWS_REGION}.amazoncognito.com"
+
+  # 3. Confidential OAuth App Client
+  client_id="$(aws cognito-idp list-user-pool-clients --region "${AWS_REGION}" --user-pool-id "${pool_id}" \
+    --query "UserPoolClients[?ClientName=='${APP_NAME}-mcp'].ClientId | [0]" --output text 2>/dev/null || true)"
+  if [[ -z "${client_id}" || "${client_id}" == "None" ]]; then
+    client_id="$(aws cognito-idp create-user-pool-client \
+      --region "${AWS_REGION}" \
+      --user-pool-id "${pool_id}" \
+      --client-name "${APP_NAME}-mcp" \
+      --generate-secret \
+      --allowed-o-auth-flows-user-pool-client \
+      --allowed-o-auth-flows code \
+      --allowed-o-auth-scopes openid email profile \
+      --supported-identity-providers COGNITO \
+      --explicit-auth-flows ALLOW_REFRESH_TOKEN_AUTH ALLOW_USER_AUTH ALLOW_USER_SRP_AUTH \
+      --callback-urls "${APP_ORIGIN}/api/mcp/oauth/cognito/callback" \
+      --logout-urls "${APP_ORIGIN}/" \
+      --query 'UserPoolClient.ClientId' --output text)"
+    printf '  Created App Client: %s\n' "${client_id}"
+  else
+    printf '  Reusing App Client: %s\n' "${client_id}"
+  fi
+
+  client_secret="$(aws cognito-idp describe-user-pool-client \
+    --region "${AWS_REGION}" \
+    --user-pool-id "${pool_id}" \
+    --client-id "${client_id}" \
+    --query 'UserPoolClient.ClientSecret' --output text)"
+
+  # 4. RBAC groups
+  local g
+  for g in shim-viewer shim-free shim-paid shim-protected shim-admin; do
+    if ! aws cognito-idp get-group --region "${AWS_REGION}" --user-pool-id "${pool_id}" --group-name "${g}" >/dev/null 2>&1; then
+      aws cognito-idp create-group --region "${AWS_REGION}" --user-pool-id "${pool_id}" --group-name "${g}" >/dev/null
+    fi
+  done
+  printf '  Ensured RBAC groups: shim-viewer, shim-free, shim-paid, shim-protected, shim-admin\n'
+
+  # 5. Initial admin user
+  add_cognito_user_to_pool "${pool_id}" "${ADMIN_EMAIL}" "${ADMIN_PASSWORD}" "shim-admin"
+
+  # 6. Wire minimal Amplify env vars (COGNITO_REGION is inferred automatically from COGNITO_USER_POOL_ID)
+  set_amplify_var AMPLIFY_APP_ORIGIN "${APP_ORIGIN}"
+  set_amplify_var COGNITO_USER_POOL_ID "${pool_id}"
+  set_amplify_var COGNITO_CLIENT_ID "${client_id}"
+  set_amplify_var COGNITO_DOMAIN "${domain}"
+  if [[ -n "${client_secret}" && "${client_secret}" != "None" ]]; then
+    set_amplify_secret COGNITO_CLIENT_SECRET "${client_secret}"
+  fi
+  set_amplify_secret MCP_OAUTH_SECRET "${oauth_secret}"
+}
+
+discover_cognito_pool_id() {
+  if [[ -n "${COGNITO_USER_POOL_ID:-}" ]]; then
+    printf '%s' "${COGNITO_USER_POOL_ID}"
+    return 0
+  fi
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    printf '%s' "<USER_POOL_ID>"
+    return 0
+  fi
+  local found=""
+  found="$(aws amplifygen3 var get COGNITO_USER_POOL_ID --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}" 2>/dev/null || true)"
+  if [[ -z "${found}" || "${found}" == "None" ]]; then
+    found="$(aws cognito-idp list-user-pools --region "${AWS_REGION}" --max-results 60 \
+      --query "UserPools[?Name=='${APP_NAME}'].Id | [0]" --output text 2>/dev/null || true)"
+  fi
+  if [[ -z "${found}" || "${found}" == "None" ]]; then
+    die "Could not find COGNITO_USER_POOL_ID. Pass COGNITO_USER_POOL_ID=... or run './setup.sh cognito' first."
+  fi
+  printf '%s' "${found}"
+}
+
+setup_cognito_user() {
+  log_step "Adding Cognito OAuth user (${APP_NAME} / ${AMPLIFY_ENV} / ${AWS_REGION})"
+  local pool_id
+  pool_id="$(discover_cognito_pool_id)"
+  prompt_var USER_EMAIL "User email"
+  prompt_var USER_GROUP "RBAC group(s), comma-separated (e.g. shim-paid, shim-protected)" "${USER_GROUP}"
+  prompt_secret USER_PASSWORD "Permanent password (>=8 chars, upper/lower/number/symbol)"
+
+  add_cognito_user_to_pool "${pool_id}" "${USER_EMAIL}" "${USER_PASSWORD}" "${USER_GROUP}" "${REPLACE_GROUPS}"
+}
+
+setup_bedrock() {
+  log_step "Setting up Amazon Bedrock (${APP_NAME} / ${AMPLIFY_ENV} / ${AWS_REGION})"
+  local args=(amplifygen3 integration connect bedrock --name "${BEDROCK_INTEGRATION_NAME}" --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}")
+  if [[ -n "${BEDROCK_MODEL_ARN}" ]]; then
+    args+=(--arn "${BEDROCK_MODEL_ARN}")
+  fi
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    print_cmd aws "${args[@]}"
+    print_cmd aws bedrock list-foundation-models --region "${AWS_REGION}" --by-output-modality TEXT --query 'length(modelSummaries)' --output text
+    return 0
+  fi
+
+  aws "${args[@]}"
+  printf '  Connected Amplify Bedrock integration "%s" (injects BEDROCK_REGION)\n' "${BEDROCK_INTEGRATION_NAME}"
+
+  local model_count=""
+  model_count="$(aws bedrock list-foundation-models --region "${AWS_REGION}" --by-output-modality TEXT \
+    --query 'length(modelSummaries)' --output text 2>/dev/null || true)"
+  if [[ -n "${model_count}" && "${model_count}" != "None" ]]; then
+    printf '  Bedrock probe OK: %s text foundation models listed in %s.\n' "${model_count}" "${AWS_REGION}"
+    printf '  Note: invoke any AWS Marketplace-backed model once in the Bedrock console playground if needed.\n'
+  else
+    log_warn "Could not list Bedrock models in ${AWS_REGION}. Verify account-level Bedrock model access in the AWS Console."
+  fi
+}
+
+setup_polly() {
+  log_step "Setting up Amazon Polly (${APP_NAME} / ${AMPLIFY_ENV} / ${AWS_REGION})"
+  local policy_doc='{"Version":"2012-10-17","Statement":[{"Sid":"ShimShimmaPollyBridge","Effect":"Allow","Action":["polly:SynthesizeSpeech","polly:DescribeVoices"],"Resource":"*"}]}'
+
+  if [[ "${IAM_ROLE_MODE}" -eq 1 ]]; then
+    set_amplify_var POLLY_USE_IAM_ROLE "true"
+    cat <<EOF
+  Enabled POLLY_USE_IAM_ROLE=true (no static IAM keys created).
+  Ensure your Amplify environment role allows:
+    ${policy_doc}
+EOF
+    return 0
+  fi
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    print_cmd aws iam create-user --user-name "${POLLY_IAM_USER_NAME}"
+    print_cmd aws iam put-user-policy --user-name "${POLLY_IAM_USER_NAME}" \
+      --policy-name ShimShimmaPollyBridge --policy-document "${policy_doc}"
+    print_cmd aws iam create-access-key --user-name "${POLLY_IAM_USER_NAME}"
+    set_amplify_secret POLLY_BRIDGE_ACCESS_KEY_ID "<ACCESS_KEY_ID>"
+    set_amplify_secret POLLY_BRIDGE_SECRET_ACCESS_KEY "<SECRET_ACCESS_KEY>"
+    return 0
+  fi
+
+  if aws iam get-user --user-name "${POLLY_IAM_USER_NAME}" >/dev/null 2>&1; then
+    printf '  Reusing IAM user: %s\n' "${POLLY_IAM_USER_NAME}"
+  else
+    aws iam create-user --user-name "${POLLY_IAM_USER_NAME}" >/dev/null
+    printf '  Created IAM user: %s\n' "${POLLY_IAM_USER_NAME}"
+  fi
+
+  aws iam put-user-policy --user-name "${POLLY_IAM_USER_NAME}" \
+    --policy-name ShimShimmaPollyBridge --policy-document "${policy_doc}"
+
+  local key_pair=""
+  key_pair="$(aws iam create-access-key --user-name "${POLLY_IAM_USER_NAME}" \
+    --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text)"
+  local access_key_id=""
+  local secret_access_key=""
+  read -r access_key_id secret_access_key <<< "${key_pair}"
+  if [[ -z "${access_key_id}" || -z "${secret_access_key}" ]]; then
+    die "Failed to create IAM access key for ${POLLY_IAM_USER_NAME}."
+  fi
+
+  set_amplify_secret POLLY_BRIDGE_ACCESS_KEY_ID "${access_key_id}"
+  set_amplify_secret POLLY_BRIDGE_SECRET_ACCESS_KEY "${secret_access_key}"
+}
+
+setup_cloudflare() {
+  log_step "Setting up Cloudflare Workers AI (${APP_NAME} / ${AMPLIFY_ENV})"
+  prompt_secret CLOUDFLARE_API_TOKEN "Cloudflare API token"
+  prompt_secret CLOUDFLARE_ACCOUNT_ID "Cloudflare Account ID"
+  CLOUDFLARE_API_TOKEN="$(printf '%s' "${CLOUDFLARE_API_TOKEN}" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  CLOUDFLARE_ACCOUNT_ID="$(printf '%s' "${CLOUDFLARE_ACCOUNT_ID}" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  if [[ -z "${CLOUDFLARE_API_TOKEN}" ]]; then
+    die "'CLOUDFLARE_API_TOKEN' cannot be empty."
+  fi
+  if [[ -z "${CLOUDFLARE_ACCOUNT_ID}" ]]; then
+    die "'CLOUDFLARE_ACCOUNT_ID' cannot be empty."
+  fi
+  set_amplify_secret CLOUDFLARE_API_TOKEN "${CLOUDFLARE_API_TOKEN}"
+  set_amplify_secret CLOUDFLARE_ACCOUNT_ID "${CLOUDFLARE_ACCOUNT_ID}"
+  if [[ -n "${CLOUDFLARE_DEFAULT_MODEL:-}" ]]; then
+    set_amplify_var CLOUDFLARE_DEFAULT_MODEL "${CLOUDFLARE_DEFAULT_MODEL}"
+  fi
+}
+
+setup_openrouter() {
+  log_step "Setting up OpenRouter (${APP_NAME} / ${AMPLIFY_ENV})"
+  prompt_secret OPENROUTER_API_KEY "OpenRouter API key"
+  set_amplify_secret OPENROUTER_API_KEY "${OPENROUTER_API_KEY}"
+  if [[ -n "${OPENROUTER_DEFAULT_MODEL:-}" ]]; then
+    set_amplify_var OPENROUTER_DEFAULT_MODEL "${OPENROUTER_DEFAULT_MODEL}"
+  fi
+}
+
+setup_youtube() {
+  log_step "Setting up YouTube Data API v3 (${APP_NAME} / ${AMPLIFY_ENV})"
+  if [[ "${NON_INTERACTIVE}" -eq 0 && -z "${YOUTUBE_CLIENT_ID:-}" ]]; then
+    cat <<'EOF'
+  Note: Google Cloud Console is only needed for the optional youtube-upload shim.
+  1. Enable YouTube Data API v3 in Google Cloud Console.
+  2. Configure the OAuth consent screen and add yourself as a test user.
+  3. Create an OAuth Client ID and mint a refresh token with youtube.upload scope.
+EOF
+  fi
+  prompt_secret YOUTUBE_CLIENT_ID "YOUTUBE_CLIENT_ID"
+  prompt_secret YOUTUBE_CLIENT_SECRET "YOUTUBE_CLIENT_SECRET"
+  prompt_secret YOUTUBE_REFRESH_TOKEN "YOUTUBE_REFRESH_TOKEN"
+  set_amplify_secret YOUTUBE_CLIENT_ID "${YOUTUBE_CLIENT_ID}"
+  set_amplify_secret YOUTUBE_CLIENT_SECRET "${YOUTUBE_CLIENT_SECRET}"
+  set_amplify_secret YOUTUBE_REFRESH_TOKEN "${YOUTUBE_REFRESH_TOKEN}"
+}
+
+show_status() {
+  log_step "Amplify Gen 3 readiness status (${APP_NAME} / ${AMPLIFY_ENV} / ${AWS_REGION})"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    print_cmd aws amplifygen3 var list --all --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}"
+    return 0
+  fi
+
+  local var_dump=""
+  var_dump="$(aws amplifygen3 var list --all --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}")"
+
+  has_var() {
+    printf '%s\n' "${var_dump}" | grep -q "^$1="
+  }
+  report_line() {
+    local label="$1"
+    local ok="$2"
+    local detail="$3"
+    if [[ "${ok}" == "1" ]]; then
+      printf '  [OK]      %-26s %s\n' "${label}" "${detail}"
+    else
+      printf '  [MISSING] %-26s %s\n' "${label}" "${detail}"
+    fi
+  }
+
+  local ok_origin=0 ok_s3=0 ok_cognito=0 ok_oauth=0 ok_bedrock=0 ok_cloudflare=0 ok_polly=0 ok_openrouter=0 ok_youtube=0
+  has_var AMPLIFY_APP_ORIGIN && ok_origin=1
+  has_var BUCKET_NAME && ok_s3=1
+  if has_var COGNITO_USER_POOL_ID && has_var COGNITO_CLIENT_ID && has_var COGNITO_DOMAIN; then
+    ok_cognito=1
+  fi
+  has_var MCP_OAUTH_SECRET && ok_oauth=1
+  has_var BEDROCK_REGION && ok_bedrock=1
+  if has_var CLOUDFLARE_API_TOKEN && has_var CLOUDFLARE_ACCOUNT_ID; then
+    ok_cloudflare=1
+  fi
+  if has_var POLLY_USE_IAM_ROLE || { has_var POLLY_BRIDGE_ACCESS_KEY_ID && has_var POLLY_BRIDGE_SECRET_ACCESS_KEY; }; then
+    ok_polly=1
+  fi
+  has_var OPENROUTER_API_KEY && ok_openrouter=1
+  if has_var YOUTUBE_CLIENT_ID && has_var YOUTUBE_CLIENT_SECRET && has_var YOUTUBE_REFRESH_TOKEN; then
+    ok_youtube=1
+  fi
+
+  printf 'Core baseline:\n'
+  report_line "App origin" "${ok_origin}" "AMPLIFY_APP_ORIGIN"
+  report_line "Amazon S3" "${ok_s3}" "BUCKET_NAME (./setup.sh s3)"
+  report_line "Amazon Cognito" "${ok_cognito}" "COGNITO_USER_POOL_ID/CLIENT_ID/DOMAIN (./setup.sh cognito)"
+  report_line "MCP OAuth secret" "${ok_oauth}" "MCP_OAUTH_SECRET (./setup.sh cognito)"
+
+  printf '\naws_bridge shims:\n'
+  report_line "playwright" "1" "No AWS keys required"
+  report_line "amplify-knowledge-base" "1" "Uses Postgres (+ S3 if configured)"
+  report_line "delegate" "1" "Uses Postgres + MCP"
+  report_line "bedrock" "${ok_bedrock}" "BEDROCK_REGION (./setup.sh bedrock)"
+  report_line "cloudflare-ai" "${ok_cloudflare}" "CLOUDFLARE_API_TOKEN/ACCOUNT_ID (./setup.sh cloudflare)"
+  report_line "polly" "${ok_polly}" "POLLY_USE_IAM_ROLE or bridge keys (./setup.sh polly)"
+  report_line "openrouter" "${ok_openrouter}" "OPENROUTER_API_KEY (./setup.sh openrouter)"
+  report_line "youtube-upload" "${ok_youtube}" "YOUTUBE_* OAuth secrets (./setup.sh youtube)"
+
+  local stale=""
+  has_var OPERATOR_AUTH_USERNAME && stale="${stale} OPERATOR_AUTH_USERNAME"
+  has_var OPERATOR_AUTH_PASSWORD && stale="${stale} OPERATOR_AUTH_PASSWORD"
+  has_var COGNITO_REGION && stale="${stale} COGNITO_REGION"
+  if printf '%s\n' "${var_dump}" | grep -q '^MOCK_AWS_BRIDGE=false'; then
+    stale="${stale} MOCK_AWS_BRIDGE=false"
+  fi
+  if [[ -n "${stale}" ]]; then
+    printf '\nRedundant / legacy vars detected (safe to delete if unused):%s\n' "${stale}"
+  fi
+}
+
+# --- Dispatch ---
+
+ensure_aws_session
+
+case "${COMMAND}" in
+  core)
+    setup_s3
+    setup_cognito
+    print_deploy_reminder
+    ;;
+  s3)
+    setup_s3
+    print_deploy_reminder
+    ;;
+  cognito)
+    setup_cognito
+    print_deploy_reminder
+    ;;
+  cognito-user)
+    setup_cognito_user
+    ;;
+  bedrock)
+    setup_bedrock
+    print_deploy_reminder
+    ;;
+  cloudflare)
+    setup_cloudflare
+    print_deploy_reminder
+    ;;
+  polly)
+    setup_polly
+    print_deploy_reminder
+    ;;
+  openrouter)
+    setup_openrouter
+    print_deploy_reminder
+    ;;
+  youtube)
+    setup_youtube
+    print_deploy_reminder
+    ;;
+  status)
+    show_status
+    ;;
+esac

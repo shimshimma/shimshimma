@@ -263,7 +263,7 @@ describe("optional MCP OAuth via environment variables", () => {
         assert.equal(isMcpAuthRequired(), true);
         assert.equal(isMcpOpenAccessEnabled(), false);
         assert.equal(isMcpEnabled(), false);
-        assert.equal(getUnauthenticatedMcpRole(), "free");
+        assert.equal(getUnauthenticatedMcpRole(), "member");
       },
     );
   });
@@ -328,12 +328,12 @@ describe("optional MCP OAuth via environment variables", () => {
 });
 
 describe("AI Studio in-process workspace store", () => {
-  it("pre-seeds all 8 built-in shims and permissions with empty client_profiles (Postgres parity), and supports KB & job writes", async () => {
+  it("pre-seeds all 9 built-in shims and permissions with empty client_profiles (Postgres parity), and supports KB & job writes", async () => {
     const shims = await executeAiStudioQuery<{ shim_name: string }>(
       "SELECT * FROM public.shim_versions WHERE tenant_id = $1 ORDER BY shim_name ASC",
       ["default"],
     );
-    assert.equal(shims.rows.length, 8);
+    assert.equal(shims.rows.length, 9);
 
     const clients = await executeAiStudioQuery<{ client_id: string }>(
       "SELECT * FROM public.client_profiles WHERE tenant_id = $1 ORDER BY client_id ASC",
@@ -345,7 +345,7 @@ describe("AI Studio in-process workspace store", () => {
       "SELECT * FROM public.shim_permissions WHERE tenant_id = $1",
       ["default"],
     );
-    assert.equal(perms.rows.length, 8);
+    assert.equal(perms.rows.length, 9);
 
     // Regression check: Workshop Try/Run & shim-lifecycle lookup queries
     const quickRunLookup = await executeAiStudioQuery<{ shim_version_id: string; shim_name: string }>(
@@ -394,7 +394,6 @@ describe("AI Studio in-process workspace store", () => {
       shim_name: string;
       access_class: string;
       min_role: string;
-      paid_min_role: string;
       allow_anonymous: boolean;
     }>("SELECT * FROM public.shim_permissions WHERE tenant_id = $1", ["default"]);
     const byName = new Map(perms.rows.map((p) => [p.shim_name, p]));
@@ -402,13 +401,16 @@ describe("AI Studio in-process workspace store", () => {
     const kbPerm = byName.get("amplify-knowledge-base");
     assert.equal(kbPerm?.access_class, "protected");
     assert.equal(kbPerm?.min_role, "protected");
-    assert.equal(kbPerm?.paid_min_role, "protected");
     assert.equal(kbPerm?.allow_anonymous, false);
+
+    const cfPerm = byName.get("cloudflare-ai");
+    assert.equal(cfPerm?.access_class, "open");
+    assert.equal(cfPerm?.min_role, "member");
+    assert.equal(cfPerm?.allow_anonymous, false);
 
     const openrouterPerm = byName.get("openrouter");
     assert.equal(openrouterPerm?.access_class, "open");
-    assert.equal(openrouterPerm?.min_role, "free");
-    assert.equal(openrouterPerm?.paid_min_role, "paid");
+    assert.equal(openrouterPerm?.min_role, "member");
     assert.equal(openrouterPerm?.allow_anonymous, false);
 
     const clayPerm = byName.get("claymation");
@@ -421,7 +423,7 @@ describe("AI Studio in-process workspace store", () => {
       match_value: string;
       role: string;
     }>("SELECT * FROM public.oauth_principals WHERE tenant_id = $1", ["default"]);
-    assert.equal(principals.rows.length, 7);
+    assert.equal(principals.rows.length, 6);
     const defaultRule = principals.rows.find((p) => p.principal_id === "prin_default_viewer");
     assert.equal(defaultRule?.match_type, "default");
     assert.equal(defaultRule?.role, "viewer");
@@ -430,18 +432,21 @@ describe("AI Studio in-process workspace store", () => {
 
     const settings = await executeAiStudioQuery<{
       allowed_redirect_origins: string[];
-      default_client_id: string;
+      scopes_supported: string[];
     }>("SELECT * FROM public.oauth_settings WHERE tenant_id = $1", ["default"]);
-    assert.equal(settings.rows[0]?.default_client_id, "claude");
-    assert.equal(settings.rows[0]?.allowed_redirect_origins.length, 15);
-    assert.ok(settings.rows[0]?.allowed_redirect_origins.includes("https://amazon.com"));
-    assert.ok(settings.rows[0]?.allowed_redirect_origins.includes("https://muse.amazon.com"));
-    assert.ok(settings.rows[0]?.allowed_redirect_origins.includes("https://gemini.google.com"));
-    assert.ok(settings.rows[0]?.allowed_redirect_origins.includes("https://quicksight.aws.amazon.com"));
-    assert.ok(settings.rows[0]?.allowed_redirect_origins.includes("http://127.0.0.1"));
+    assert.deepEqual(settings.rows[0]?.scopes_supported, ["mcp:tools"]);
+    assert.equal(settings.rows[0]?.allowed_redirect_origins.length, 6);
+    assert.deepEqual(settings.rows[0]?.allowed_redirect_origins, [
+      "https://agent.meta.ai",
+      "https://claude.ai",
+      "https://oauth-redirect.googleusercontent.com",
+      "https://oauth-redirect-sandbox.googleusercontent.com",
+      "https://oauth-redirect-test.googleusercontent.com",
+      "https://quick.aws.com",
+    ]);
   });
 
-  it("supports client_profiles COUNT(*), per-tier quarantine queries, atomic held jobs, and stale delegation expiry", async () => {
+  it("supports client_profiles COUNT(*), shim-level quarantine queries, atomic held jobs, and stale delegation expiry", async () => {
     const countRes = await executeAiStudioQuery<{ cnt: string }>(
       "SELECT COUNT(*)::text AS cnt FROM public.client_profiles WHERE tenant_id = $1",
       ["default"],
@@ -460,7 +465,7 @@ describe("AI Studio in-process workspace store", () => {
     );
     assert.equal(Number(afterConnect.rows[0]?.cnt), 1);
 
-    // Per-tier quarantine query parity (health route + shim-quarantine)
+    // Shim-level quarantine query parity (health route + shim-quarantine)
     await executeAiStudioQuery(
       `UPDATE public.shim_versions
        SET readiness_status = $3, readiness_report_json = $4::jsonb, readiness_checked_at = now()
@@ -468,12 +473,13 @@ describe("AI Studio in-process workspace store", () => {
       [
         "default",
         "openrouter@1.0.0",
-        "ready",
+        "quarantined",
         JSON.stringify({
-          state: "ready",
-          tiers: {
-            free: { quarantined: true, failures: 2 },
-            paid: { quarantined: false, failures: 0 },
+          state: "quarantined",
+          quarantine: {
+            quarantine_until: new Date(Date.now() + 3600_000).toISOString(),
+            reason: "Rate limit hit",
+            error_code: "RATE_LIMITED",
           },
         }),
       ],
@@ -483,11 +489,7 @@ describe("AI Studio in-process workspace store", () => {
         `SELECT shim_version_id, shim_name, readiness_status, readiness_report_json
          FROM public.shim_versions
          WHERE tenant_id = $1
-           AND (
-             readiness_status = 'quarantined'
-             OR COALESCE((readiness_report_json->'tiers'->'free'->>'quarantined')::boolean, FALSE) = TRUE
-             OR COALESCE((readiness_report_json->'tiers'->'paid'->>'quarantined')::boolean, FALSE) = TRUE
-           )`,
+           AND readiness_status = 'quarantined'`,
         ["default"],
       );
       assert.ok(quarantined.rows.some((r) => r.shim_version_id === "openrouter@1.0.0"));
@@ -619,13 +621,12 @@ describe("AI Studio in-process workspace store", () => {
 
     // Two-way Firestore snapshot restore hydrates custom shim (+ bundle), permission, client & run
     const restored = restoreFirestoreSnapshotToAiStudioStore({
-      clients: [{ clientId: "claude", displayName: "Claude", role: "both", tier: "paid" }],
+      clients: [{ clientId: "claude", displayName: "Claude", role: "both" }],
       permissions: [
         {
           shimName: "custom-firestore-tool",
           accessClass: "open",
-          minRole: "free",
-          paidMinRole: "paid",
+          minRole: "member",
           allowAnonymous: true,
         },
       ],

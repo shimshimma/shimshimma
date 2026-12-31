@@ -7,7 +7,8 @@ import {
   verifyArtifactDownloadToken,
   verifyBasicAuthHeader,
 } from "@/core/operator-auth";
-import { BudgetExceededError, debitBudget, refundBudget } from "@/core/spend-guard";
+import { CompleteDelegationPayload } from "@/core/zod-schemas";
+import { guessMimeFromFilename } from "@/runtime/runtime";
 
 describe("delegation helpers", () => {
   it("infers passthrough mode and action_type for skills and flows", () => {
@@ -83,99 +84,46 @@ describe("operator auth fail-closed behavior", () => {
   });
 });
 
-describe("spend-guard (no double refund + cap enforcement)", () => {
-  it("refunds strictly once via status='refunded' without inserting negative rows", async () => {
-    type Row = { entry_id: string; tenant_id: string; amount_usd: number; status: string };
-    const rows: Row[] = [];
-    const fakeClient = {
-      async query(sql: string, params: unknown[] = []) {
-        if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
-        if (sql.includes("pg_advisory_xact_lock")) return { rows: [] };
-        if (sql.includes("SELECT COALESCE(SUM(amount_usd), 0)")) {
-          const sum = rows
-            .filter((r) => r.tenant_id === params[0] && (r.status === "pending" || r.status === "settled"))
-            .reduce((acc, r) => acc + r.amount_usd, 0);
-          return { rows: [{ sum: String(sum) }] };
-        }
-        if (sql.startsWith("INSERT INTO spend_ledger")) {
-          rows.push({
-            entry_id: String(params[0]),
-            tenant_id: String(params[1]),
-            amount_usd: Number(params[4]),
-            status: String(params[5] ?? "pending"),
-          });
-          return { rows: [] };
-        }
-        if (sql.includes("SET status = 'refunded'")) {
-          for (const r of rows) {
-            if (r.entry_id === params[0] && r.status !== "refunded") r.status = "refunded";
-          }
-          return { rows: [] };
-        }
-        return { rows: [] };
-      },
-      release() {},
-    };
+describe("non-text media delegation outputs", () => {
+  it("accepts s3_key and artifact_id modes in CompleteDelegationPayload", () => {
+    const withS3Key = CompleteDelegationPayload.safeParse({
+      job_id: "job_01TESTMEDIA",
+      delegation_token: "dtok_abc",
+      outcome: "succeeded",
+      summary: "Video ready",
+      outputs: [
+        {
+          name: "clip.mp4",
+          mode: "s3_key",
+          mime_type: "video/mp4",
+          value: "uploads/demo/muse/upl_01TEST/clip.mp4",
+        },
+      ],
+    });
+    assert.equal(withS3Key.success, true);
 
-    const g = globalThis as {
-      __shimshimmaPgPool?: unknown;
-      __shimshimmaPgPoolCreatedAt?: number;
-    };
-    const prevPool = g.__shimshimmaPgPool;
-    const prevCreated = g.__shimshimmaPgPoolCreatedAt;
-    g.__shimshimmaPgPool = {
-      connect: async () => fakeClient,
-      query: fakeClient.query,
-      end: async () => {},
-    };
-    g.__shimshimmaPgPoolCreatedAt = Date.now();
+    const withArtifactId = CompleteDelegationPayload.safeParse({
+      job_id: "job_01TESTMEDIA",
+      delegation_token: "dtok_abc",
+      outcome: "succeeded",
+      summary: "Attached artifact",
+      outputs: [
+        {
+          name: "clip.mp4",
+          mode: "artifact_id",
+          mime_type: "video/mp4",
+          value: "art_01TESTART",
+        },
+      ],
+    });
+    assert.equal(withArtifactId.success, true);
+  });
 
-    try {
-      const e1 = await debitBudget({
-        jobId: "job_1",
-        shimName: "polly",
-        estimatedCostUsd: 4,
-        dailyCapUsd: 5,
-        monthlyCapUsd: 25,
-      });
-      await assert.rejects(
-        () =>
-          debitBudget({
-            jobId: "job_2",
-            shimName: "polly",
-            estimatedCostUsd: 2,
-            dailyCapUsd: 5,
-            monthlyCapUsd: 25,
-          }),
-        BudgetExceededError,
-      );
-      await refundBudget(e1);
-      await refundBudget(e1); // idempotent
-      assert.equal(rows.length, 1, "must not insert negative compensating row");
-      assert.equal(rows[0]?.status, "refunded");
-
-      // Full $5 budget is available again (not inflated to $9!)
-      await debitBudget({
-        jobId: "job_3",
-        shimName: "polly",
-        estimatedCostUsd: 5,
-        dailyCapUsd: 5,
-        monthlyCapUsd: 25,
-      });
-      await assert.rejects(
-        () =>
-          debitBudget({
-            jobId: "job_4",
-            shimName: "polly",
-            estimatedCostUsd: 0.01,
-            dailyCapUsd: 5,
-            monthlyCapUsd: 25,
-          }),
-        BudgetExceededError,
-      );
-    } finally {
-      g.__shimshimmaPgPool = prevPool;
-      g.__shimshimmaPgPoolCreatedAt = prevCreated;
-    }
+  it("guesses common media MIME types from filenames", () => {
+    assert.equal(guessMimeFromFilename("shiny-happy-couple-kiss-final.mp4"), "video/mp4");
+    assert.equal(guessMimeFromFilename("demo.webm"), "video/webm");
+    assert.equal(guessMimeFromFilename("voice.mp3"), "audio/mpeg");
+    assert.equal(guessMimeFromFilename("frame.png"), "image/png");
+    assert.equal(guessMimeFromFilename("archive.bin"), "application/octet-stream");
   });
 });

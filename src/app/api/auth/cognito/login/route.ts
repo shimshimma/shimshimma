@@ -4,6 +4,7 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { isAiStudioMode } from "@/core/app-config";
+import { createLogger, extractRequestLogContext } from "@/core/logger";
 import { getPublicOrigin } from "@/mcp/auth";
 import { buildCognitoAuthorizeUrl } from "@/aws/cognito";
 import {
@@ -23,10 +24,12 @@ function sanitizeReturnTo(raw: string | null): string {
 }
 
 export async function GET(request: Request) {
+  const log = createLogger("auth.cognito", extractRequestLogContext(request));
   const origin = getPublicOrigin(request);
   const fallbackBase = origin || new URL(request.url).origin;
 
   if (!isOperatorCognitoAuthConfigured()) {
+    log.warn("auth.cognito.login_redirect_failed", { reason: "not_configured" });
     return NextResponse.redirect(`${fallbackBase}/?auth_error=cognito_not_configured`, 302);
   }
 
@@ -61,6 +64,7 @@ export async function GET(request: Request) {
   }
 
   const response = NextResponse.redirect(authorizeUrl, 302);
+  log.info("auth.cognito.login_redirect", { return_to: returnTo });
   response.headers.set("Cache-Control", "no-store");
   const aiStudio = isAiStudioMode();
   response.cookies.set(OPERATOR_OIDC_NONCE_COOKIE, nonce, {

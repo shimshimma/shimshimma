@@ -11,7 +11,20 @@ import {
   isAiStudioMode,
   isAmplifyRelayConfigured,
 } from "@/core/app-config";
-import { logError } from "@/core/logger";
+import { logError, logInfo, logTrace, logWarn } from "@/core/logger";
+
+const SLOW_QUERY_WARN_MS = 500;
+
+function extractSqlVerb(firstArg: unknown): string {
+  const raw =
+    typeof firstArg === "string"
+      ? firstArg
+      : firstArg && typeof firstArg === "object" && "text" in firstArg && typeof (firstArg as { text: unknown }).text === "string"
+        ? (firstArg as { text: string }).text
+        : "";
+  const match = raw.trimStart().match(/^([A-Za-z]+)/);
+  return match?.[1]?.toUpperCase() ?? "QUERY";
+}
 
 const POOL_MAX_AGE_MS = 40 * 60 * 1000;
 
@@ -79,8 +92,10 @@ async function createPool(): Promise<Pool> {
         });
       })()
     : new Pool(buildDirectPoolConfig());
+  const mode = isAmplifyRelayConfigured() ? "amplify_relay" : "direct_pg";
+  logInfo("db.pool.created", { component: "db", mode });
   nextPool.on("error", (err) => {
-    logError("db.idle_client_error", err);
+    logError("db.idle_client_error", err, { component: "db" });
   });
   return nextPool;
 }
@@ -121,6 +136,7 @@ export async function getPoolAsync(): Promise<Pool> {
       globalThis.__shimshimmaPgPoolCreatedAt = Date.now();
       globalThis.__shimshimmaPgPoolPromise = undefined;
       if (oldPool && oldPool !== nextPool) {
+        logInfo("db.pool.rotated", { component: "db" });
         drainPoolGracefully(oldPool);
       }
       return nextPool;
@@ -154,19 +170,41 @@ export const pool: Pool = new Proxy({} as Pool, {
   get(_target, prop, receiver) {
     if (prop === "query") {
       return async (...args: unknown[]) => {
-        if (isUsingAiStudioStore()) {
-          const first = args[0];
-          if (typeof first === "string") {
-            return executeAiStudioQuery(first, Array.isArray(args[1]) ? args[1] : []);
+        const startedAt = Date.now();
+        const verb = extractSqlVerb(args[0]);
+        const backend = isUsingAiStudioStore() ? "aistudio" : "postgres";
+        try {
+          let result: unknown;
+          if (backend === "aistudio") {
+            const first = args[0];
+            if (typeof first === "string") {
+              result = await executeAiStudioQuery(first, Array.isArray(args[1]) ? args[1] : []);
+            } else if (first && typeof first === "object" && "text" in first) {
+              const cfg = first as { text: string; values?: unknown[] };
+              result = await executeAiStudioQuery(cfg.text, cfg.values ?? []);
+            } else {
+              result = await executeAiStudioQuery("");
+            }
+          } else {
+            const instance = await getPoolAsync();
+            result = await (instance.query as (...a: unknown[]) => Promise<unknown>)(...args);
           }
-          if (first && typeof first === "object" && "text" in first) {
-            const cfg = first as { text: string; values?: unknown[] };
-            return executeAiStudioQuery(cfg.text, cfg.values ?? []);
+          const duration_ms = Math.max(0, Date.now() - startedAt);
+          if (duration_ms >= SLOW_QUERY_WARN_MS) {
+            logWarn("db.query.slow", { component: "db", backend, verb, duration_ms });
+          } else {
+            logTrace("db.query", { component: "db", backend, verb, duration_ms });
           }
-          return executeAiStudioQuery("");
+          return result;
+        } catch (err) {
+          logError("db.query.error", err, {
+            component: "db",
+            backend,
+            verb,
+            duration_ms: Math.max(0, Date.now() - startedAt),
+          });
+          throw err;
         }
-        const instance = await getPoolAsync();
-        return (instance.query as (...a: unknown[]) => unknown)(...args);
       };
     }
     if (prop === "connect") {

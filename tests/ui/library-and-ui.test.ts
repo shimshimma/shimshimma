@@ -6,6 +6,13 @@ import {
   buildFriendlyAssetTitle,
   classifyAssetCategory,
 } from "@/core/library";
+import {
+  detectThreeJsHtml,
+  formatMediaTime,
+  isHtmlMime,
+  isPdfMime,
+  prepareHtmlForSandboxPreview,
+} from "@/core/media";
 import { detectMissingShimEnvVars } from "@/runtime/store";
 import {
   CANONICAL_COMPANIONS,
@@ -66,6 +73,32 @@ describe("library helpers", () => {
       "Delegate · Note",
     );
   });
+
+  it("prepares Three.js HTML sandboxes, detects 3D content, and formats media time", () => {
+    assert.equal(isHtmlMime("text/html; charset=utf-8"), true);
+    assert.equal(isPdfMime("application/pdf"), true);
+    assert.equal(formatMediaTime(0), "0:00");
+    assert.equal(formatMediaTime(65.4), "1:05");
+    assert.equal(formatMediaTime(3723), "1:02:03");
+
+    const sample = `<!doctype html><html><head><script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"}}</script></head><body><script type="module">import * as THREE from "three"; const r = new THREE.WebGLRenderer();</script></body></html>`;
+    assert.equal(detectThreeJsHtml(sample), true);
+    assert.equal(detectThreeJsHtml("<h1>Hello world</h1>"), false);
+
+    const prepared = prepareHtmlForSandboxPreview(sample, "https://shim.amplify.app/", {
+      bridgeToken: "tok_test",
+    });
+    assert.ok(prepared.includes("https://shim.amplify.app/vendor/three/three.module.js"));
+    assert.ok(prepared.includes("https://shim.amplify.app/vendor/three/jsm/"));
+    assert.ok(prepared.includes('<base href="https://shim.amplify.app/">'));
+    assert.ok(prepared.includes("__shimPreviewError"));
+
+    const relativePrepared = prepareHtmlForSandboxPreview(
+      '<script src="/vendor/three/three.core.js"></script>',
+      "https://shim.amplify.app",
+    );
+    assert.ok(relativePrepared.includes("https://shim.amplify.app/vendor/three/three.core.js"));
+  });
 });
 
 describe("ui formatting, canonical companions, MCP templates & anti-slop CSS guard", () => {
@@ -106,10 +139,13 @@ describe("ui formatting, canonical companions, MCP templates & anti-slop CSS gua
     assert.ok(presetIds.has("quick"));
 
     const origins = INITIAL_CONNECTION_ORIGINS.join("\n");
-    assert.ok(origins.includes("amazon.com"));
-    assert.ok(origins.includes("muse.amazon.com"));
-    assert.ok(origins.includes("gemini.google.com"));
-    assert.ok(origins.includes("quicksight.aws.amazon.com"));
+    assert.ok(origins.includes("https://agent.meta.ai"));
+    assert.ok(origins.includes("https://claude.ai"));
+    assert.ok(origins.includes("https://oauth-redirect.googleusercontent.com"));
+    assert.ok(origins.includes("https://oauth-redirect-sandbox.googleusercontent.com"));
+    assert.ok(origins.includes("https://oauth-redirect-test.googleusercontent.com"));
+    assert.ok(origins.includes("https://quick.aws.com"));
+    assert.equal(INITIAL_CONNECTION_ORIGINS.length, 6);
 
     const builtins = [
       "playwright",
@@ -118,6 +154,7 @@ describe("ui formatting, canonical companions, MCP templates & anti-slop CSS gua
       "polly",
       "youtube-upload",
       "bedrock",
+      "cloudflare-ai",
       "openrouter",
       "delegate",
     ];
@@ -185,7 +222,12 @@ describe("ui formatting, canonical companions, MCP templates & anti-slop CSS gua
   });
 
   it("enforces 3-workspace architecture (Runs | Shims | Settings), multi-display workbench, and UI/a11y audit fixes", () => {
-    const pageSrc = fs.readFileSync(path.join(process.cwd(), "src", "app", "page.tsx"), "utf-8");
+    const entryPageSrc = fs.readFileSync(path.join(process.cwd(), "src", "app", "page.tsx"), "utf-8");
+    const pageSrc = fs.readFileSync(path.join(process.cwd(), "src", "app", "StudioPage.tsx"), "utf-8");
+    const mediaPreviewSrc = fs.readFileSync(
+      path.join(process.cwd(), "src", "app", "components", "MediaPreview.tsx"),
+      "utf-8",
+    );
     const signInSrc = fs.readFileSync(path.join(process.cwd(), "src", "app", "components", "SignInModal.tsx"), "utf-8");
     const shellSrc = fs.readFileSync(path.join(process.cwd(), "src", "app", "components", "StudioShell.tsx"), "utf-8");
     const deskSrc = fs.readFileSync(path.join(process.cwd(), "src", "app", "components", "HomeDesk.tsx"), "utf-8");
@@ -217,6 +259,16 @@ describe("ui formatting, canonical companions, MCP templates & anti-slop CSS gua
     );
 
     assert.ok(pageSrc.includes("session.canEdit ? permissions.shimPermissions : []"));
+    assert.ok(entryPageSrc.includes("isShimLabMode()"));
+    assert.ok(entryPageSrc.includes('import("@/aistudio/LabPage")'));
+    assert.ok(entryPageSrc.includes('import("@/app/StudioPage")'));
+    assert.ok(!entryPageSrc.includes("StudioShell"));
+    assert.ok(!mediaPreviewSrc.includes("style={{"), "MediaPreview.tsx must not contain inline style={{...}}");
+    assert.equal(
+      fs.existsSync(path.join(process.cwd(), "src", "app", "components", "HtmlArtifactPreview.tsx")),
+      false,
+      "HtmlArtifactPreview.tsx should be superseded by MediaPreview.tsx",
+    );
     assert.ok(!signInSrc.includes('useState("admin")'));
 
     // Old SettingsDrawer and PermissionsPanel are replaced by full-page SettingsWorkspace
@@ -231,10 +283,14 @@ describe("ui formatting, canonical companions, MCP templates & anti-slop CSS gua
     assert.ok(shellSrc.includes("useStudioSync"));
     assert.ok(!shellSrc.includes("fontWeight: 400"), "Wordmark em weight must live in CSS, not inline style");
 
-    // Runs workspace has inline Band B heldFeedback, ledger counters, and Outputs sub-view
+    // Runs workspace has inline Band B heldFeedback, compact color-coded table, ledger counters, and Outputs sub-view
     assert.ok(deskSrc.includes("heldFeedback"));
     assert.ok(deskSrc.includes("<AssetsLibrary"));
     assert.ok(deskSrc.includes("/?tab=runs&popout=1"));
+    assert.ok(deskSrc.includes("cs-runs-table"));
+    assert.ok(deskSrc.includes("cs-status-pill"));
+    assert.ok(deskSrc.includes("cs-client-chip"));
+    assert.ok(!deskSrc.includes("style={{"), "HomeDesk.tsx must not contain inline style={{...}}");
 
     // Multi-display Shims workbench uses ZIP export/upload with no in-UI editing
     assert.ok(workshopSrc.includes("cs-workbench"));
@@ -246,10 +302,24 @@ describe("ui formatting, canonical companions, MCP templates & anti-slop CSS gua
     assert.ok(!workshopSrc.includes("ShimMakerStudio"));
     assert.ok(uploadModalSrc.includes("/api/shims/upload"));
 
-    // SettingsWorkspace has accessible spend meters and two-step delete confirmation
-    assert.ok(settingsSrc.includes('role="progressbar"'));
+    // SettingsWorkspace has two-step delete confirmation,
+    // admin-only AWS Console quick links, client alias chips, and no spend/tier controls
     assert.ok(settingsSrc.includes("Confirm remove"));
-    assert.ok(settingsSrc.includes("cs-meter-fill-warn"));
+    assert.ok(!settingsSrc.includes("Daily spend"));
+    assert.ok(!settingsSrc.includes("updateClientTierAction"));
+    assert.ok(settingsSrc.includes("formatClientAlias"));
+    assert.ok(settingsSrc.includes("AWS Console &amp; Quick Links"));
+    assert.ok(settingsSrc.includes("Recent runtime logs"));
+    assert.ok(settingsSrc.includes("cs-url-list"));
+    assert.ok(settingsSrc.includes("Redirect URLs"));
+    const inputFieldsSrc = fs.readFileSync(
+      path.join(process.cwd(), "src", "app", "components", "ShimInputFields.tsx"),
+      "utf-8",
+    );
+    assert.ok(!inputFieldsSrc.includes("style={{"), "ShimInputFields.tsx must not contain inline style={{...}}");
+    assert.ok(shellSrc.includes("Amplify ↗"), "StudioShell header should include direct Amplify link");
+    assert.ok(pageSrc.includes("session.canEdit && runtimeMode === \"amplify\" ? buildAdminCloudConsoleData() : null"));
+    assert.ok(pageSrc.includes("session.canEdit ? getRecentLogEvents({ limit: 40 }) : []"));
 
     // Focus trap stabilized via ref
     assert.ok(focusTrapSrc.includes("onCloseRef"));

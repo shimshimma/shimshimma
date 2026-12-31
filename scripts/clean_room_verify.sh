@@ -17,7 +17,7 @@ if find . -maxdepth 4 \( -name '.env' -o -name '.env.local' -o -name '.env.*.loc
   exit 1
 fi
 
-SECRET_REGEX='(GOCSPX-[A-Za-z0-9_-]{10,}|1//0[A-Za-z0-9_-]{20,}|csk_[A-Za-z0-9_-]{16,}|sk-or-v1-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY)'
+SECRET_REGEX='(GOCSPX-[A-Za-z0-9_-]{10,}|1//0[A-Za-z0-9_-]{20,}|csk_[A-Za-z0-9_-]{16,}|sk-or-v1-[A-Za-z0-9_-]{16,}|cfut_[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY)'
 if grep -rnE --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=.next --exclude-dir=.next-dev --exclude-dir=.amplify \
   --exclude='clean_room_verify.sh' "$SECRET_REGEX" .; then
   echo "FAIL: Potential secret/token detected in repository files!" >&2

@@ -21,8 +21,8 @@ Covers `src/app/`, `src/aistudio/`, `src/aws/`, `src/core/`, `src/mcp/`, `src/ru
   - `ctx.fetch` uses DNS-rebinding-safe `pinnedFetch` (`src/core/net-guard.ts`), restricted to `manifest.network`.
 - **Portable ZIP bundle export (`src/app/api/shims/[id]/download/route.ts`, `src/runtime/zip.ts`):**
   - Operator-authenticated only; validates identifiers, strips traversal/control characters/drive prefixes, caps archive entries (`64`) and uncompressed size (`10 MB`), and serves responses with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, and `Cache-Control: no-store`.
-- **Database isolation & atomic spend guardrails:** Every `public` table enforces Postgres Row Level Security (`ENABLE ROW LEVEL SECURITY`). `src/core/spend-guard.ts` serializes budget debits with `pg_advisory_xact_lock`.
-- **Automatic 3-hour per-tier shim quarantine (`src/runtime/tiers.ts`, `src/runtime/quarantine.ts`):** Dual-tier shims separate Free and Paid enablement and quota buckets. When either tier hits rate limits, quotas, or spend caps, only that tier is quarantined for 3 hours and auto-rechecked via `src/core/housekeeping.ts`.
+- **Database isolation & exclusive worker claiming:** Every `public` table enforces Postgres Row Level Security (`ENABLE ROW LEVEL SECURITY`). Delegated family-targeted jobs are claimed atomically for one aliased worker via `FOR UPDATE SKIP LOCKED`.
+- **Automatic 3-hour shim quarantine (`src/runtime/quarantine.ts`):** When a shim hits upstream rate limits or quotas, it is quarantined for 3 hours and auto-rechecked via `src/core/housekeeping.ts`.
 - **Brute-force protection & redacted `/health`:** `signInOperatorAction` enforces a sliding-window lockout (`src/core/login-rate-limit.ts`), and `/health` redacts diagnostics for unauthenticated probes.
 - **Cloud Firestore rules (`src/aistudio/firestore.rules`):** Default-deny, verified-email ownership isolation, strict schema bounds, validated with `npm run lint:rules`.
 

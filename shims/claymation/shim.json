@@ -29,7 +29,7 @@
         {
           "name": "model",
           "mode": "inline",
-          "value": "google/gemini-2.5-flash"
+          "value": "google/gemma-3-27b-it:free"
         },
         {
           "name": "fps",
@@ -72,13 +72,8 @@
           },
           "model": {
             "type": "string",
-            "default": "google/gemini-2.5-flash",
-            "description": "OpenRouter vision model slug (e.g. 'google/gemini-2.5-flash', 'openai/gpt-4o-mini', or a ':free' vision model)."
-          },
-          "tier": {
-            "type": "string",
-            "enum": ["free", "paid"],
-            "description": "Optional billing tier: 'free' (requires a ':free' OpenRouter vision model) or 'paid'."
+            "default": "google/gemma-3-27b-it:free",
+            "description": "OpenRouter vision model slug (default: 'google/gemma-3-27b-it:free')."
           },
           "fps": {
             "type": "integer",

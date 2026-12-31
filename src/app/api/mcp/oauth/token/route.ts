@@ -1,11 +1,13 @@
 // app/api/mcp/oauth/token/route.ts
 // OAuth 2.1 token endpoint supporting authorization_code (PKCE S256) and refresh_token.
 import { NextResponse } from "next/server";
+import { createLogger, extractRequestLogContext } from "@/core/logger";
 import {
   exchangeAuthorizationCode,
   exchangeRefreshToken,
   isMcpOAuthConfigured,
   isMcpOAuthEnabled,
+  verifyDynamicClientSecret,
   verifyRefreshTokenClientId,
 } from "@/mcp/auth";
 import {
@@ -25,27 +27,50 @@ export async function OPTIONS() {
   return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
 }
 
+function safeDecodeURIComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 async function parseTokenParams(request: Request): Promise<Record<string, string>> {
   const ct = request.headers.get("content-type")?.toLowerCase() ?? "";
+  const out: Record<string, string> = {};
   if (ct.includes("application/json")) {
     const obj = (await request.json()) as Record<string, unknown>;
-    const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(obj)) {
       if (typeof v === "string") out[k] = v;
     }
-    return out;
+  } else {
+    const text = await request.text();
+    const params = new URLSearchParams(text);
+    for (const [k, v] of params.entries()) {
+      out[k] = v;
+    }
   }
-  const text = await request.text();
-  const params = new URLSearchParams(text);
-  const out: Record<string, string> = {};
-  for (const [k, v] of params.entries()) {
-    out[k] = v;
+
+  const authHeader = request.headers.get("authorization") ?? "";
+  const basicMatch = authHeader.match(/^Basic\s+([A-Za-z0-9+/=]+)$/i);
+  if (basicMatch?.[1] && !out.client_id) {
+    const decoded = Buffer.from(basicMatch[1], "base64").toString("utf-8");
+    const sep = decoded.indexOf(":");
+    if (sep >= 0) {
+      out.client_id = safeDecodeURIComponent(decoded.slice(0, sep));
+      if (!out.client_secret) {
+        out.client_secret = safeDecodeURIComponent(decoded.slice(sep + 1));
+      }
+    }
   }
   return out;
 }
 
 export async function POST(request: Request) {
+  const startedAt = Date.now();
+  const log = createLogger("oauth.token", extractRequestLogContext(request));
   if (!isMcpOAuthEnabled()) {
+    log.warn("oauth.token.rejected", { reason: "oauth_disabled", status: 404 });
     return NextResponse.json(
       { error: "oauth_disabled", error_description: "MCP OAuth is disabled via MCP_OAUTH_ENABLED=false." },
       { status: 404, headers: { ...CORS_HEADERS, "Cache-Control": "no-store" } },
@@ -83,20 +108,42 @@ export async function POST(request: Request) {
   }
   const { oauthSettings } = await loadPermissionsSnapshot("default");
   if (grantType === "authorization_code") {
+    if (params.client_id) {
+      const secretCheck = verifyDynamicClientSecret(params.client_id, params.client_secret);
+      if (!secretCheck.ok) {
+        return NextResponse.json(
+          { error: secretCheck.error, error_description: secretCheck.description },
+          { status: 401, headers: { ...CORS_HEADERS, "Cache-Control": "no-store" } },
+        );
+      }
+    }
     const res = exchangeAuthorizationCode({
       code: params.code ?? "",
       clientId: params.client_id ?? "",
+      clientSecret: params.client_secret,
       redirectUri: params.redirect_uri ?? "",
       codeVerifier: params.code_verifier ?? "",
       accessTokenTtlSec: oauthSettings.access_token_ttl_sec,
       refreshTokenTtlSec: oauthSettings.refresh_token_ttl_sec,
     });
     if (!res.ok) {
+      log.warn("oauth.token.rejected", {
+        grant_type: grantType,
+        client_id: params.client_id || undefined,
+        reason: res.error,
+        duration_ms: Math.max(0, Date.now() - startedAt),
+      });
       return NextResponse.json(
         { error: res.error, error_description: res.description },
-        { status: 400, headers: { ...CORS_HEADERS, "Cache-Control": "no-store" } },
+        { status: res.error === "invalid_client" ? 401 : 400, headers: { ...CORS_HEADERS, "Cache-Control": "no-store" } },
       );
     }
+    log.info("oauth.token.issued", {
+      grant_type: grantType,
+      client_id: params.client_id || undefined,
+      scope: res.tokens.scope,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
     return NextResponse.json(res.tokens, {
       status: 200,
       headers: { ...CORS_HEADERS, "Cache-Control": "no-store" },
@@ -117,19 +164,39 @@ export async function POST(request: Request) {
           { status: 403, headers: { ...CORS_HEADERS, "Cache-Control": "no-store" } },
         );
       }
+      const secretCheck = verifyDynamicClientSecret(effectiveClientId, params.client_secret);
+      if (!secretCheck.ok) {
+        return NextResponse.json(
+          { error: secretCheck.error, error_description: secretCheck.description },
+          { status: 401, headers: { ...CORS_HEADERS, "Cache-Control": "no-store" } },
+        );
+      }
     }
     const res = exchangeRefreshToken({
       refreshToken: params.refresh_token ?? "",
       clientId: params.client_id || undefined,
+      clientSecret: params.client_secret,
       accessTokenTtlSec: oauthSettings.access_token_ttl_sec,
       refreshTokenTtlSec: oauthSettings.refresh_token_ttl_sec,
     });
     if (!res.ok) {
+      log.warn("oauth.token.rejected", {
+        grant_type: grantType,
+        client_id: effectiveClientId || undefined,
+        reason: res.error,
+        duration_ms: Math.max(0, Date.now() - startedAt),
+      });
       return NextResponse.json(
         { error: res.error, error_description: res.description },
-        { status: 400, headers: { ...CORS_HEADERS, "Cache-Control": "no-store" } },
+        { status: res.error === "invalid_client" ? 401 : 400, headers: { ...CORS_HEADERS, "Cache-Control": "no-store" } },
       );
     }
+    log.info("oauth.token.issued", {
+      grant_type: grantType,
+      client_id: effectiveClientId || undefined,
+      scope: res.tokens.scope,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
     return NextResponse.json(res.tokens, {
       status: 200,
       headers: { ...CORS_HEADERS, "Cache-Control": "no-store" },

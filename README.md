@@ -89,10 +89,11 @@ OAuth on `/api/mcp` and the OAuth 2.1 endpoints is optional via environment vari
 Quick start (see [docs/deploy-amplify.md](docs/deploy-amplify.md) for prerequisites, `npm run configure`, integrations, secrets, and Cognito setup):
 
 ```bash
+./setup.sh core                                          # S3 + Cognito + MCP_OAUTH_SECRET (optional: bedrock, cloudflare, polly, openrouter, youtube)
 npm run lint:rules
 npm run verify
 aws amplifygen3 deploy                                   # preview (default)
 aws amplifygen3 deploy -e production --region us-east-1  # confirm before running
 ```
 
-After deploying with Cognito enabled, [create your OAuth users and set permanent passwords](docs/deploy-amplify.md#create-oauth-users--set-permanent-passwords) using the AWS Cognito Users API (`aws cognito-idp admin-create-user`, `admin-add-user-to-group`, and `admin-set-user-password --permanent`) so accounts move from `FORCE_CHANGE_PASSWORD` to `CONFIRMED`.
+After deploying with Cognito enabled, [provision your Cognito pool, OAuth users, and permanent passwords in one AWS CLI block](docs/deploy-amplify.md#cognito-infrastructure-setup-one-shot-aws-cli) (`aws cognito-idp create-user-pool`, `create-user-pool-domain`, `create-user-pool-client`, `create-group`, `admin-create-user`, `admin-add-user-to-group`, and `admin-set-user-password --permanent`) so accounts move from `FORCE_CHANGE_PASSWORD` to `CONFIRMED`.

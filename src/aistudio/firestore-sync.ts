@@ -37,13 +37,11 @@ export interface FirestoreWorkspaceSnapshot {
     clientId: string;
     displayName: string;
     role: "consumer" | "provider" | "both";
-    tier: "free" | "paid";
   }>;
   permissions: Array<{
     shimName: string;
     accessClass: "open" | "protected" | "disabled";
     minRole: string;
-    paidMinRole: string;
     allowAnonymous: boolean;
   }>;
   shims: Array<{
@@ -97,7 +95,6 @@ export async function ensureUserProfile(
         displayName: clampString(user.displayName || user.email?.split("@")[0], 120, "Operator"),
         ...(user.email ? { email: clampString(user.email, 254) } : {}),
         theme,
-        defaultClientId: "claude",
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -210,7 +207,6 @@ export async function loadWorkspaceSnapshotFromFirestore(
         String(d.clientId),
       ),
       role: d.role === "consumer" || d.role === "provider" || d.role === "both" ? d.role : "both",
-      tier: d.tier === "paid" ? "paid" : "free",
     }));
 
   const permissions: FirestoreWorkspaceSnapshot["permissions"] = permDocs
@@ -222,8 +218,7 @@ export async function loadWorkspaceSnapshotFromFirestore(
         d.accessClass === "open" || d.accessClass === "protected" || d.accessClass === "disabled"
           ? d.accessClass
           : "protected",
-      minRole: typeof d.minRole === "string" ? d.minRole : "free",
-      paidMinRole: typeof d.paidMinRole === "string" ? d.paidMinRole : "paid",
+      minRole: typeof d.minRole === "string" ? d.minRole : "member",
       allowAnonymous: Boolean(d.allowAnonymous),
     }));
 
@@ -308,14 +303,12 @@ export async function syncWorkspaceSnapshotToFirestore(args: {
     try {
       const snap = await getDoc(ref);
       const role = c.role === "consumer" || c.role === "provider" || c.role === "both" ? c.role : "both";
-      const tier = c.tier === "paid" ? "paid" : "free";
       if (!snap.exists()) {
         await setDoc(ref, {
           ownerId: uid,
           clientId: docId.slice(0, 64),
           displayName: clampString(c.display_name, 100, docId),
           role,
-          tier,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -323,7 +316,6 @@ export async function syncWorkspaceSnapshotToFirestore(args: {
         await updateDoc(ref, {
           displayName: clampString(c.display_name, 100, docId),
           role,
-          tier,
           updatedAt: serverTimestamp(),
         });
       }
@@ -346,7 +338,6 @@ export async function syncWorkspaceSnapshotToFirestore(args: {
           shimName: slug,
           accessClass: p.access_class,
           minRole: p.min_role,
-          paidMinRole: p.paid_min_role,
           allowAnonymous: Boolean(p.allow_anonymous),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -355,7 +346,6 @@ export async function syncWorkspaceSnapshotToFirestore(args: {
         await updateDoc(ref, {
           accessClass: p.access_class,
           minRole: p.min_role,
-          paidMinRole: p.paid_min_role,
           allowAnonymous: Boolean(p.allow_anonymous),
           updatedAt: serverTimestamp(),
         });

@@ -36,7 +36,7 @@
           },
           "free_only": {
             "type": "boolean",
-            "default": false,
+            "default": true,
             "description": "Show only free (':free') models when true."
           },
           "provider": {
@@ -51,8 +51,8 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 500,
-            "default": 100,
-            "description": "Maximum number of models to return (1 to 500, default: 100)."
+            "default": 25,
+            "description": "Maximum number of models to return (1 to 500, default: 25)."
           }
         }
       },
@@ -66,7 +66,7 @@
       "description": "Send a prompt or chat history to one OpenRouter model and return the reply, timing, tokens, and cost.",
       "when_to_use": "Use when you want one answer from any OpenRouter model (or 'openrouter/auto').",
       "example_inputs": [
-        { "name": "model", "mode": "inline", "value": "openrouter/auto" },
+        { "name": "model", "mode": "inline", "value": "google/gemma-3-27b-it:free" },
         { "name": "prompt", "mode": "inline", "value": "Give a 2-sentence summary of HTTP 206 Partial Content." },
         { "name": "max_tokens", "mode": "inline", "value": 256 }
       ],
@@ -76,17 +76,12 @@
         "properties": {
           "model": {
             "type": "string",
-            "default": "openrouter/auto",
-            "description": "OpenRouter model slug (e.g. 'deepseek/deepseek-chat-v3-0324', 'google/gemma-3-27b-it:free', default: 'openrouter/auto')."
+            "default": "google/gemma-3-27b-it:free",
+            "description": "OpenRouter model slug (default: 'google/gemma-3-27b-it:free')."
           },
           "model_id": {
             "type": "string",
             "description": "Optional alias for 'model'."
-          },
-          "tier": {
-            "type": "string",
-            "enum": ["free", "paid"],
-            "description": "Optional billing tier: 'free' (uses ':free' models only, zero spend) or 'paid' (uses paid credits). Auto-detected from model slug when omitted."
           },
           "prompt": {
             "type": "string",
@@ -121,8 +116,8 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 16384,
-            "default": 512,
-            "description": "Maximum tokens to generate (1 to 16,384, default: 512)."
+            "default": 256,
+            "description": "Maximum tokens to generate (1 to 16,384, default: 256)."
           },
           "top_p": {
             "type": "number",
@@ -160,6 +155,10 @@
             "items": { "type": "string" },
             "minItems": 1,
             "maxItems": 25,
+            "default": [
+              "google/gemma-3-27b-it:free",
+              "meta-llama/llama-3.3-70b-instruct:free"
+            ],
             "description": "List of 1 to 25 OpenRouter model slugs to compare (or use 'model_ids')."
           },
           "model_ids": {
@@ -168,11 +167,6 @@
             "minItems": 1,
             "maxItems": 25,
             "description": "Optional alias for 'models'."
-          },
-          "tier": {
-            "type": "string",
-            "enum": ["free", "paid"],
-            "description": "Optional billing tier: 'free' (uses ':free' models only, zero spend) or 'paid' (uses paid credits). Auto-detected from model slugs when omitted."
           },
           "prompt": {
             "type": "string",
@@ -195,8 +189,8 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 16384,
-            "default": 512,
-            "description": "Maximum tokens per model (1 to 16,384, default: 512)."
+            "default": 256,
+            "description": "Maximum tokens per model (1 to 16,384, default: 256)."
           }
         }
       },

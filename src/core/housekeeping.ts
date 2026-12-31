@@ -1,6 +1,6 @@
 // lib/housekeeping.ts
 // Lightweight, Drive-free background housekeeping for ShimShimma:
-// re-checks expired 3-hour shim tier quarantines and expires stale delegations.
+// re-checks expired 3-hour shim quarantines and expires stale delegations.
 import { expireStaleDelegations } from "@/core/delegation";
 import { recheckExpiredQuarantinedShims } from "@/runtime/quarantine";
 

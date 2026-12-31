@@ -4,7 +4,6 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   republishShimAction,
-  toggleShimTierAction,
   uninstallShimAction,
   unpublishShimAction,
   updateShimPermissionAction,
@@ -18,7 +17,6 @@ import {
   type ShimPermissionRule,
 } from "@/mcp/policy";
 import type { InstalledShim } from "@/runtime/store";
-import { parseShimTiers } from "@/runtime/tiers";
 import { classifyTaskPace, friendlyPaceLabel } from "@/core/task-pace";
 import {
   SHIM_CATEGORIES,
@@ -282,10 +280,20 @@ export default function WorkshopPanel({
   const runAction = (fn: () => Promise<ActionResult>) => {
     setBanner(null);
     startTransition(async () => {
-      const res = await fn();
-      setBanner(res);
-      notifyStudioRefresh();
-      router.refresh();
+      try {
+        const res = await fn();
+        setBanner(res);
+        notifyStudioRefresh();
+        router.refresh();
+      } catch (err) {
+        setBanner({
+          ok: false,
+          message:
+            err instanceof Error && err.message
+              ? `Request failed: ${err.message} Refresh the page and try again.`
+              : "Request failed unexpectedly. Refresh the page and try again.",
+        });
+      }
     });
   };
 
@@ -313,15 +321,6 @@ export default function WorkshopPanel({
     ? resolveEffectiveShimPermission(resolvedShim.shim_name, {
         dbRule: permBySlug.get(resolvedShim.shim_name) ?? null,
       })
-    : null;
-
-  const selectedTiers = resolvedShim
-    ? parseShimTiers(
-        resolvedShim.shim_version_id,
-        resolvedShim.readiness_status,
-        resolvedShim.readiness_report,
-        { costClass: resolvedShim.cost_class },
-      )
     : null;
 
   const selectedPlayground = resolvedShim ? playgroundKeyForShim(resolvedShim.shim_name) : null;
@@ -537,8 +536,7 @@ export default function WorkshopPanel({
           <div className="cs-empty">
             <div className="cs-empty-heading">No shims installed</div>
             <p className="cs-meta cs-empty-copy">
-              Upload a shim <code>.zip</code> package containing <code>shim.json</code> to make it available
-              through the connector.
+              Upload a <code>.zip</code> with <code>shim.json</code>.
             </p>
             {canEdit && (
               <div className="cs-empty-actions">
@@ -598,24 +596,6 @@ export default function WorkshopPanel({
                 </div>
 
                 <div className="cs-inline-actions">
-                  {selectedPrimaryTask && (
-                    <>
-                      <button
-                        type="button"
-                        className="cs-btn cs-btn-quiet"
-                        onClick={() => void copyTaskSnippet("prompt", resolvedShim, selectedPrimaryTask)}
-                      >
-                        {copiedPromptTask === selectedPrimaryTask ? "Prompt copied" : "Copy prompt"}
-                      </button>
-                      <button
-                        type="button"
-                        className="cs-btn cs-btn-quiet"
-                        onClick={() => void copyTaskSnippet("mcp", resolvedShim, selectedPrimaryTask)}
-                      >
-                        {copiedMcpTask === selectedPrimaryTask ? "JSON copied" : "Copy JSON"}
-                      </button>
-                    </>
-                  )}
                   {canEdit && (
                     <a
                       className="cs-btn cs-btn-primary"
@@ -826,18 +806,12 @@ export default function WorkshopPanel({
                     </div>
                   )}
 
-                  {canEdit && selectedEffPerm && selectedTiers ? (
+                  {canEdit && selectedEffPerm ? (
                     <>
                       <section className="cs-stack-sm">
                         <div className="cs-label cs-mb-0">
-                          {authProtected ? "Connector access & roles" : "Connector availability"}
+                          {authProtected ? "Access & roles" : "Availability"}
                         </div>
-                        {!authProtected && (
-                          <p className="cs-meta">
-                            Sign-in is off, so all enabled shims are open. Turn on sign-in in Settings to require roles
-                            or mark shims as protected.
-                          </p>
-                        )}
                         <div className="cs-policy-controls">
                           <div
                             className="cs-segmented"
@@ -873,12 +847,11 @@ export default function WorkshopPanel({
                                         shimName: resolvedShim.shim_name,
                                         accessClass: opt.id,
                                         minRole:
-                                          opt.id === "protected" && selectedEffPerm.min_role === "free"
+                                          opt.id === "protected" && selectedEffPerm.min_role === "member"
                                             ? "protected"
                                             : opt.id === "open" && selectedEffPerm.min_role === "protected"
-                                              ? "free"
+                                              ? "member"
                                               : selectedEffPerm.min_role,
-                                        paidMinRole: selectedEffPerm.paid_min_role,
                                         allowAnonymous:
                                           opt.id === "disabled" ? false : selectedEffPerm.allow_anonymous,
                                         requiredScopes: selectedEffPerm.required_scopes,
@@ -906,7 +879,6 @@ export default function WorkshopPanel({
                                       shimName: resolvedShim.shim_name,
                                       accessClass: selectedEffPerm.access_class,
                                       minRole: selectedEffPerm.min_role,
-                                      paidMinRole: selectedEffPerm.paid_min_role,
                                       allowAnonymous: !selectedEffPerm.allow_anonymous,
                                       requiredScopes: selectedEffPerm.required_scopes,
                                       notes: selectedEffPerm.notes,
@@ -929,7 +901,6 @@ export default function WorkshopPanel({
                                         shimName: resolvedShim.shim_name,
                                         accessClass: selectedEffPerm.access_class,
                                         minRole: e.target.value as McpRole,
-                                        paidMinRole: selectedEffPerm.paid_min_role,
                                         allowAnonymous: selectedEffPerm.allow_anonymous,
                                         requiredScopes: selectedEffPerm.required_scopes,
                                         notes: selectedEffPerm.notes,
@@ -944,103 +915,10 @@ export default function WorkshopPanel({
                                   ))}
                                 </select>
                               </label>
-
-                              {selectedTiers.paid.supported && (
-                                <label className="cs-inline-select">
-                                  <span className="cs-meta">Paid role</span>
-                                  <select
-                                    className="cs-input cs-select-compact"
-                                    disabled={isPending}
-                                    value={selectedEffPerm.paid_min_role}
-                                    onChange={(e) =>
-                                      runAction(() =>
-                                        updateShimPermissionAction({
-                                          shimName: resolvedShim.shim_name,
-                                          accessClass: selectedEffPerm.access_class,
-                                          minRole: selectedEffPerm.min_role,
-                                          paidMinRole: e.target.value as McpRole,
-                                          allowAnonymous: selectedEffPerm.allow_anonymous,
-                                          requiredScopes: selectedEffPerm.required_scopes,
-                                          notes: selectedEffPerm.notes,
-                                        }),
-                                      )
-                                    }
-                                  >
-                                    {MCP_ROLES.map((r) => (
-                                      <option key={r} value={r}>
-                                        {r}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </label>
-                              )}
                             </>
                           )}
                         </div>
                       </section>
-
-                      {selectedTiers.paid.supported && (
-                        <section className="cs-stack-sm">
-                          <div className="cs-label cs-mb-0">Tier quotas</div>
-                          {(["free", "paid"] as const).map((tierKey) => {
-                            const tState = selectedTiers[tierKey];
-                            if (!tState.supported) return null;
-                            const label = tierKey === "free" ? "Free tier" : "Paid tier";
-                            return (
-                              <div key={tierKey} className="cs-tier-row">
-                                <div className="cs-minw-0">
-                                  <div className="cs-tier-title">{label}</div>
-                                  <div className="cs-meta">
-                                    {tState.quarantined && tState.quarantine
-                                      ? `Quarantined · retries ${formatQuarantineCountdown(tState.quarantine.quarantine_until)}`
-                                      : tState.enabled
-                                        ? "Active"
-                                        : "Disabled"}
-                                  </div>
-                                </div>
-                                <div
-                                  className="cs-segmented"
-                                  role="group"
-                                  aria-label={`${label} for ${resolvedShim.shim_version_id}`}
-                                >
-                                  <button
-                                    type="button"
-                                    disabled={isPending}
-                                    aria-pressed={tState.enabled}
-                                    onClick={() =>
-                                      runAction(() =>
-                                        toggleShimTierAction({
-                                          shimVersionId: resolvedShim.shim_version_id,
-                                          tier: tierKey,
-                                          enabled: true,
-                                        }),
-                                      )
-                                    }
-                                  >
-                                    On
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isPending}
-                                    aria-pressed={!tState.enabled}
-                                    onClick={() =>
-                                      runAction(() =>
-                                        toggleShimTierAction({
-                                          shimVersionId: resolvedShim.shim_version_id,
-                                          tier: tierKey,
-                                          enabled: false,
-                                        }),
-                                      )
-                                    }
-                                  >
-                                    Off
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </section>
-                      )}
 
                       <section className="cs-stack-sm">
                         <div className="cs-label cs-mb-0">Lifecycle</div>
@@ -1152,7 +1030,7 @@ export default function WorkshopPanel({
                   ) : (
                     <div className="cs-card-soft">
                       <p className="cs-meta">
-                        Sign in as an operator to change connector exposure, roles, tier quotas, or lifecycle state.
+                        Sign in as an operator to change connector exposure, roles, or lifecycle state.
                       </p>
                       {onRequestSignIn && (
                         <button

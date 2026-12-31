@@ -17,10 +17,12 @@ const MEDIUM_TASKS = new Set([
   "playwright:record_script",
   "playwright:record_url",
   "openrouter:compare_models",
+  "cloudflare-ai:compare_models",
   "claymation:generate_model",
   "bedrock:compare_models",
   "youtube-upload:upload_video",
   // Legacy slug fallback
+  "cloudflare-workers:compare_models",
   "youtube:upload_video",
 ]);
 

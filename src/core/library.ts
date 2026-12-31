@@ -3,9 +3,10 @@
 // images, notes) with plain-English titles and safe inline preview URLs.
 // Never selects raw bytes, delegation tokens, or credentials.
 import { pool } from "@/aws/db";
+import { classifyAssetCategory, type AssetCategory } from "@/core/media";
 import { friendlyClientName, friendlyShimName, friendlyTaskName } from "@/core/ui-labels";
 
-export type AssetCategory = "video" | "audio" | "document" | "image" | "note" | "file";
+export { classifyAssetCategory, type AssetCategory };
 
 export interface LibraryAsset {
   artifact_id: string;
@@ -23,27 +24,6 @@ export interface LibraryAsset {
   target_client: string | null;
   summary: string | null;
   watch_url: string | null;
-}
-
-export function classifyAssetCategory(mimeType: string): AssetCategory {
-  const ct = (mimeType || "").toLowerCase();
-  if (ct.startsWith("video/")) return "video";
-  if (ct.startsWith("audio/")) return "audio";
-  if (ct === "image/svg+xml" || ct.startsWith("image/")) {
-    return ct === "image/svg+xml" ? "document" : "image";
-  }
-  if (ct === "application/pdf" || ct === "text/html" || ct === "application/xhtml+xml") {
-    return "document";
-  }
-  if (
-    ct.startsWith("text/") ||
-    ct === "application/json" ||
-    ct === "application/x-yaml" ||
-    ct === "application/yaml"
-  ) {
-    return "note";
-  }
-  return "file";
 }
 
 function categoryNoun(category: AssetCategory): string {
@@ -68,15 +48,32 @@ export function buildFriendlyAssetTitle(args: {
   shimVersionId?: string | null;
   taskName?: string | null;
   category: AssetCategory;
+  artifactId?: string;
+  s3Key?: string | null;
+  outputs?: unknown;
 }): string {
   const rawSummary = (args.summary ?? "").trim();
-  if (
-    rawSummary.length >= 4 &&
-    rawSummary.length <= 72 &&
-    !/^(job_|art_|req_)/i.test(rawSummary) &&
-    !/^delegated to /i.test(rawSummary)
-  ) {
+  const isGenericSummary =
+    rawSummary.length < 4 ||
+    /^(job_|art_|req_)/i.test(rawSummary) ||
+    /^delegated to /i.test(rawSummary) ||
+    /^delegation completed$/i.test(rawSummary);
+  if (rawSummary && !isGenericSummary && rawSummary.length <= 72) {
     return rawSummary.replace(/[.]+$/, "");
+  }
+  if (args.artifactId && Array.isArray(args.outputs)) {
+    const matched = args.outputs.find(
+      (o): o is Record<string, unknown> =>
+        Boolean(o && typeof o === "object" && (o as Record<string, unknown>).artifact_id === args.artifactId),
+    );
+    if (matched && typeof matched.name === "string" && matched.name.trim()) {
+      const name = matched.name.trim();
+      if (name !== "reply" && name !== "output_1") return name;
+    }
+  }
+  if (args.s3Key && args.s3Key.startsWith("uploads/")) {
+    const base = args.s3Key.split("/").pop()?.trim();
+    if (base) return base;
   }
   const tool = args.shimVersionId ? friendlyShimName(args.shimVersionId) : "";
   const task = args.taskName ? friendlyTaskName(args.taskName) : "";
@@ -101,6 +98,7 @@ export async function loadLibraryAssets(options?: {
     mime_type: string;
     byte_size: string;
     retention_class: string;
+    s3_key: string | null;
     created_at: string | Date;
     shim_version_id: string | null;
     task_name: string | null;
@@ -113,6 +111,7 @@ export async function loadLibraryAssets(options?: {
        a.mime_type,
        a.byte_size::text,
        a.retention_class,
+       a.s3_key,
        a.created_at,
        j.shim_version_id,
        j.task_name,
@@ -140,6 +139,9 @@ export async function loadLibraryAssets(options?: {
         shimVersionId: r.shim_version_id,
         taskName: r.task_name,
         category,
+        artifactId: r.artifact_id,
+        s3Key: r.s3_key,
+        outputs: res.outputs,
       }),
       category,
       mime_type: r.mime_type || "application/octet-stream",

@@ -4,15 +4,15 @@ import crypto from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { ulid } from "ulid";
 import { pool } from "@/aws/db";
+import { logInfo } from "@/core/logger";
 import { assertOperatorAuthorized } from "@/core/operator-auth";
 import {
   republishShimVersion,
   uninstallShimVersion,
   unpublishShimVersion,
 } from "@/runtime/lifecycle";
-import { setShimTierEnabled } from "@/runtime/quarantine";
 import { executeDynamicJsShim, runDirectBuiltInTask } from "@/runtime/runtime";
-import type { PersistedArtifact, ShimManifestShape, ShimTier } from "@/runtime/types";
+import type { PersistedArtifact, ShimManifestShape } from "@/runtime/types";
 import { authorizeAction, type ActionResult } from "./shared";
 
 export interface ShimQuickRunOutput {
@@ -64,6 +64,12 @@ export async function unpublishShimAction(input: {
       reason: input.reason?.trim() || undefined,
     });
     revalidatePath("/");
+    logInfo("admin.shim.mutated", {
+      component: "admin.shims",
+      action: "unpublish",
+      shim: result.shim_version_id,
+      revision: result.revision,
+    });
     return {
       ok: true,
       message: `Unpublished ${result.shim_version_id} (rev ${result.revision}). Bundle & revision history preserved.`,
@@ -91,6 +97,13 @@ export async function republishShimAction(input: {
       reason: input.reason?.trim() || undefined,
     });
     revalidatePath("/");
+    logInfo("admin.shim.mutated", {
+      component: "admin.shims",
+      action: input.targetRevision !== undefined ? "rollback" : "republish",
+      shim: result.shim_version_id,
+      revision: result.revision,
+      ...(input.targetRevision !== undefined ? { target_revision: input.targetRevision } : {}),
+    });
     return {
       ok: true,
       message:
@@ -121,6 +134,13 @@ export async function uninstallShimAction(input: {
       reason: input.reason?.trim() || undefined,
     });
     revalidatePath("/");
+    logInfo("admin.shim.mutated", {
+      component: "admin.shims",
+      action: "uninstall",
+      shim: result.shim_version_id,
+      revision: result.revision,
+      bundle_purged: result.bundle_purged,
+    });
     return {
       ok: true,
       message: `Revoked ${result.shim_version_id} (rev ${result.revision})${result.bundle_purged ? ", bundle purged" : ""}.`,
@@ -131,26 +151,6 @@ export async function uninstallShimAction(input: {
       message: err instanceof Error ? err.message : "Failed to revoke shim.",
     };
   }
-}
-
-export async function toggleShimTierAction(input: {
-  shimVersionId: string;
-  tier: ShimTier;
-  enabled: boolean;
-}): Promise<ActionResult> {
-  return authorizeAction("Failed to update tier setting.", async () => {
-    const res = await setShimTierEnabled({
-      tenantId: "default",
-      shimVersionId: input.shimVersionId.trim(),
-      tier: input.tier,
-      enabled: input.enabled,
-    });
-    revalidatePath("/");
-    return {
-      ok: true,
-      message: res.summary,
-    };
-  });
 }
 
 export async function runShimTaskAction(input: {

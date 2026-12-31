@@ -3,14 +3,15 @@
 // complete_delegation, stale expiry sweeper) and held-job approval workflow.
 import crypto from "node:crypto";
 import { ulid } from "ulid";
-import { backupTaskToS3 } from "@/aws/s3";
 import {
-  buildTieredClientId,
+  backupTaskToS3,
+  getPresignedAssetUrl,
+  isS3BackupConfigured,
+  isValidStagedS3Key,
+} from "@/aws/s3";
+import {
   canClientAcceptDelegation,
-  normalizeClientTier,
   resolveClientRolePolicy,
-  resolveClientTier,
-  type ClientTier,
 } from "@/core/client-roles";
 import { pool } from "@/aws/db";
 import { recordSystemError } from "@/core/error-log";
@@ -20,6 +21,7 @@ import {
   executeBuiltInShim,
   executeDynamicJsShim,
   persistShimArtifact,
+  registerS3Artifact,
 } from "@/runtime/runtime";
 import { validateTaskInputs } from "@/runtime/schema-validator";
 import type { ShimManifestShape } from "@/runtime/types";
@@ -80,7 +82,6 @@ export function buildDelegationAssignment(args: {
   parentJobId?: string;
   fromClientId: string;
   targetClientId: string;
-  targetTier?: ClientTier | null;
   shimVersionId: string;
   taskName: string;
   namespace: string;
@@ -122,7 +123,6 @@ export function buildDelegationAssignment(args: {
     ...(args.parentJobId ? { parent_job_id: args.parentJobId } : {}),
     from_client_id: args.fromClientId,
     target_client_id: args.targetClientId,
-    ...(args.targetTier ? { target_tier: args.targetTier } : {}),
     shim: args.shimVersionId,
     task: args.taskName,
     capability: args.capability,
@@ -192,7 +192,6 @@ export async function handleClientShimSubmit(args: {
       ? inputMap.capability.trim()
       : "prompt";
   const promptText = typeof inputMap.prompt === "string" ? inputMap.prompt : "";
-  const requestedTier = normalizeClientTier(inputMap.target_tier);
   const { actionType, targetAction, actionInputs, executionMode } = resolveDelegationAction(
     capability,
     inputMap,
@@ -201,7 +200,7 @@ export async function handleClientShimSubmit(args: {
 
   if (args.taskName === "delegate_fanout") {
     const rawTargets = Array.isArray(inputMap.targets) ? inputMap.targets : [];
-    const rawUniqueTargets = Array.from(
+    const targets = Array.from(
       new Set(
         rawTargets
           .filter((t): t is string => typeof t === "string")
@@ -209,7 +208,7 @@ export async function handleClientShimSubmit(args: {
           .filter(Boolean),
       ),
     );
-    if (rawUniqueTargets.length === 0) {
+    if (targets.length === 0) {
       return {
         httpStatus: 400,
         responseBody: {
@@ -223,14 +222,6 @@ export async function handleClientShimSubmit(args: {
       };
     }
 
-    const candidateIds = Array.from(
-      new Set(
-        requestedTier
-          ? rawUniqueTargets.flatMap((t) => [t, buildTieredClientId(t, requestedTier)].filter(Boolean))
-          : rawUniqueTargets,
-      ),
-    );
-
     const { rows: targetProfiles } = await pool.query<{
       client_id: string;
       verified_capabilities: string[] | null;
@@ -239,46 +230,12 @@ export async function handleClientShimSubmit(args: {
       `SELECT client_id, verified_capabilities, probe_results_json
        FROM public.client_profiles
        WHERE tenant_id = $1 AND client_id = ANY($2::text[])`,
-      [args.tenantId, candidateIds],
+      [args.tenantId, targets],
     );
     const profileById = new Map(targetProfiles.map((tp) => [tp.client_id, tp]));
 
-    const resolvedTargets: string[] = [];
-    for (const rawTarget of rawUniqueTargets) {
-      let chosenTarget = rawTarget;
-      if (requestedTier) {
-        const directProfile = profileById.get(rawTarget);
-        const directTier = directProfile
-          ? resolveClientTier({ tier: directProfile.probe_results_json?.tier, clientId: rawTarget })
-          : null;
-        const tieredId = buildTieredClientId(rawTarget, requestedTier);
-        if (directTier === requestedTier) {
-          chosenTarget = rawTarget;
-        } else if (tieredId && tieredId !== rawTarget) {
-          chosenTarget = tieredId;
-        }
-        const chosenProfile = profileById.get(chosenTarget);
-        if (chosenProfile) {
-          const chosenTier = resolveClientTier({
-            tier: chosenProfile.probe_results_json?.tier,
-            clientId: chosenTarget,
-          });
-          if (chosenTier !== requestedTier) {
-            return {
-              httpStatus: 400,
-              responseBody: {
-                status: "rejected",
-                error_code: "TARGET_TIER_MISMATCH",
-                error: `Target '${chosenTarget}' is registered as tier '${chosenTier}', not '${requestedTier}'.`,
-                error_hint: `Pick a '${requestedTier}' client or update '${chosenTarget}' in Permissions → Connected assistants & apps.`,
-                repair_hint: { field_path: "target_tier", message: `Target '${chosenTarget}' does not match tier '${requestedTier}'.` },
-              },
-            };
-          }
-        }
-      }
-
-      const tp = profileById.get(chosenTarget);
+    for (const target of targets) {
+      const tp = profileById.get(target);
       if (tp) {
         const policy = resolveClientRolePolicy({
           role: tp.probe_results_json?.role,
@@ -301,12 +258,7 @@ export async function handleClientShimSubmit(args: {
           };
         }
       }
-
-      if (!resolvedTargets.includes(chosenTarget)) {
-        resolvedTargets.push(chosenTarget);
-      }
     }
-    const targets = resolvedTargets;
 
     const parentSummary = `Fanout delegated to ${targets.join(", ")} (${actionDesc})`;
     const parentBackupKey = await backupTaskToS3(args.jobId, {
@@ -315,7 +267,6 @@ export async function handleClientShimSubmit(args: {
       namespace: args.namespace,
       client_id: args.clientId,
       targets,
-      ...(requestedTier ? { target_tier: requestedTier } : {}),
       shim: args.shimVersionId,
       task: args.taskName,
       runtime: "client_shim",
@@ -347,7 +298,6 @@ export async function handleClientShimSubmit(args: {
         JSON.stringify({
           summary: parentSummary,
           targets,
-          ...(requestedTier ? { target_tier: requestedTier } : {}),
           action_type: actionType,
           target_action: targetAction,
           execution_mode: executionMode,
@@ -370,7 +320,6 @@ export async function handleClientShimSubmit(args: {
         namespace: args.namespace,
         client_id: args.clientId,
         target_client_id: target,
-        ...(requestedTier ? { target_tier: requestedTier } : {}),
         shim: args.shimVersionId,
         task: args.taskName,
         runtime: "client_shim",
@@ -404,7 +353,6 @@ export async function handleClientShimSubmit(args: {
           JSON.stringify({
             summary: `Delegated to ${target} (${actionDesc})`,
             parent_job_id: args.jobId,
-            ...(requestedTier ? { target_tier: requestedTier } : {}),
             action_type: actionType,
             target_action: targetAction,
             execution_mode: executionMode,
@@ -415,7 +363,6 @@ export async function handleClientShimSubmit(args: {
       children.push({
         job_id: childJobId,
         target_client_id: target,
-        ...(requestedTier ? { target_tier: requestedTier } : {}),
         state: "delegated",
         s3_backup_key: childBackupKey,
       });
@@ -434,7 +381,6 @@ export async function handleClientShimSubmit(args: {
           attestation: "client_delegated",
           from_client_id: args.clientId,
           targets,
-          ...(requestedTier ? { target_tier: requestedTier } : {}),
           action_type: actionType,
           target_action: targetAction,
           execution_mode: executionMode,
@@ -446,14 +392,10 @@ export async function handleClientShimSubmit(args: {
     };
   }
 
-  const rawTargetClientId =
+  const targetClientId =
     typeof inputMap.target_client_id === "string" && inputMap.target_client_id.trim()
       ? inputMap.target_client_id.trim()
       : "gemini";
-  const tieredId = requestedTier ? buildTieredClientId(rawTargetClientId, requestedTier) : rawTargetClientId;
-  const candidateSingleIds = Array.from(
-    new Set([rawTargetClientId, ...(tieredId ? [tieredId] : [])]),
-  );
 
   const { rows: singleTargetRows } = await pool.query<{
     client_id: string;
@@ -463,43 +405,9 @@ export async function handleClientShimSubmit(args: {
     `SELECT client_id, verified_capabilities, probe_results_json
      FROM public.client_profiles
      WHERE tenant_id = $1 AND client_id = ANY($2::text[])`,
-    [args.tenantId, candidateSingleIds],
+    [args.tenantId, [targetClientId]],
   );
-  const singleProfileById = new Map(singleTargetRows.map((row) => [row.client_id, row]));
-
-  let targetClientId = rawTargetClientId;
-  if (requestedTier) {
-    const rawProfile = singleProfileById.get(rawTargetClientId);
-    const rawTier = rawProfile
-      ? resolveClientTier({ tier: rawProfile.probe_results_json?.tier, clientId: rawTargetClientId })
-      : null;
-    if (rawTier === requestedTier) {
-      targetClientId = rawTargetClientId;
-    } else if (tieredId && tieredId !== rawTargetClientId) {
-      targetClientId = tieredId;
-    }
-    const chosenProfile = singleProfileById.get(targetClientId);
-    if (chosenProfile) {
-      const chosenTier = resolveClientTier({
-        tier: chosenProfile.probe_results_json?.tier,
-        clientId: targetClientId,
-      });
-      if (chosenTier !== requestedTier) {
-        return {
-          httpStatus: 400,
-          responseBody: {
-            status: "rejected",
-            error_code: "TARGET_TIER_MISMATCH",
-            error: `Target '${targetClientId}' is registered as tier '${chosenTier}', not '${requestedTier}'.`,
-            error_hint: `Pick a '${requestedTier}' client or update '${targetClientId}' in Permissions → Connected assistants & apps.`,
-            repair_hint: { field_path: "target_tier", message: `Target '${targetClientId}' does not match tier '${requestedTier}'.` },
-          },
-        };
-      }
-    }
-  }
-
-  const chosenSingleProfile = singleProfileById.get(targetClientId);
+  const chosenSingleProfile = singleTargetRows.find((row) => row.client_id === targetClientId);
   if (chosenSingleProfile) {
     const tp = chosenSingleProfile;
     const policy = resolveClientRolePolicy({
@@ -529,7 +437,6 @@ export async function handleClientShimSubmit(args: {
     jobId: args.jobId,
     fromClientId: args.clientId,
     targetClientId,
-    targetTier: requestedTier,
     shimVersionId: args.shimVersionId,
     taskName: args.taskName,
     namespace: args.namespace,
@@ -549,7 +456,6 @@ export async function handleClientShimSubmit(args: {
     namespace: args.namespace,
     client_id: args.clientId,
     target_client_id: targetClientId,
-    ...(requestedTier ? { target_tier: requestedTier } : {}),
     shim: args.shimVersionId,
     task: args.taskName,
     runtime: "client_shim",
@@ -581,7 +487,6 @@ export async function handleClientShimSubmit(args: {
       JSON.stringify(args.inputRecord),
       JSON.stringify({
         summary: `Delegated to ${targetClientId} (${actionDesc})`,
-        ...(requestedTier ? { target_tier: requestedTier } : {}),
         action_type: actionType,
         target_action: targetAction,
         execution_mode: executionMode,
@@ -602,7 +507,6 @@ export async function handleClientShimSubmit(args: {
         attestation: "client_delegated",
         from_client_id: args.clientId,
         target_client_id: targetClientId,
-        ...(requestedTier ? { target_tier: requestedTier } : {}),
         action_type: actionType,
         target_action: targetAction,
         execution_mode: executionMode,
@@ -669,7 +573,7 @@ export async function handleCompleteDelegation(args: {
     summary: string;
     outputs: Array<{
       name: string;
-      mode: "inline" | "inline_base64";
+      mode: "inline" | "inline_base64" | "s3_key" | "artifact_id";
       mime_type: string;
       value: string;
     }>;
@@ -723,8 +627,119 @@ export async function handleCompleteDelegation(args: {
   const finalState = outcome === "succeeded" ? "succeeded" : "failed";
   const missingInputs = p.missing_inputs;
 
-  const savedOutputs = [];
+  const savedOutputs: Array<{
+    artifact_id: string;
+    name: string;
+    mime_type: string;
+    byte_size: number;
+    sha256: string;
+    download_url: string;
+    s3_backup_key: string | null;
+  }> = [];
+  const responseOutputs: Array<{
+    artifact_id: string;
+    name: string;
+    mime_type: string;
+    byte_size: number;
+    sha256: string;
+    download_url: string;
+    s3_backup_key: string | null;
+    s3_download_url?: string;
+  }> = [];
   for (const out of p.outputs) {
+    if (out.mode === "s3_key") {
+      const s3Key = out.value.trim();
+      const saved = await registerS3Artifact({
+        tenantId: job.tenant_id,
+        namespace: job.namespace,
+        jobId: job.job_id,
+        name: out.name,
+        s3Key,
+        contentType: out.mime_type,
+        attestation: "client_delegated",
+        includePresignedUrl: true,
+      });
+      if (!saved) {
+        return {
+          httpStatus: 400,
+          responseBody: {
+            status: "error",
+            error: `Invalid or missing S3 object for output '${out.name}': ${s3Key}`,
+          },
+        };
+      }
+      const meta = {
+        artifact_id: saved.artifact_id,
+        name: saved.name,
+        mime_type: saved.mime_type,
+        byte_size: saved.byte_size,
+        sha256: saved.sha256,
+        download_url: saved.download_url,
+        s3_backup_key: saved.s3_backup_key,
+      };
+      savedOutputs.push(meta);
+      responseOutputs.push({
+        ...meta,
+        ...(saved.presigned_url ? { s3_download_url: saved.presigned_url } : {}),
+      });
+      continue;
+    }
+
+    if (out.mode === "artifact_id") {
+      const artId = out.value.trim();
+      const { rows: artRows } = await pool.query<{
+        artifact_id: string;
+        sha256: string;
+        mime_type: string;
+        byte_size: string;
+        s3_key: string | null;
+        s3_backup_key: string | null;
+        source_job_id: string | null;
+      }>(
+        `SELECT artifact_id, sha256, mime_type, byte_size::text, s3_key, s3_backup_key, source_job_id
+         FROM public.artifacts
+         WHERE artifact_id = $1 AND tenant_id = $2`,
+        [artId, job.tenant_id],
+      );
+      const art = artRows[0];
+      if (!art) {
+        return {
+          httpStatus: 400,
+          responseBody: {
+            status: "error",
+            error: `Unknown artifact_id for output '${out.name}': ${artId}`,
+          },
+        };
+      }
+      if (!art.source_job_id) {
+        await pool.query(
+          `UPDATE public.artifacts SET source_job_id = $3 WHERE artifact_id = $1 AND tenant_id = $2`,
+          [art.artifact_id, job.tenant_id, job.job_id],
+        );
+      }
+      const resolvedKey =
+        art.s3_backup_key || (art.s3_key && isValidStagedS3Key(art.s3_key) ? art.s3_key : null);
+      const s3Url =
+        resolvedKey && isS3BackupConfigured()
+          ? await getPresignedAssetUrl(resolvedKey, 3600)
+          : null;
+      const meta = {
+        artifact_id: art.artifact_id,
+        name: out.name,
+        mime_type: art.mime_type,
+        byte_size: Number(art.byte_size ?? "0"),
+        sha256: art.sha256,
+        download_url: `/api/artifacts/${art.artifact_id}/download`,
+        s3_backup_key: resolvedKey,
+      };
+      savedOutputs.push(meta);
+      responseOutputs.push({
+        ...meta,
+        ...(s3Url ? { s3_download_url: s3Url } : {}),
+      });
+      continue;
+    }
+
     const bytes =
       out.mode === "inline_base64"
         ? Buffer.from(out.value, "base64")
@@ -746,7 +761,7 @@ export async function handleCompleteDelegation(args: {
         attestation: "client_delegated",
       },
     });
-    savedOutputs.push({
+    const meta = {
       artifact_id: saved.artifact_id,
       name: saved.name,
       mime_type: saved.mime_type,
@@ -754,8 +769,13 @@ export async function handleCompleteDelegation(args: {
       sha256: saved.sha256,
       download_url: saved.download_url,
       s3_backup_key: saved.s3_backup_key,
-    });
+    };
+    savedOutputs.push(meta);
+    responseOutputs.push(meta);
   }
+
+  const primaryOutput =
+    savedOutputs.find((o) => !o.mime_type.toLowerCase().startsWith("text/plain")) ?? savedOutputs[0];
 
   const completedBackupKey = await backupTaskToS3(job.job_id, {
     job_id: job.job_id,
@@ -786,6 +806,12 @@ export async function handleCompleteDelegation(args: {
         outcome,
         ...(missingInputs ? { missing_inputs: missingInputs } : {}),
         completed_by: args.clientId,
+        ...(primaryOutput
+          ? {
+              artifact_id: primaryOutput.artifact_id,
+              download_url: primaryOutput.download_url,
+            }
+          : {}),
         outputs: savedOutputs,
       }),
     ],
@@ -825,7 +851,13 @@ export async function handleCompleteDelegation(args: {
         completed_by: args.clientId,
         s3_backup_key: completedBackupKey,
         summary: p.summary,
-        outputs: savedOutputs,
+        ...(primaryOutput
+          ? {
+              artifact_id: primaryOutput.artifact_id,
+              download_url: primaryOutput.download_url,
+            }
+          : {}),
+        outputs: responseOutputs,
       },
     },
   };
@@ -843,7 +875,7 @@ export async function expireStaleDelegations(
          updated_at = now()
      WHERE tenant_id = $1
        AND state = 'delegated'
-       AND updated_at < now() - make_interval(hours => $3::double precision)
+       AND updated_at < now() - ($3::double precision * interval '1 hour')
      RETURNING job_id, parent_job_id`,
     [
       tenantId,

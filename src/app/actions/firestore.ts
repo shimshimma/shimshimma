@@ -7,7 +7,7 @@ import { isUsingAiStudioStore } from "@/aws/db";
 import { invalidatePermissionsCache } from "@/mcp/permissions-store";
 import { authorizeAction, type ActionResult } from "./shared";
 
-const VALID_ROLES = ["anonymous", "viewer", "free", "paid", "protected", "admin"] as const;
+const VALID_ROLES = ["anonymous", "viewer", "member", "protected", "admin"] as const;
 const VALID_JOB_STATES = [
   "queued",
   "leased",
@@ -26,7 +26,6 @@ const RestoreSnapshotSchema = z.object({
         clientId: z.string().trim().min(1).max(64),
         displayName: z.string().trim().min(1).max(100),
         role: z.enum(["consumer", "provider", "both"]),
-        tier: z.enum(["free", "paid"]),
       }),
     )
     .max(50)
@@ -37,7 +36,6 @@ const RestoreSnapshotSchema = z.object({
         shimName: z.string().trim().min(1).max(80),
         accessClass: z.enum(["open", "protected", "disabled"]),
         minRole: z.enum(VALID_ROLES),
-        paidMinRole: z.enum(VALID_ROLES),
         allowAnonymous: z.boolean(),
       }),
     )

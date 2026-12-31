@@ -11,7 +11,7 @@
     "strategy": "js_ready_hook",
     "smoke_task": "echo",
     "smoke_params": { "text": "ping" },
-    "notes": "Runs ready(ctx) before publishing and before the first task."
+    "notes": "Runs ready(ctx) before publishing and before the first task. Use ctx.logger.{trace,debug,info,warn,error}(msg, fields) for structured CloudWatch logs (never log raw secrets)."
   },
   "network": [],
   "secrets": [],
@@ -32,6 +32,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 4000,
+            "default": "hello shimshimma",
             "description": "Text to return in uppercase (1 to 4,000 characters)."
           }
         }

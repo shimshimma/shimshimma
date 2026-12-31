@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
+import { clearRecentLogEventsForTest, getRecentLogEvents } from "@/core/logger";
 import {
   runJsShimInAmplify,
   runJsShimReadyCheck,
   validateShimNetworkPolicy,
   validateShimSecretsPolicy,
 } from "@/runtime/js-runner";
+import { evaluateShimReadiness } from "@/runtime/readiness";
 
 describe("js-shim-runner", () => {
   it("enforces secret denylist and naming policy", () => {
@@ -105,5 +109,81 @@ describe("js-shim-runner", () => {
     });
     assert.equal(res.status, "failed");
     assert.match(res.error ?? "", /OUTPUT_LIMIT/);
+  });
+
+  it("supports multi-level ctx.logger, scrubs secrets, and passes template shim", async () => {
+    const prevLevel = process.env.LOG_LEVEL;
+    const prevSecret = process.env.DEMO_CUSTOM_KEY;
+    process.env.LOG_LEVEL = "trace";
+    process.env.DEMO_CUSTOM_KEY = "super_secret_shim_val_99";
+    clearRecentLogEventsForTest();
+    try {
+      const sourceCode = `
+        export async function ready(ctx) {
+          ctx.logger.debug("ready debug", { ok: true });
+          return { ready: true, summary: "ok", checks: [] };
+        }
+        export async function run(input, ctx) {
+          ctx.logger.trace("trace step", { s: 1 });
+          ctx.logger.debug("debug key", { leaked: ctx.secrets.DEMO_CUSTOM_KEY });
+          ctx.logger.info("info msg", { task: input.task });
+          ctx.logger.warn("warn msg");
+          ctx.logger.error("error msg");
+          console.debug("console debug");
+          const protoIsNull = Object.getPrototypeOf(ctx.logger) === null;
+          const frozen = Object.isFrozen(ctx.logger);
+          return {
+            status: "succeeded",
+            summary: "ok",
+            outputs: [{ name: "meta.json", inline_value: { protoIsNull, frozen } }],
+          };
+        }
+      `;
+      const runRes = await runJsShimInAmplify({
+        shimVersionId: "log-test@1.0.0",
+        sourceCode,
+        entrypoint: "index.mjs",
+        manifest: { network: [], secrets: ["DEMO_CUSTOM_KEY"] },
+        task: "check",
+        params: {},
+      });
+      assert.equal(runRes.status, "succeeded");
+      assert.deepEqual(JSON.parse(JSON.stringify(runRes.outputs[0]?.inline_value)), {
+        protoIsNull: true,
+        frozen: true,
+      });
+      assert.ok(runRes.logs.some((l) => l.startsWith("[trace]")));
+      assert.ok(runRes.logs.some((l) => l.startsWith("[debug]") && l.includes("[redacted]")));
+      assert.ok(runRes.logs.some((l) => l.startsWith("[info]")));
+      assert.ok(runRes.logs.some((l) => l.startsWith("[warn]")));
+      assert.ok(runRes.logs.some((l) => l.startsWith("[error]")));
+      assert.ok(runRes.logs.every((l) => !l.includes("super_secret_shim_val_99")));
+
+      const hostLogs = getRecentLogEvents({ limit: 30 }).filter((e) => e.event === "shim.js.log");
+      assert.ok(hostLogs.length >= 5);
+      assert.ok(hostLogs.every((e) => !JSON.stringify(e).includes("super_secret_shim_val_99")));
+
+      const tplDir = path.join(process.cwd(), "shims", "template");
+      const tplManifest = JSON.parse(fs.readFileSync(path.join(tplDir, "shim.json"), "utf-8")) as Record<string, unknown>;
+      const tplSource = fs.readFileSync(path.join(tplDir, "index.mjs"), "utf-8");
+      const readyReport = await evaluateShimReadiness({
+        shimVersionId: "example-mjs-shim@1.0.0",
+        shimName: "example-mjs-shim",
+        manifest: tplManifest,
+        entrypoint: "index.mjs",
+        sourceCode: tplSource,
+      });
+      assert.equal(readyReport.ready, true);
+      const logCheck = readyReport.checks.find((c) => c.name === "logging_observability");
+      assert.ok(logCheck);
+      assert.equal(logCheck.ok, true);
+      assert.match(logCheck.detail ?? "", /ctx\.logger/);
+    } finally {
+      if (prevLevel === undefined) delete process.env.LOG_LEVEL;
+      else process.env.LOG_LEVEL = prevLevel;
+      if (prevSecret === undefined) delete process.env.DEMO_CUSTOM_KEY;
+      else process.env.DEMO_CUSTOM_KEY = prevSecret;
+      clearRecentLogEventsForTest();
+    }
   });
 });

@@ -2,6 +2,7 @@
 // Server-side YouTube Data API v3 client using Amplify Gen 3 OAuth secrets
 // (YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN).
 import crypto from "node:crypto";
+import { logInfo } from "@/core/logger";
 
 const YT_API = "https://www.googleapis.com/youtube/v3";
 const YT_UPLOAD_API = "https://www.googleapis.com/upload/youtube/v3";
@@ -291,6 +292,12 @@ export async function uploadYouTubeVideo(args: {
     status?: { privacyStatus?: string };
   };
   const videoId = uploaded.id;
+  logInfo("engine.youtube.upload_complete", {
+    component: "engine.youtube",
+    video_id: videoId,
+    privacy_status: uploaded.status?.privacyStatus ?? privacyStatus,
+    bytes: args.bytes.length,
+  });
   return {
     dry_run: false,
     video_id: videoId,

@@ -2,6 +2,7 @@
 // First-run readiness verification engine for all ShimShimma shims (built-in
 // aws_bridge registry shims, delegate client_shim, and dynamic JS/MJS shims).
 import { buildAmplifyVarCommand } from "@/core/app-config";
+import { logInfo, logWarn } from "@/core/logger";
 import { pool } from "@/aws/db";
 import {
   isJsShimEntrypoint,
@@ -11,9 +12,8 @@ import {
   validateShimSecretsPolicy,
 } from "@/runtime/js-runner";
 import { buildSecretsAudit, type ShimManifestLike } from "@/runtime/hash";
-import { parseShimTiers } from "@/runtime/tiers";
 import { getBuiltInShim, listBuiltInShimNames } from "@/runtime/registry";
-import type { ShimQuarantineInfo, ShimTiersMap } from "@/runtime/types";
+import type { ShimQuarantineInfo } from "@/runtime/types";
 
 export type ShimReadinessState =
   | "ready"
@@ -40,7 +40,6 @@ export interface ShimReadinessReport {
   missing_secrets: string[];
   setup_commands: string[];
   quarantine?: ShimQuarantineInfo;
-  tiers?: ShimTiersMap;
 }
 
 interface ReadinessManifest extends ShimManifestLike {
@@ -78,13 +77,34 @@ export async function evaluateShimReadiness(args: {
       buildAmplifyVarCommand(name, { secret: true, env: "preview" }),
       buildAmplifyVarCommand(name, { secret: true, env: "production" }),
     ]);
+    const duration_ms = Math.max(0, Date.now() - started);
+    if (state === "ready") {
+      logInfo("shim.readiness.evaluated", {
+        component: "shim.readiness",
+        shim: args.shimVersionId,
+        runtime,
+        status: state,
+        duration_ms,
+        checks: checks.length,
+      });
+    } else {
+      logWarn("shim.readiness.evaluated", {
+        component: "shim.readiness",
+        shim: args.shimVersionId,
+        runtime,
+        status: state,
+        duration_ms,
+        missing_secrets: missing,
+        summary: summary.slice(0, 160),
+      });
+    }
     return {
       shim_version_id: args.shimVersionId,
       ready: state === "ready",
       state,
       summary: summary.slice(0, 280),
       checked_at: checkedAt,
-      duration_ms: Math.max(0, Date.now() - started),
+      duration_ms,
       checks,
       missing_secrets: missing,
       setup_commands: setupCommands,
@@ -207,6 +227,22 @@ export async function evaluateShimReadiness(args: {
     return finalize("failed", "Shim manifest declares blocked or invalid network hosts.");
   }
 
+  // Non-blocking observability hint encouraging structured ctx.logger usage.
+  const hasStructuredLogger = /\bctx\s*\?\.\s*logger\b|\bctx\.logger\./.test(args.sourceCode);
+  const hasBasicLogging =
+    /\bctx\s*\?\.\s*log\b|\bctx\.log\b|\bconsole\.(log|info|warn|error|debug|trace)\b/.test(
+      args.sourceCode,
+    );
+  checks.push({
+    name: "logging_observability",
+    ok: true,
+    detail: hasStructuredLogger
+      ? "Uses structured multi-level ctx.logger.* (forwarded to run logs & CloudWatch)."
+      : hasBasicLogging
+        ? "Uses basic logging. Tip: upgrade to ctx.logger.debug/info/warn/error(msg, fields) for structured CloudWatch log levels."
+        : "No logging calls detected. Tip: add ctx.logger.info/warn/error(msg, { ... }) in ready(ctx) and run(input, ctx) for run logs and CloudWatch observability.",
+  });
+
   // Compile + execute optional ready(ctx) hook inside node:vm
   const readyRes = await runJsShimReadyCheck({
     shimVersionId: args.shimVersionId,
@@ -275,6 +311,7 @@ export async function evaluateShimReadiness(args: {
         ? args.manifest.readiness.smoke_params
         : {};
     const smokeRes = await runJsShimInAmplify({
+      shimVersionId: args.shimVersionId,
       sourceCode: args.sourceCode,
       entrypoint: args.entrypoint!,
       manifest: args.manifest,
@@ -308,43 +345,8 @@ export async function persistShimReadiness(
   opts?: { clearExpiredTiers?: boolean; clearAllQuarantines?: boolean },
 ): Promise<void> {
   let finalReport: ShimReadinessReport = report;
-
-  if (!report.tiers) {
-    try {
-      const existing = await pool.query<{
-        shim_name: string;
-        manifest_json: { cost_class?: string } | null;
-        readiness_status: string | null;
-        readiness_report_json: Record<string, unknown> | null;
-      }>(
-        `SELECT shim_name, manifest_json, readiness_status, readiness_report_json
-         FROM public.shim_versions
-         WHERE tenant_id = $1 AND shim_version_id = $2
-         LIMIT 1`,
-        [tenantId, shimVersionId],
-      );
-      const row = existing.rows[0];
-      if (row) {
-        const defaultPaidEnabled =
-          process.env.SHIM_PAID_TIER_DEFAULT?.trim().toLowerCase() !== "disabled";
-        const parsed = parseShimTiers(
-          row.shim_name,
-          row.readiness_status,
-          row.readiness_report_json,
-          { costClass: row.manifest_json?.cost_class, defaultPaidEnabled },
-        );
-        // When clearing expired tiers (3h auto-recheck) or running a manual Test,
-        // keep user `enabled` toggles intact. Expired quarantines are already cleared
-        // by parseShimTiers(nowMs).
-        if (opts?.clearAllQuarantines) {
-          parsed.free = { ...parsed.free, quarantined: false, quarantine: null };
-          parsed.paid = { ...parsed.paid, quarantined: false, quarantine: null };
-        }
-        finalReport = { ...report, tiers: parsed };
-      }
-    } catch {
-      // Fall back to writing report directly if lookup fails
-    }
+  if (opts?.clearAllQuarantines && finalReport.quarantine) {
+    finalReport = { ...finalReport, quarantine: undefined };
   }
 
   await pool.query(

@@ -2,6 +2,7 @@
 // Authoritative registry of all built-in (aws_bridge) shims executed inside Amplify Gen 3.
 import { amplifyKnowledgeBaseShim } from "@/runtime/builtins/amplify-knowledge-base";
 import { bedrockShim } from "@/runtime/builtins/bedrock";
+import { cloudflareAiShim } from "@/runtime/builtins/cloudflare-ai";
 import { openRouterShim } from "@/runtime/builtins/openrouter";
 import { playwrightShim } from "@/runtime/builtins/playwright";
 import { pollyShim } from "@/runtime/builtins/polly";
@@ -11,6 +12,7 @@ import type { BuiltInShimDefinition } from "@/runtime/types";
 const BUILTIN_SHIMS: readonly BuiltInShimDefinition[] = [
   amplifyKnowledgeBaseShim,
   bedrockShim,
+  cloudflareAiShim,
   openRouterShim,
   playwrightShim,
   pollyShim,

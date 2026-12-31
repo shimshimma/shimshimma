@@ -37,20 +37,20 @@ OAuth on `/api/mcp` is optional and controlled via three environment variables (
 | --- | --- | --- |
 | `MCP_OAUTH_ENABLED` | `true` in `amplify` mode; `false` in `aistudio` mode unless `MCP_OAUTH_SECRET` is set | When `false`, all OAuth 2.1 metadata and token endpoints (`/.well-known/oauth-*`, `/api/mcp/oauth/*`) return HTTP `404` (`oauth_disabled`), and `/api/mcp` omits `WWW-Authenticate` OAuth headers. |
 | `MCP_REQUIRE_AUTH` | `true` in `amplify` mode; `false` in `aistudio` mode unless `MCP_OAUTH_SECRET` or `MCP_BEARER_TOKEN` is set | When `false`, unauthenticated `/api/mcp` requests run directly under `MCP_UNAUTHENTICATED_ROLE` without OAuth or Bearer tokens. Explicit `Authorization` headers are **always** validated strictly and never silently downgraded. |
-| `MCP_UNAUTHENTICATED_ROLE` | `admin` in `aistudio` mode; `free` in `amplify` mode | Effective MCP role (`viewer`, `free`, `paid`, `protected`, or `admin`) granted to unauthenticated requests when `MCP_REQUIRE_AUTH=false`. |
+| `MCP_UNAUTHENTICATED_ROLE` | `admin` in `aistudio` mode; `member` in `amplify` mode | Effective MCP role (`viewer`, `member`, `protected`, or `admin`) granted to unauthenticated requests when `MCP_REQUIRE_AUTH=false`. |
 
 ## Database Schema & Migrations (Amplify / Postgres Mode)
 
-All Postgres schema and baseline seeds live in a single flattened v1 migration: [`migrations/20261227000000_init_shimshimma.sql`](../migrations/20261227000000_init_shimshimma.sql) (**14 `public` tables**, every table with `ENABLE ROW LEVEL SECURITY`, **8 active v2.0 shims** including `claymation@1.0.0`'s `shim_bundles` row, **7 default principal rules**, and **15 initial OAuth redirect origins**):
+All Postgres schema and baseline seeds start in [`migrations/20261227000000_init_shimshimma.sql`](../migrations/20261227000000_init_shimshimma.sql) (every `public` table with `ENABLE ROW LEVEL SECURITY`), followed by later immutable timestamped migrations including [`migrations/20261230050500_set_default_oauth_origins.sql`](../migrations/20261230050500_set_default_oauth_origins.sql) (setting the **6 default OAuth redirect origins**) and [`migrations/20261231010000_aliases_drop_tiers_and_spend.sql`](../migrations/20261231010000_aliases_drop_tiers_and_spend.sql) (adding `oauth_clients.alias`, dropping `spend_ledger` / `jobs.spend_entry_id` / `shim_permissions.paid_min_role`, and migrating `free`/`paid` roles to `member`):
 
-### Core Tables (10)
-`client_profiles`, `shim_versions`, `shim_bundles`, `shim_revisions`, `jobs`, `artifacts`, `artifact_blobs`, `kb_documents`, `spend_ledger`, `idempotency_responses`.
+### Core Tables (9)
+`client_profiles`, `shim_versions`, `shim_bundles`, `shim_revisions`, `jobs`, `artifacts`, `artifact_blobs`, `kb_documents`, `idempotency_responses`.
 
 ### Permissions & OAuth Tables (4)
-- `shim_permissions` — per-shim `access_class`, `min_role`, `paid_min_role`, `allow_anonymous`, `required_scopes`.
+- `shim_permissions` — per-shim `access_class`, `min_role`, `allow_anonymous`, `required_scopes`.
 - `oauth_principals` — `email`, `sub`, `group`, `default`, and `anonymous` rules.
-- `oauth_clients` — `enabled`, `max_role`, `allowed_scopes`.
-- `oauth_settings` — `allowed_redirect_origins`, `scopes_supported`, `default_client_id`, token TTLs.
+- `oauth_clients` — `alias`, `enabled`, `max_role`, `allowed_scopes`.
+- `oauth_settings` — `allowed_redirect_origins`, `scopes_supported`, token TTLs.
 
 ### Migration Rules
 - Filenames MUST match `<14-digit UTC timestamp>_<description>.sql` (lowercase letters, digits, underscores).

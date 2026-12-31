@@ -16,7 +16,7 @@
   "client_protocol": {
     "discovery": {
       "mcp_tools": ["list_tasks", "get_task", "list_tools", "submit_task", "complete_task", "get_result"],
-      "registration_note": "Clients connect via Remote MCP (/api/mcp) with OAuth 2.1 + PKCE (and optional Amazon Cognito RBAC). Roles ('consumer', 'provider', or 'both') and tiers ('free' or 'paid') are managed in Postgres and Settings & status."
+      "registration_note": "Clients connect via Remote MCP (/api/mcp) with OAuth 2.1 + PKCE (and optional Amazon Cognito RBAC). Each registration gets a memorable two-word alias (e.g. gemini-fuzzy-ferret) and roles ('consumer', 'provider', or 'both') are managed in Postgres and Settings."
     },
     "startup_check_flow": [
       "1. When invoked simply as 'shimshimma' with no specific task, FIRST call MCP list_tasks to check pending delegated tasks assigned to your client.",
@@ -31,7 +31,7 @@
     },
     "sender_flow": [
       "1. Confirm the target_client_id (e.g. 'muse', 'gemini', 'quick', 'codex'). Individual remote skill or AWS Quick flow names do not need to appear in list_tools.",
-      "2. Call MCP submit_task for delegate@1.0.0 task 'delegate_task' (or 'delegate_fanout') with target_client_id, optional target_tier ('free' or 'paid'), capability ('skill', 'flow', 'tool', or 'text_prompt'), prompt, and optional action_type, target_action, action_inputs, and execution_mode ('passthrough' for remote skills/flows).",
+      "2. Call MCP submit_task for delegate@1.0.0 task 'delegate_task' (or 'delegate_fanout') with target_client_id (a specific aliased client or family like 'gemini'), capability ('skill', 'flow', 'tool', or 'text_prompt'), prompt, and optional action_type, target_action, action_inputs, and execution_mode ('passthrough' for remote skills/flows).",
       "3. ShimShimma records the delegated job (and child jobs for fanout) and returns the job_id.",
       "4. Later, call MCP get_result({ job_id }) to fetch the completion result and S3 download links."
     ],
@@ -81,20 +81,16 @@
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["target_client_id", "capability", "prompt"],
+        "required": ["target_client_id", "prompt"],
         "properties": {
           "target_client_id": {
             "type": "string",
-            "description": "Target chat ID (e.g. 'gemini', 'gemini-paid', 'muse', 'quick', 'codex', 'claude')."
-          },
-          "target_tier": {
-            "type": "string",
-            "enum": ["free", "paid"],
-            "description": "Optional client tier ('free' or 'paid') to route to the matching tier variant (e.g. 'gemini' vs 'gemini-paid')."
+            "description": "Target chat ID or family (e.g. 'gemini', 'gemini-fuzzy-ferret', 'muse', 'quick', 'codex', 'claude')."
           },
           "capability": {
             "type": "string",
-            "description": "Kind of work requested (e.g. 'skill', 'flow', 'tool', 'text_prompt', 'image_generation', 'code')."
+            "default": "prompt",
+            "description": "Kind of work requested (default: 'prompt')."
           },
           "prompt": {
             "type": "string",
@@ -140,22 +136,18 @@
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["targets", "capability", "prompt"],
+        "required": ["targets", "prompt"],
         "properties": {
           "targets": {
             "type": "array",
             "minItems": 1,
             "items": { "type": "string" },
-            "description": "List of target chat IDs (e.g. ['gemini', 'muse', 'claude'])."
-          },
-          "target_tier": {
-            "type": "string",
-            "enum": ["free", "paid"],
-            "description": "Optional client tier ('free' or 'paid') to route to the matching tier variant (e.g. 'gemini' vs 'gemini-paid')."
+            "description": "List of target chat IDs or families (e.g. ['gemini', 'muse', 'claude'])."
           },
           "capability": {
             "type": "string",
-            "description": "Kind of work requested from each chat (e.g. 'skill', 'flow', 'tool', 'text_prompt', 'image_generation', 'code')."
+            "default": "prompt",
+            "description": "Kind of work requested from each chat (default: 'prompt')."
           },
           "prompt": {
             "type": "string",

@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { cookies, headers } from "next/headers";
 import { isAiStudioMode } from "@/core/app-config";
+import { logInfo, logWarn } from "@/core/logger";
 import {
   checkLoginRateLimit,
   clearLoginFailures,
@@ -76,6 +77,7 @@ export async function signInOperatorAction(input: {
 
   if (!verifyOperatorCredentials(username, password)) {
     const recorded = recordLoginFailure(limitKey);
+    logWarn("admin.auth.signin_failed", { component: "admin.auth", username, locked: recorded.locked });
     if (recorded.locked) {
       return {
         ok: false,
@@ -106,6 +108,7 @@ export async function signInOperatorAction(input: {
     };
   }
   await setOperatorSessionCookie(token);
+  logInfo("admin.auth.signin", { component: "admin.auth", username, method: "password" });
   revalidatePath("/");
   return {
     ok: true,
@@ -169,6 +172,7 @@ export async function changeOperatorPasswordAction(input: {
     };
   }
   await setOperatorSessionCookie(token);
+  logInfo("admin.auth.signin", { component: "admin.auth", username, method: "password" });
   revalidatePath("/");
   return {
     ok: true,

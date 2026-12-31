@@ -1,6 +1,11 @@
 // lib/ui-labels.ts
 // Plain-English display names, operational tool descriptions, canonical companion list,
 // and formatting helpers so screens read clearly without exposing raw internal enums.
+import { parseAliasedClientId } from "@/core/client-alias";
+
+export function normalizeShimSlug(shimNameOrId: string): string {
+  return shimNameOrId.split("@")[0]?.trim().toLowerCase() ?? "";
+}
 
 export interface CompanionOption {
   id: string;
@@ -23,28 +28,18 @@ export const INITIAL_CONNECTION_PRESETS: readonly ConnectionOriginPreset[] = [
 ] as const;
 
 export const INITIAL_CONNECTION_ORIGINS: readonly string[] = [
-  "https://amazon.com",
-  "https://console.aws.amazon.com",
-  "https://muse.amazon.com",
-  "https://muse.ai",
-  "https://gemini.google.com",
-  "https://aistudio.google.com",
-  "https://quicksight.aws.amazon.com",
-  "https://quick.aws.amazon.com",
+  "https://agent.meta.ai",
   "https://claude.ai",
-  "https://claude.com",
-  "https://chatgpt.com",
-  "https://chat.openai.com",
-  "https://copilot.microsoft.com",
-  "http://localhost",
-  "http://127.0.0.1",
+  "https://oauth-redirect.googleusercontent.com",
+  "https://oauth-redirect-sandbox.googleusercontent.com",
+  "https://oauth-redirect-test.googleusercontent.com",
+  "https://quick.aws.com",
 ] as const;
 
 export const CANONICAL_COMPANIONS: readonly CompanionOption[] = [
   { id: "amazon", label: "Amazon" },
   { id: "muse", label: "Muse" },
   { id: "gemini", label: "Gemini" },
-  { id: "gemini-paid", label: "Gemini (Paid)" },
   { id: "quick", label: "AWS Quick" },
   { id: "claude", label: "Claude" },
   { id: "chatgpt", label: "ChatGPT" },
@@ -95,6 +90,10 @@ const SHIM_CATEGORY_MAP: Record<string, ShimCategoryId> = {
   polly: "documents_media",
   "youtube-upload": "documents_media",
   bedrock: "ai_routing",
+  "cloudflare-ai": "ai_routing",
+  "cloudflare-workers": "ai_routing",
+  cloudflare: "ai_routing",
+  "workers-ai": "ai_routing",
   openrouter: "ai_routing",
   delegate: "ai_routing",
   // Legacy slug fallbacks
@@ -118,84 +117,92 @@ export function friendlyShimCategoryLabel(shimNameOrId: string): string {
 
 export const FRIENDLY_SHIM_NAMES: Record<string, string> = {
   "amplify-knowledge-base": "Amplify Knowledge Base",
-  bedrock: "Bedrock",
-  claymation: "Claymation",
+  bedrock: "Amazon Bedrock",
+  "cloudflare-ai": "Cloudflare AI",
+  "cloudflare-workers": "Cloudflare AI",
+  cloudflare: "Cloudflare AI",
+  "workers-ai": "Cloudflare AI",
+  claymation: "Claymation 3D",
   delegate: "Delegate",
+  "example-mjs-shim": "Starter Template",
+  template: "Starter Template",
   openrouter: "OpenRouter",
   playwright: "Playwright",
-  polly: "Polly",
-  "youtube-upload": "YouTube Upload",
+  polly: "Amazon Polly",
+  "youtube-upload": "YouTube",
   // Legacy slug fallbacks for historical job/artifact rows
-  "bedrock-model-tester": "Bedrock",
+  "bedrock-model-tester": "Amazon Bedrock",
   "amplify-kb": "Amplify Knowledge Base",
   notes: "Amplify Knowledge Base",
   "playwright-recorder": "Playwright",
-  "polly-tts": "Polly",
-  youtube: "YouTube Upload",
+  "polly-tts": "Amazon Polly",
+  youtube: "YouTube",
 };
 
 export const FRIENDLY_SHIM_DESCRIPTIONS: Record<string, string> = {
-  "amplify-knowledge-base": "Shared searchable knowledge base that all your connected chats can read and update.",
-  bedrock: "Ask Amazon Bedrock models a question or compare their answers side by side.",
-  claymation: "Turn a picture and animation note into an interactive 3D stop-motion claymation model using OpenRouter and fournarin/claymation.",
-  delegate: "Pass a prompt, skill, or AWS Quick flow straight to another connected chat.",
-  openrouter: "Try and compare replies from hundreds of AI models with one key.",
-  playwright: "Open a webpage, run interactive steps, and record a smooth video.",
-  polly: "Turn written text into natural spoken MP3 audio with Amazon Polly.",
-  "youtube-upload": "Check your YouTube channel, list videos, upload new ones, or edit metadata.",
+  "amplify-knowledge-base": "Shared searchable notes and docs.",
+  bedrock: "Ask or compare AWS Bedrock models.",
+  "cloudflare-workers": "Run Cloudflare Workers AI models.",
+  cloudflare: "Run Cloudflare Workers AI models.",
+  "cloudflare-ai": "Run Cloudflare Workers AI models.",
+  "workers-ai": "Run Cloudflare Workers AI models.",
+  claymation: "Generate interactive 3D claymation models.",
+  delegate: "Hand off tasks to another assistant.",
+  "example-mjs-shim": "Minimal JS shim starter.",
+  template: "Minimal JS shim starter.",
+  openrouter: "Ask or compare OpenRouter models.",
+  playwright: "Record a webpage as video.",
+  polly: "Turn text into MP3 speech.",
+  "youtube-upload": "Manage and upload YouTube videos.",
   // Legacy slug fallbacks for historical job/artifact rows
-  "bedrock-model-tester": "Ask Amazon Bedrock models a question or compare their answers side by side.",
-  "amplify-kb": "Shared searchable knowledge base that all your connected chats can read and update.",
-  notes: "Shared searchable knowledge base that all your connected chats can read and update.",
-  "playwright-recorder": "Open a webpage, run interactive steps, and record a smooth video.",
-  "polly-tts": "Turn written text into natural spoken MP3 audio with Amazon Polly.",
-  youtube: "Check your YouTube channel, list videos, upload new ones, or edit metadata.",
+  "bedrock-model-tester": "Ask or compare AWS Bedrock models.",
+  "amplify-kb": "Shared searchable notes and docs.",
+  notes: "Shared searchable notes and docs.",
+  "playwright-recorder": "Record a webpage as video.",
+  "polly-tts": "Turn text into MP3 speech.",
+  youtube: "Manage and upload YouTube videos.",
 };
 
 const FRIENDLY_TASK_NAMES: Record<string, string> = {
-  delegate_task: "Hand off a task",
-  delegate_fanout: "Ask multiple chats",
-  synthesize: "Generate voice audio",
+  delegate_task: "Send task",
+  delegate_fanout: "Ask multiple",
+  synthesize: "Text to speech",
   upload_video: "Upload video",
-  update_video: "Update video details",
+  update_video: "Update video",
   list_videos: "List videos",
-  channel_info: "Check channel",
-  list_models: "Browse AI models",
-  ask_model: "Ask an AI model",
-  compare_models: "Compare AI models",
-  key_status: "Check connection",
-  write_kb: "Save entry",
-  query_kb: "Search knowledge base",
-  get_kb: "Open entry",
-  list_kb: "Browse knowledge base",
-  delete_kb: "Remove entry",
-  record_script: "Record website actions",
-  record_url: "Record a webpage",
-  browser_info: "Check browser",
-  generate_model: "Generate claymation model",
-  build_model: "Build model from JSON",
-  skill_guide: "Claymation skill guide",
+  channel_info: "Channel info",
+  list_models: "List models",
+  ask_model: "Ask a model",
+  compare_models: "Compare models",
+  run_model: "Run model",
+  key_status: "Check key",
+  write_kb: "Save note",
+  query_kb: "Search notes",
+  get_kb: "Open note",
+  list_kb: "List notes",
+  delete_kb: "Delete note",
+  record_script: "Record script",
+  record_url: "Record URL",
+  browser_info: "Browser info",
+  generate_model: "Generate 3D model",
+  build_model: "Render from spec",
+  skill_guide: "Skill guide",
+  echo: "Echo text",
 };
 
 const FRIENDLY_CLIENT_NAMES: Record<string, string> = {
   gemini: "Gemini",
-  "gemini-paid": "Gemini (Paid)",
+  google: "Gemini",
+  "google-gemini": "Gemini",
   muse: "Muse",
-  "muse-paid": "Muse (Paid)",
+  meta: "Meta AI",
   amazon: "Amazon",
-  "amazon-paid": "Amazon (Paid)",
   quick: "AWS Quick",
-  "quick-paid": "AWS Quick (Paid)",
   codex: "Codex",
-  "codex-paid": "Codex (Paid)",
   antigravity: "Antigravity",
-  "antigravity-paid": "Antigravity (Paid)",
   copilot: "Copilot",
-  "copilot-paid": "Copilot (Paid)",
   claude: "Claude",
-  "claude-paid": "Claude (Paid)",
   chatgpt: "ChatGPT",
-  "chatgpt-paid": "ChatGPT (Paid)",
   amplify_ui: "Studio",
   assistant: "Assistant",
 };
@@ -241,12 +248,10 @@ export function friendlyClientName(clientId: string): string {
   const key = clientId.trim().toLowerCase();
   const direct = FRIENDLY_CLIENT_NAMES[key];
   if (direct) return direct;
-  if (/[-_]paid$/.test(key) || /^paid[-_]/.test(key)) {
-    const base = key.replace(/[-_]paid$/, "").replace(/^paid[-_]/, "");
-    if (base) {
-      const baseLabel = FRIENDLY_CLIENT_NAMES[base] ?? titleCaseWords(base);
-      return `${baseLabel} (Paid)`;
-    }
+  const parsed = parseAliasedClientId(key);
+  if (parsed.aliasLabel) {
+    const familyLabel = FRIENDLY_CLIENT_NAMES[parsed.family] ?? titleCaseWords(parsed.family);
+    return `${familyLabel} · ${parsed.aliasLabel}`;
   }
   return titleCaseWords(clientId);
 }

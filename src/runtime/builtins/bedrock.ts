@@ -102,7 +102,7 @@ export const bedrockShim: BuiltInShimDefinition = {
     const maxTokens =
       typeof inputMap.max_tokens === "number" && Number.isFinite(inputMap.max_tokens)
         ? Math.min(Math.max(Math.round(inputMap.max_tokens), 1), 8192)
-        : 512;
+        : 256;
 
     let targetModelIds: string[];
     if (ctx.taskName === "ask_model") {
@@ -123,13 +123,11 @@ export const bedrockShim: BuiltInShimDefinition = {
           : CURATED_BEDROCK_MODELS.slice(0, 2).map((m) => m.id);
     }
 
-    const estimatedCost = Number((0.002 * targetModelIds.length).toFixed(4));
     if (process.env.MOCK_AWS_BRIDGE !== "true" && !isBedrockConfigured()) {
       throw new ShimConfigError("Amazon Bedrock is not configured.", {
         hint: "Attach an Amplify Bedrock role or set BEDROCK_REGION and BEDROCK_BRIDGE_* secrets, then redeploy.",
       });
     }
-    const spendEntryId = await ctx.debitSpend(estimatedCost);
 
     const firstModelId = targetModelIds[0] ?? "";
     const report =
@@ -167,7 +165,6 @@ export const bedrockShim: BuiltInShimDefinition = {
         );
 
     if (anySucceeded) {
-      await ctx.settleSpend(spendEntryId, Number((0.002 * report.succeeded_count).toFixed(4)));
       return {
         state: "succeeded",
         summary,
@@ -182,7 +179,6 @@ export const bedrockShim: BuiltInShimDefinition = {
       };
     }
 
-    await ctx.refundSpend(spendEntryId);
     return {
       state: "failed",
       httpStatus: 502,

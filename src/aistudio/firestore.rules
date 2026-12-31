@@ -49,13 +49,12 @@ service cloud.firestore {
     // === Validation Blueprints (verbatim from firebase-blueprint.json) ===
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'theme', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'theme', 'defaultClientId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'theme', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.uid == userId
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && (!('email' in data) || (data.email is string && data.email.size() <= 254))
         && data.theme in ['light', 'dark']
-        && (!('defaultClientId' in data) || (data.defaultClientId is string && data.defaultClientId.size() <= 64 && data.defaultClientId.matches('^[a-zA-Z0-9_\\-]+$')))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -93,28 +92,26 @@ service cloud.firestore {
     }
 
     function isValidShimPermission(data, userId) {
-      return data.keys().hasAll(['ownerId', 'shimName', 'accessClass', 'minRole', 'paidMinRole', 'allowAnonymous', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'shimName', 'accessClass', 'minRole', 'paidMinRole', 'allowAnonymous', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['ownerId', 'shimName', 'accessClass', 'minRole', 'allowAnonymous', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'shimName', 'accessClass', 'minRole', 'allowAnonymous', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
         && data.ownerId == userId
         && isValidSlug(data.shimName)
         && data.accessClass in ['open', 'protected', 'disabled']
-        && data.minRole in ['anonymous', 'viewer', 'free', 'paid', 'protected', 'admin']
-        && data.paidMinRole in ['anonymous', 'viewer', 'free', 'paid', 'protected', 'admin']
+        && data.minRole in ['anonymous', 'viewer', 'member', 'protected', 'admin']
         && data.allowAnonymous is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidChatCompanion(data, userId) {
-      return data.keys().hasAll(['ownerId', 'clientId', 'displayName', 'role', 'tier', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'clientId', 'displayName', 'role', 'tier', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['ownerId', 'clientId', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'clientId', 'displayName', 'role', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
         && data.ownerId == userId
         && data.clientId is string && data.clientId.size() >= 1 && data.clientId.size() <= 64 && data.clientId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
         && data.role in ['consumer', 'provider', 'both']
-        && data.tier in ['free', 'paid']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -162,7 +159,7 @@ service cloud.firestore {
           isAdmin()
           || (
             isOwner(userId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'theme', 'defaultClientId', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'theme', 'updatedAt'])
           )
         );
       allow delete: if isVerified() && isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -256,7 +253,7 @@ service cloud.firestore {
             isAdmin()
             || (
               isOwner(userId)
-              && incoming().diff(existing()).affectedKeys().hasOnly(['accessClass', 'minRole', 'paidMinRole', 'allowAnonymous', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['accessClass', 'minRole', 'allowAnonymous', 'updatedAt'])
             )
           );
         allow delete: if isVerified() && isValidId(userId) && isValidId(permId) && (isOwner(userId) || isAdmin()) && parentUserExists(userId);
@@ -288,7 +285,7 @@ service cloud.firestore {
             isAdmin()
             || (
               isOwner(userId)
-              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'tier', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt'])
             )
           );
         allow delete: if isVerified() && isValidId(userId) && isValidId(clientId) && (isOwner(userId) || isAdmin()) && parentUserExists(userId);

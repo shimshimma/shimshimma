@@ -4,7 +4,7 @@
 // Cached for 5 seconds per tenant so MCP requests stay fast while UI edits apply nearly immediately.
 import { ulid } from "ulid";
 import { pool } from "@/aws/db";
-import { normalizeShimSlug } from "@/runtime/tiers";
+import { normalizeShimSlug } from "@/core/ui-labels";
 import type {
   McpRole,
   OAuthClientRule,
@@ -25,7 +25,6 @@ export interface PermissionsSnapshot {
 const FALLBACK_OAUTH_SETTINGS: OAuthSettingsRule = {
   allowed_redirect_origins: [],
   scopes_supported: ["mcp:tools"],
-  default_client_id: "mcp",
   access_token_ttl_sec: 86_400,
   refresh_token_ttl_sec: 2_592_000,
 };
@@ -83,14 +82,13 @@ export async function loadPermissionsSnapshot(
         shim_name: string;
         access_class: ShimAccessClass;
         min_role: McpRole;
-        paid_min_role: McpRole;
         allow_anonymous: boolean;
         required_scopes: string[] | null;
         notes: string | null;
         updated_by: string;
         updated_at: string | Date;
       }>(
-        `SELECT shim_name, access_class, min_role, paid_min_role, allow_anonymous, required_scopes, notes, updated_by, updated_at
+        `SELECT shim_name, access_class, min_role, allow_anonymous, required_scopes, notes, updated_by, updated_at
          FROM public.shim_permissions
          WHERE tenant_id = $1
          ORDER BY shim_name ASC`,
@@ -123,6 +121,7 @@ export async function loadPermissionsSnapshot(
       pool.query<{
         client_id: string;
         client_name: string;
+        alias: string | null;
         redirect_uris: string[] | null;
         allowed_scopes: string[] | null;
         max_role: McpRole;
@@ -131,7 +130,7 @@ export async function loadPermissionsSnapshot(
         created_at: string | Date;
         updated_at: string | Date;
       }>(
-        `SELECT client_id, client_name, redirect_uris, allowed_scopes, max_role, enabled, notes, created_at, updated_at
+        `SELECT client_id, client_name, alias, redirect_uris, allowed_scopes, max_role, enabled, notes, created_at, updated_at
          FROM public.oauth_clients
          WHERE tenant_id = $1
          ORDER BY updated_at DESC`,
@@ -140,13 +139,12 @@ export async function loadPermissionsSnapshot(
       pool.query<{
         allowed_redirect_origins: string[] | null;
         scopes_supported: string[] | null;
-        default_client_id: string;
         access_token_ttl_sec: number;
         refresh_token_ttl_sec: number;
         updated_by: string;
         updated_at: string | Date;
       }>(
-        `SELECT allowed_redirect_origins, scopes_supported, default_client_id,
+        `SELECT allowed_redirect_origins, scopes_supported,
                 access_token_ttl_sec, refresh_token_ttl_sec, updated_by, updated_at
          FROM public.oauth_settings
          WHERE tenant_id = $1
@@ -159,7 +157,6 @@ export async function loadPermissionsSnapshot(
       shim_name: normalizeShimSlug(r.shim_name),
       access_class: r.access_class,
       min_role: r.min_role,
-      paid_min_role: r.paid_min_role,
       allow_anonymous: Boolean(r.allow_anonymous),
       required_scopes: asStringArray(r.required_scopes, ["mcp:tools"]),
       notes: r.notes,
@@ -186,6 +183,7 @@ export async function loadPermissionsSnapshot(
     oauthClients = ocRes.rows.map((r) => ({
       client_id: r.client_id,
       client_name: r.client_name,
+      alias: r.alias ?? null,
       redirect_uris: asStringArray(r.redirect_uris),
       allowed_scopes: asStringArray(r.allowed_scopes, ["mcp:tools"]),
       max_role: r.max_role,
@@ -200,7 +198,6 @@ export async function loadPermissionsSnapshot(
       oauthSettings = {
         allowed_redirect_origins: asStringArray(sRow.allowed_redirect_origins),
         scopes_supported: asStringArray(sRow.scopes_supported, ["mcp:tools"]),
-        default_client_id: sRow.default_client_id?.trim() || "mcp",
         access_token_ttl_sec: Number(sRow.access_token_ttl_sec) || 86_400,
         refresh_token_ttl_sec: Number(sRow.refresh_token_ttl_sec) || 2_592_000,
         updated_by: sRow.updated_by,
@@ -241,7 +238,6 @@ export async function upsertShimPermission(args: {
   shimName: string;
   accessClass: ShimAccessClass;
   minRole: McpRole;
-  paidMinRole: McpRole;
   allowAnonymous?: boolean;
   requiredScopes?: string[];
   notes?: string | null;
@@ -256,12 +252,11 @@ export async function upsertShimPermission(args: {
 
   await pool.query(
     `INSERT INTO public.shim_permissions
-       (tenant_id, shim_name, access_class, min_role, paid_min_role, allow_anonymous, required_scopes, notes, updated_by, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7::text[], $8, $9, now())
+       (tenant_id, shim_name, access_class, min_role, allow_anonymous, required_scopes, notes, updated_by, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6::text[], $7, $8, now())
      ON CONFLICT (tenant_id, shim_name) DO UPDATE SET
        access_class = EXCLUDED.access_class,
        min_role = EXCLUDED.min_role,
-       paid_min_role = EXCLUDED.paid_min_role,
        allow_anonymous = EXCLUDED.allow_anonymous,
        required_scopes = EXCLUDED.required_scopes,
        notes = EXCLUDED.notes,
@@ -272,7 +267,6 @@ export async function upsertShimPermission(args: {
       shimName,
       args.accessClass,
       args.minRole,
-      args.paidMinRole,
       allowAnonymous,
       requiredScopes,
       args.notes ?? null,
@@ -284,7 +278,6 @@ export async function upsertShimPermission(args: {
     shim_name: shimName,
     access_class: args.accessClass,
     min_role: args.minRole,
-    paid_min_role: args.paidMinRole,
     allow_anonymous: allowAnonymous,
     required_scopes: requiredScopes,
     notes: args.notes ?? null,
@@ -386,18 +379,20 @@ export async function recordOAuthClientRegistration(args: {
   tenantId?: string;
   clientId: string;
   clientName: string;
+  alias?: string | null;
   redirectUris: string[];
 }): Promise<void> {
   const tenantId = args.tenantId ?? "default";
   await pool.query(
     `INSERT INTO public.oauth_clients
-       (client_id, tenant_id, client_name, redirect_uris, allowed_scopes, max_role, enabled, created_at, updated_at)
-     VALUES ($1, $2, $3, $4::text[], ARRAY['mcp:tools'], 'admin', TRUE, now(), now())
+       (client_id, tenant_id, client_name, alias, redirect_uris, allowed_scopes, max_role, enabled, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5::text[], ARRAY['mcp:tools'], 'admin', TRUE, now(), now())
      ON CONFLICT (client_id) DO UPDATE SET
        client_name = EXCLUDED.client_name,
+       alias = COALESCE(EXCLUDED.alias, public.oauth_clients.alias),
        redirect_uris = EXCLUDED.redirect_uris,
        updated_at = now()`,
-    [args.clientId, tenantId, args.clientName, args.redirectUris],
+    [args.clientId, tenantId, args.clientName, args.alias ?? null, args.redirectUris],
   );
   invalidatePermissionsCache(tenantId);
 }
@@ -449,7 +444,6 @@ export async function upsertOAuthSettings(args: {
   tenantId?: string;
   allowedRedirectOrigins: string[];
   scopesSupported: string[];
-  defaultClientId: string;
   accessTokenTtlSec: number;
   refreshTokenTtlSec: number;
   updatedBy?: string;
@@ -466,19 +460,17 @@ export async function upsertOAuthSettings(args: {
     new Set(args.scopesSupported.map((s) => s.trim().toLowerCase()).filter(Boolean)),
   );
   const scopesSupported = scopesRaw.length > 0 ? scopesRaw : ["mcp:tools"];
-  const defaultClientId = args.defaultClientId.trim().toLowerCase() || "mcp";
   const accessTokenTtlSec = Math.min(Math.max(Math.round(args.accessTokenTtlSec || 86_400), 300), 604_800);
   const refreshTokenTtlSec = Math.min(Math.max(Math.round(args.refreshTokenTtlSec || 2_592_000), 3_600), 7_776_000);
 
   await pool.query(
     `INSERT INTO public.oauth_settings
-       (tenant_id, allowed_redirect_origins, scopes_supported, default_client_id,
+       (tenant_id, allowed_redirect_origins, scopes_supported,
         access_token_ttl_sec, refresh_token_ttl_sec, updated_by, updated_at)
-     VALUES ($1, $2::text[], $3::text[], $4, $5, $6, $7, now())
+     VALUES ($1, $2::text[], $3::text[], $4, $5, $6, now())
      ON CONFLICT (tenant_id) DO UPDATE SET
        allowed_redirect_origins = EXCLUDED.allowed_redirect_origins,
        scopes_supported = EXCLUDED.scopes_supported,
-       default_client_id = EXCLUDED.default_client_id,
        access_token_ttl_sec = EXCLUDED.access_token_ttl_sec,
        refresh_token_ttl_sec = EXCLUDED.refresh_token_ttl_sec,
        updated_by = EXCLUDED.updated_by,
@@ -487,7 +479,6 @@ export async function upsertOAuthSettings(args: {
       tenantId,
       allowedRedirectOrigins,
       scopesSupported,
-      defaultClientId,
       accessTokenTtlSec,
       refreshTokenTtlSec,
       args.updatedBy ?? "operator",
@@ -497,7 +488,6 @@ export async function upsertOAuthSettings(args: {
   return {
     allowed_redirect_origins: allowedRedirectOrigins,
     scopes_supported: scopesSupported,
-    default_client_id: defaultClientId,
     access_token_ttl_sec: accessTokenTtlSec,
     refresh_token_ttl_sec: refreshTokenTtlSec,
     updated_by: args.updatedBy ?? "operator",

@@ -35,9 +35,8 @@ describe("shim quarantine detection & parsing", () => {
     }
   });
 
-  it("detects quota, rate limit, throttling, and budget failures without false positives", () => {
+  it("detects quota, rate limit, and throttling failures without false positives", () => {
     assert.equal(detectQuotaOrLimitFailure({ httpStatus: 429, message: "Too Many Requests" }).code, "RATE_LIMITED");
-    assert.equal(detectQuotaOrLimitFailure({ httpStatus: 402, message: "Payment Required" }).code, "BUDGET_EXCEEDED");
     assert.equal(
       detectQuotaOrLimitFailure({ errorName: "ServiceQuotaExceededException", message: "limit reached" }).code,
       "QUOTA_EXCEEDED",
@@ -97,7 +96,7 @@ describe("shim quarantine detection & parsing", () => {
     assert.equal(malformed.expired, true);
   });
 
-  it("classifies ShimQuotaError, quota messages, rate limits, and budget caps", () => {
+  it("classifies ShimQuotaError, quota messages, and rate limits", () => {
     const q = classifyShimError(new ShimQuotaError("Daily quota reached"));
     assert.equal(q.code, "QUOTA_EXCEEDED");
     assert.equal(q.httpStatus, 429);
@@ -109,10 +108,6 @@ describe("shim quarantine detection & parsing", () => {
     const rl = classifyShimError(new Error("ThrottlingException: slow down"));
     assert.equal(rl.code, "RATE_LIMITED");
     assert.equal(rl.httpStatus, 429);
-
-    const b = classifyShimError(new Error("Daily spend cap exceeded"));
-    assert.equal(b.code, "BUDGET_EXCEEDED");
-    assert.equal(b.httpStatus, 402);
   });
 });
 

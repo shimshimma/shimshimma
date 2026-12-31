@@ -2,17 +2,15 @@
 // Read-only, sanitized query helper returning recent executions
 // and registered clients for the dashboard.
 // Never selects delegation_token, raw input_json, or any credentials.
+import { parseAliasedClientId } from "@/core/client-alias";
 import {
   resolveClientRolePolicy,
-  resolveClientTier,
   type ClientActionType,
   type ClientRole,
-  type ClientTier,
 } from "@/core/client-roles";
 import { pool } from "@/aws/db";
 import { classifyAssetCategory } from "@/core/library";
 import { sanitizeErrorMessage } from "@/core/net-guard";
-import { getSpendSummary, type SpendSummary } from "@/core/spend-guard";
 import { formatBadgeFromMime } from "@/core/ui-labels";
 
 export interface RunsCounts {
@@ -28,9 +26,10 @@ export interface RunsCounts {
 export interface ClientSummary {
   client_id: string;
   display_name: string;
+  family: string;
+  alias: string | null;
   status: "online" | "idle" | "offline";
   role: ClientRole;
-  tier: ClientTier;
   accepts_delegations: boolean;
   can_request: boolean;
   accepted_action_types: ClientActionType[];
@@ -87,7 +86,6 @@ export interface RunsSummaryResponse {
   clients: ClientSummary[];
   runs: RunRecord[];
   held_jobs: RunRecord[];
-  spend?: SpendSummary;
 }
 
 function safeHttpsUrl(val: unknown): string | null {
@@ -247,20 +245,11 @@ export async function getRunsSummary(options?: {
      LIMIT 20`,
   );
 
-  const spendPromise = getSpendSummary("default").catch(() => ({
-    daily_usd: 0,
-    monthly_usd: 0,
-    daily_cap_usd: Number(process.env.DAILY_SPEND_CAP_USD ?? "5") || 5,
-    monthly_cap_usd: Number(process.env.MONTHLY_SPEND_CAP_USD ?? "25") || 25,
-    entries_24h: 0,
-  }));
-
-  const [countsRes, clientsRes, runsRes, heldRes, spend] = await Promise.all([
+  const [countsRes, clientsRes, runsRes, heldRes] = await Promise.all([
     countsPromise,
     clientsPromise,
     runsPromise,
     heldPromise,
-    spendPromise,
   ]);
 
   const cRow = countsRes.rows[0];
@@ -285,12 +274,22 @@ export async function getRunsSummary(options?: {
       accepted_action_types: probe.accepted_action_types,
       capabilities: caps,
     });
+    const parsedId = parseAliasedClientId(r.client_id);
+    const alias =
+      typeof probe.alias === "string" && probe.alias.trim()
+        ? probe.alias.trim()
+        : parsedId.alias;
+    const family =
+      typeof probe.family === "string" && probe.family.trim()
+        ? probe.family.trim()
+        : parsedId.family;
     return {
       client_id: r.client_id,
       display_name: typeof probe.display_name === "string" && probe.display_name ? probe.display_name : r.client_id,
+      family,
+      alias,
       status,
       role: rolePolicy.role,
-      tier: resolveClientTier({ tier: probe.tier, clientId: r.client_id }),
       accepts_delegations: rolePolicy.accepts_delegations,
       can_request: rolePolicy.can_request,
       accepted_action_types: rolePolicy.accepted_action_types,
@@ -457,5 +456,5 @@ export async function getRunsSummary(options?: {
   const runs: RunRecord[] = runsRes.rows.map(mapRunRow);
   const held_jobs: RunRecord[] = heldRes.rows.map(mapRunRow);
 
-  return { counts, clients, runs, held_jobs, spend };
+  return { counts, clients, runs, held_jobs };
 }

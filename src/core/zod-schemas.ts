@@ -24,7 +24,7 @@ export const SubmitJobPayload = z
 export const DelegationOutputSchema = z
   .object({
     name: z.string().min(1).max(120),
-    mode: z.enum(["inline", "inline_base64"]),
+    mode: z.enum(["inline", "inline_base64", "s3_key", "artifact_id"]),
     mime_type: z.string().min(1).default("text/plain"),
     value: z.string(),
   })

@@ -88,7 +88,6 @@ interface JobRow {
   state: string;
   attempt_count: number;
   delegation_token: string | null;
-  spend_entry_id: string | null;
   s3_backup_key: string | null;
   input_json: Record<string, unknown>;
   result_json: Record<string, unknown>;
@@ -119,16 +118,6 @@ interface ArtifactBlobRow {
   data_base64: string;
 }
 
-interface SpendLedgerRow {
-  entry_id: string;
-  tenant_id: string;
-  job_id: string;
-  shim_name: string;
-  amount_usd: number;
-  status: string;
-  created_at: string;
-}
-
 interface IdempotencyRow {
   tenant_id: string;
   idempotency_key: string;
@@ -142,7 +131,6 @@ interface ShimPermissionRow {
   shim_name: string;
   access_class: string;
   min_role: string;
-  paid_min_role: string;
   allow_anonymous: boolean;
   required_scopes: string[];
   notes: string | null;
@@ -171,6 +159,7 @@ interface OAuthClientRow {
   client_id: string;
   tenant_id: string;
   client_name: string;
+  alias: string | null;
   redirect_uris: string[];
   allowed_scopes: string[];
   max_role: string;
@@ -184,7 +173,6 @@ interface OAuthSettingsRow {
   tenant_id: string;
   allowed_redirect_origins: string[];
   scopes_supported: string[];
-  default_client_id: string;
   access_token_ttl_sec: number;
   refresh_token_ttl_sec: number;
   updated_by: string;
@@ -216,7 +204,6 @@ interface AiStudioState {
   jobs: Map<string, JobRow>;
   artifacts: Map<string, ArtifactRow>;
   artifactBlobs: Map<string, ArtifactBlobRow>;
-  spendLedger: Map<string, SpendLedgerRow>;
   idempotency: Map<string, IdempotencyRow>;
   shimPermissions: Map<string, ShimPermissionRow>;
   oauthPrincipals: Map<string, OAuthPrincipalRow>;
@@ -231,7 +218,7 @@ declare global {
 
 const OPEN_ANON_SHIMS = new Set<string>();
 
-const OPEN_AUTH_SHIMS = new Set(["openrouter", "claymation"]);
+const OPEN_AUTH_SHIMS = new Set(["openrouter", "claymation", "cloudflare-ai"]);
 
 function parseJsonParam(val: unknown): Record<string, unknown> {
   if (typeof val === "string") {
@@ -326,14 +313,13 @@ function seedBuiltinShims(state: AiStudioState): void {
         tenant_id: "default",
         shim_name: shimName,
         access_class: isOpen ? "open" : "protected",
-        min_role: isOpen ? "free" : "protected",
-        paid_min_role: isOpen ? "paid" : "protected",
+        min_role: isOpen ? "member" : "protected",
         allow_anonymous: isOpenAnon,
         required_scopes: ["mcp:tools"],
         notes: isOpenAnon
           ? "Zero-credential tool available in open/anonymous mode"
           : isOpenAuth
-            ? "Open tool requiring sign-in (free tier for signed-in users, paid tier for paid role)"
+            ? "Open tool available to signed-in members"
             : "Requires protected/operator role when OAuth is enabled",
         updated_by: "system",
         updated_at: nowIso,
@@ -354,7 +340,6 @@ function seedDefaultState(): AiStudioState {
     jobs: new Map(),
     artifacts: new Map(),
     artifactBlobs: new Map(),
-    spendLedger: new Map(),
     idempotency: new Map(),
     shimPermissions: new Map(),
     oauthPrincipals: new Map(),
@@ -397,22 +382,13 @@ function seedDefaultState(): AiStudioState {
       notes: "Read-only studio viewer group",
     },
     {
-      principal_id: "prin_group_free",
+      principal_id: "prin_group_member",
       match_type: "group",
-      match_value: "shim-free",
-      role: "free",
+      match_value: "shim-member",
+      role: "member",
       can_upload: true,
       can_delegate: false,
-      notes: "Free-tier open shim users",
-    },
-    {
-      principal_id: "prin_group_paid",
-      match_type: "group",
-      match_value: "shim-paid",
-      role: "paid",
-      can_upload: true,
-      can_delegate: false,
-      notes: "Paid-tier open shim users",
+      notes: "Signed-in member group with open shim & upload access",
     },
     {
       principal_id: "prin_group_protected",
@@ -451,7 +427,6 @@ function seedDefaultState(): AiStudioState {
     tenant_id: "default",
     allowed_redirect_origins: [...INITIAL_CONNECTION_ORIGINS],
     scopes_supported: ["mcp:tools"],
-    default_client_id: "claude",
     access_token_ttl_sec: 86_400,
     refresh_token_ttl_sec: 2_592_000,
     updated_by: "system",
@@ -583,11 +558,7 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
     const tenantId = upper.includes("TENANT_ID = $1") ? String(params[0] ?? "default") : "default";
     const rows = Array.from(state.shimVersions.values()).filter((sv) => {
       if (sv.tenant_id !== tenantId || sv.status !== "published") return false;
-      if (sv.readiness_status === "quarantined") return true;
-      const tiers = sv.readiness_report_json?.tiers as
-        | { free?: { quarantined?: boolean }; paid?: { quarantined?: boolean } }
-        | undefined;
-      return Boolean(tiers?.free?.quarantined || tiers?.paid?.quarantined);
+      return sv.readiness_status === "quarantined";
     });
     return makeResult(rows as unknown as T[]);
   }
@@ -893,7 +864,6 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
           display_name: clientId,
           status: "online",
           role: "both",
-          tier: "free",
           ...probePatch,
         },
         last_probed_at: nowIso,
@@ -983,7 +953,6 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
       state: "running",
       attempt_count: 1,
       delegation_token: null,
-      spend_entry_id: null,
       s3_backup_key: null,
       input_json: {},
       result_json: {},
@@ -1042,6 +1011,42 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
       return makeResult(expiredRows as unknown as T[], expiredRows.length);
     }
 
+    // Batch claim unclaimed family-targeted delegated jobs exclusively for one worker
+    if (upper.includes("SET TARGET_CLIENT_ID = $3") && upper.includes("FOR UPDATE SKIP LOCKED")) {
+      const tenantId = String(params[0] ?? "default");
+      const family = String(params[1] ?? "");
+      const claimer = String(params[2] ?? "");
+      const eligible = Array.from(state.jobs.values())
+        .filter((j) => j.tenant_id === tenantId && j.target_client_id === family && j.state === "delegated")
+        .sort((a, b) => a.created_at.localeCompare(b.created_at))
+        .slice(0, 25);
+      for (const ej of eligible) {
+        ej.target_client_id = claimer;
+        ej.updated_at = nowIso;
+      }
+      return makeResult(eligible as unknown as T[], eligible.length);
+    }
+
+    // Single-job atomic claim for an unclaimed family-targeted job
+    if (upper.includes("SET TARGET_CLIENT_ID = $3") && upper.includes("AND JOB_ID = $2")) {
+      const tenantId = String(params[0] ?? "default");
+      const singleJobId = String(params[1] ?? "");
+      const claimer = String(params[2] ?? "");
+      const family = String(params[3] ?? "");
+      const targetJob = state.jobs.get(singleJobId);
+      if (
+        !targetJob ||
+        targetJob.tenant_id !== tenantId ||
+        targetJob.target_client_id !== family ||
+        targetJob.state !== "delegated"
+      ) {
+        return makeResult([], 0);
+      }
+      targetJob.target_client_id = claimer;
+      targetJob.updated_at = nowIso;
+      return makeResult([{ target_client_id: claimer } as unknown as T], 1);
+    }
+
     const jobId = String(params[0] ?? "");
     const job = state.jobs.get(jobId);
     if (!job) return makeResult([], 0);
@@ -1054,9 +1059,7 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
       }
     }
 
-    if (upper.includes("SET SPEND_ENTRY_ID = $2")) {
-      job.spend_entry_id = String(params[1] ?? "");
-    } else if (upper.includes("SET STATE = $2, S3_BACKUP_KEY = $3, RESULT_JSON = $4")) {
+    if (upper.includes("SET STATE = $2, S3_BACKUP_KEY = $3, RESULT_JSON = $4")) {
       job.state = String(params[1] ?? job.state);
       job.s3_backup_key = (params[2] as string | null) ?? job.s3_backup_key;
       job.result_json = parseJsonParam(params[3]);
@@ -1189,6 +1192,16 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
     ]);
   }
 
+  if (upper.startsWith("UPDATE PUBLIC.ARTIFACTS") && upper.includes("SET SOURCE_JOB_ID = $3")) {
+    const artifactId = String(params[0] ?? "");
+    const tenantId = String(params[1] ?? "default");
+    const jobId = String(params[2] ?? "");
+    const art = state.artifacts.get(artifactId);
+    if (!art || art.tenant_id !== tenantId) return makeResult([], 0);
+    art.source_job_id = jobId;
+    return makeResult([art as unknown as T], 1);
+  }
+
   if (upper.includes("FROM PUBLIC.ARTIFACTS A") && upper.includes("LEFT JOIN PUBLIC.JOBS J")) {
     const tenantId = String(params[0] ?? "default");
     const limit = Number(params[1] ?? 80);
@@ -1203,6 +1216,7 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
           mime_type: a.mime_type,
           byte_size: String(a.byte_size),
           retention_class: a.retention_class,
+          s3_key: a.s3_key,
           created_at: a.created_at,
           shim_version_id: job?.shim_version_id ?? null,
           task_name: job?.task_name ?? null,
@@ -1212,6 +1226,14 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
         };
       });
     return makeResult(rows as unknown as T[]);
+  }
+
+  if (upper.includes("FROM PUBLIC.ARTIFACTS") && upper.includes("WHERE ARTIFACT_ID = $1 AND TENANT_ID = $2")) {
+    const artifactId = String(params[0] ?? "");
+    const tenantId = String(params[1] ?? "default");
+    const art = state.artifacts.get(artifactId);
+    if (!art || art.tenant_id !== tenantId) return makeResult([]);
+    return makeResult([{ ...art, byte_size: String(art.byte_size) } as unknown as T]);
   }
 
   if (upper.includes("FROM PUBLIC.ARTIFACTS") && upper.includes("SOURCE_JOB_ID = ANY($2")) {
@@ -1238,48 +1260,6 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
         byte_size: String(a.byte_size),
       }));
     return makeResult(rows as unknown as T[]);
-  }
-
-  // ---- SPEND LEDGER ----
-  if (upper.includes("FROM SPEND_LEDGER")) {
-    const tenantId = String(params[0] ?? "default");
-    const windowMs = upper.includes("30 DAYS") ? 30 * 24 * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
-    const rows = Array.from(state.spendLedger.values()).filter(
-      (e) =>
-        e.tenant_id === tenantId &&
-        (e.status === "pending" || e.status === "settled") &&
-        withinInterval(e.created_at, windowMs),
-    );
-    const sum = rows.reduce((acc, r) => acc + r.amount_usd, 0);
-    return makeResult([{ sum: String(sum), cnt: String(rows.length) } as unknown as T]);
-  }
-
-  if (upper.startsWith("INSERT INTO SPEND_LEDGER")) {
-    const entry: SpendLedgerRow = {
-      entry_id: String(params[0] ?? ""),
-      tenant_id: String(params[1] ?? "default"),
-      job_id: String(params[2] ?? ""),
-      shim_name: String(params[3] ?? ""),
-      amount_usd: Number(params[4] ?? 0),
-      status: "pending",
-      created_at: nowIso,
-    };
-    state.spendLedger.set(entry.entry_id, entry);
-    return makeResult([], 1);
-  }
-
-  if (upper.startsWith("UPDATE SPEND_LEDGER")) {
-    const entryId = String(params[0] ?? "");
-    const entry = state.spendLedger.get(entryId);
-    if (entry && entry.status !== "refunded") {
-      if (upper.includes("SET STATUS = 'SETTLED'")) {
-        entry.status = "settled";
-        entry.amount_usd = Number(params[1] ?? entry.amount_usd);
-      } else if (upper.includes("SET STATUS = 'REFUNDED'")) {
-        entry.status = "refunded";
-      }
-    }
-    return makeResult([], entry ? 1 : 0);
   }
 
   // ---- IDEMPOTENCY ----
@@ -1322,12 +1302,11 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
       tenant_id: tenantId,
       shim_name: shimName,
       access_class: String(params[2] ?? "protected"),
-      min_role: String(params[3] ?? "free"),
-      paid_min_role: String(params[4] ?? "paid"),
-      allow_anonymous: Boolean(params[5]),
-      required_scopes: asStringArray(params[6]),
-      notes: (params[7] as string | null) ?? null,
-      updated_by: String(params[8] ?? "operator"),
+      min_role: String(params[3] ?? "member"),
+      allow_anonymous: Boolean(params[4]),
+      required_scopes: asStringArray(params[5]),
+      notes: (params[6] as string | null) ?? null,
+      updated_by: String(params[7] ?? "operator"),
       updated_at: nowIso,
     });
     return makeResult([], 1);
@@ -1360,7 +1339,7 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
       tenant_id: tenantId,
       match_type: matchType,
       match_value: matchValue,
-      role: String(params[4] ?? "free"),
+      role: String(params[4] ?? "member"),
       can_upload: Boolean(params[5]),
       can_delegate: Boolean(params[6]),
       allowed_shims: asStringArray(params[7]),
@@ -1396,11 +1375,15 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
   if (upper.startsWith("INSERT INTO PUBLIC.OAUTH_CLIENTS")) {
     const clientId = String(params[0] ?? "");
     const existing = state.oauthClients.get(clientId);
+    const hasAlias = upper.includes("ALIAS");
+    const aliasVal = hasAlias ? ((params[3] as string | null) ?? null) : null;
+    const redirectParam = hasAlias ? params[4] : params[3];
     state.oauthClients.set(clientId, {
       client_id: clientId,
       tenant_id: String(params[1] ?? "default"),
       client_name: String(params[2] ?? "MCP Client"),
-      redirect_uris: asStringArray(params[3]),
+      alias: aliasVal ?? existing?.alias ?? null,
+      redirect_uris: asStringArray(redirectParam),
       allowed_scopes: existing?.allowed_scopes ?? ["mcp:tools"],
       max_role: existing?.max_role ?? "admin",
       enabled: existing?.enabled ?? true,
@@ -1448,10 +1431,9 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
       tenant_id: tenantId,
       allowed_redirect_origins: asStringArray(params[1]),
       scopes_supported: asStringArray(params[2]),
-      default_client_id: String(params[3] ?? "mcp"),
-      access_token_ttl_sec: Number(params[4] ?? 86_400),
-      refresh_token_ttl_sec: Number(params[5] ?? 2_592_000),
-      updated_by: String(params[6] ?? "operator"),
+      access_token_ttl_sec: Number(params[3] ?? 86_400),
+      refresh_token_ttl_sec: Number(params[4] ?? 2_592_000),
+      updated_by: String(params[5] ?? "operator"),
       updated_at: nowIso,
     });
     return makeResult([], 1);
@@ -1579,13 +1561,11 @@ export interface FirestoreRestorePayload {
     clientId: string;
     displayName: string;
     role: "consumer" | "provider" | "both";
-    tier: "free" | "paid";
   }>;
   permissions?: Array<{
     shimName: string;
     accessClass: "open" | "protected" | "disabled";
     minRole: string;
-    paidMinRole: string;
     allowAnonymous: boolean;
   }>;
   shims?: Array<{
@@ -1627,7 +1607,6 @@ export function restoreFirestoreSnapshotToAiStudioStore(payload: FirestoreRestor
     const probePatch = {
       display_name: c.displayName,
       role: c.role,
-      tier: c.tier,
       accepts_delegations: c.role === "both" || c.role === "provider",
       can_request: c.role === "both" || c.role === "consumer",
       status: "online",
@@ -1658,7 +1637,6 @@ export function restoreFirestoreSnapshotToAiStudioStore(payload: FirestoreRestor
       shim_name: p.shimName,
       access_class: p.accessClass,
       min_role: p.minRole,
-      paid_min_role: p.paidMinRole,
       allow_anonymous: p.allowAnonymous,
       required_scopes: existing?.required_scopes ?? ["mcp:tools"],
       notes: existing?.notes ?? "Restored from Cloud Firestore",
@@ -1770,7 +1748,6 @@ export function restoreFirestoreSnapshotToAiStudioStore(payload: FirestoreRestor
       state: r.state,
       attempt_count: 1,
       delegation_token: null,
-      spend_entry_id: null,
       s3_backup_key: null,
       input_json: {},
       result_json: r.summary ? { summary: r.summary } : {},

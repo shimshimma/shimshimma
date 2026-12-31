@@ -17,8 +17,10 @@ import {
   canAccessUpload,
   getToolAuthorizationSummary,
   isProtectedShim,
+  parseOAuthRedirectOriginsText,
   resolveMcpRolesFromCognitoGroups,
   resolvePrincipalFromDbRules,
+  serializeOAuthRedirectOriginEntries,
   type McpPrincipalAuth,
   type OAuthClientRule,
   type OAuthPrincipalRule,
@@ -164,22 +166,22 @@ describe("cognito RS256 JWKS verification", () => {
   });
 });
 
-describe("cognito RBAC policy (protected & tiered shims)", () => {
+describe("cognito RBAC policy (protected shims)", () => {
   it("maps cognito:groups using DB oauth_principals rules and fails closed by default", () => {
     const dbRules: OAuthPrincipalRule[] = [
       { principal_id: "d", match_type: "default", match_value: "*", role: "viewer", can_upload: false, can_delegate: false, allowed_shims: [], denied_shims: [], allowed_scopes: ["mcp:tools"], enabled: true },
       { principal_id: "g1", match_type: "group", match_value: "shim-viewer", role: "viewer", can_upload: false, can_delegate: false, allowed_shims: [], denied_shims: [], allowed_scopes: ["mcp:tools"], enabled: true },
-      { principal_id: "g2", match_type: "group", match_value: "shim-free", role: "free", can_upload: true, can_delegate: false, allowed_shims: [], denied_shims: [], allowed_scopes: ["mcp:tools"], enabled: true },
-      { principal_id: "g3", match_type: "group", match_value: "shim-paid", role: "paid", can_upload: true, can_delegate: false, allowed_shims: [], denied_shims: [], allowed_scopes: ["mcp:tools"], enabled: true },
+      { principal_id: "g2", match_type: "group", match_value: "shim-member", role: "member", can_upload: true, can_delegate: false, allowed_shims: [], denied_shims: [], allowed_scopes: ["mcp:tools"], enabled: true },
       { principal_id: "g4", match_type: "group", match_value: "shim-protected", role: "protected", can_upload: true, can_delegate: true, allowed_shims: [], denied_shims: [], allowed_scopes: ["mcp:tools"], enabled: true },
       { principal_id: "g5", match_type: "group", match_value: "shim-admin", role: "admin", can_upload: true, can_delegate: true, allowed_shims: [], denied_shims: [], allowed_scopes: ["mcp:tools"], enabled: true },
       { principal_id: "g6", match_type: "group", match_value: "custom-ops", role: "protected", can_upload: true, can_delegate: true, allowed_shims: [], denied_shims: [], allowed_scopes: ["mcp:tools"], enabled: true },
     ];
     assert.deepEqual(resolveMcpRolesFromCognitoGroups([], dbRules), ["viewer"]);
-    assert.deepEqual(resolveMcpRolesFromCognitoGroups([], [], "free"), ["free"]);
+    assert.deepEqual(resolveMcpRolesFromCognitoGroups([], [], "member"), ["member"]);
     assert.deepEqual(resolveMcpRolesFromCognitoGroups(["shim-viewer"], dbRules), ["viewer"]);
-    assert.deepEqual(resolveMcpRolesFromCognitoGroups(["shim-free"], dbRules), ["free"]);
-    assert.deepEqual(resolveMcpRolesFromCognitoGroups(["shim-paid", "free"], dbRules), ["free", "paid"]);
+    assert.deepEqual(resolveMcpRolesFromCognitoGroups(["shim-member"], dbRules), ["member"]);
+    assert.deepEqual(resolveMcpRolesFromCognitoGroups(["free"], dbRules), ["member"]);
+    assert.deepEqual(resolveMcpRolesFromCognitoGroups(["paid"], dbRules), ["member"]);
     assert.deepEqual(resolveMcpRolesFromCognitoGroups(["shim-protected"], dbRules), ["protected"]);
     assert.deepEqual(resolveMcpRolesFromCognitoGroups(["shim-admin"], dbRules), ["admin"]);
     assert.deepEqual(resolveMcpRolesFromCognitoGroups(["custom-ops"], dbRules), ["protected"]);
@@ -196,8 +198,7 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
     const openRule: ShimPermissionRule = {
       shim_name: "playwright",
       access_class: "open",
-      min_role: "free",
-      paid_min_role: "paid",
+      min_role: "member",
       allow_anonymous: true,
       required_scopes: ["mcp:tools"],
     };
@@ -205,7 +206,6 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
       shim_name: "polly",
       access_class: "protected",
       min_role: "protected",
-      paid_min_role: "protected",
       allow_anonymous: false,
       required_scopes: ["mcp:tools"],
     };
@@ -213,31 +213,28 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
     assert.equal(isProtectedShim("polly", { dbRule: protRule }), true);
   });
 
-  it("enforces viewer / free / paid / protected / admin and per-shim group overrides", () => {
+  it("enforces viewer / member / protected / admin and per-shim group overrides", () => {
     const openOrRule: ShimPermissionRule = {
       shim_name: "openrouter",
       access_class: "open",
-      min_role: "free",
-      paid_min_role: "paid",
+      min_role: "member",
       allow_anonymous: false,
       required_scopes: ["mcp:tools"],
     };
     const openPlaywrightRule: ShimPermissionRule = {
       shim_name: "playwright",
       access_class: "open",
-      min_role: "free",
-      paid_min_role: "paid",
+      min_role: "member",
       allow_anonymous: true,
       required_scopes: ["mcp:tools"],
     };
     const viewer: McpPrincipalAuth = { provider: "cognito", roles: ["viewer"], groups: [] };
-    const free: McpPrincipalAuth = { provider: "cognito", roles: ["free"], groups: ["shim-free"] };
-    const paid: McpPrincipalAuth = { provider: "cognito", roles: ["paid"], groups: ["shim-paid"] };
+    const member: McpPrincipalAuth = { provider: "cognito", roles: ["member"], groups: ["shim-member"] };
     const prot: McpPrincipalAuth = { provider: "cognito", roles: ["protected"], groups: ["shim-protected"] };
     const customShimUser: McpPrincipalAuth = {
       provider: "cognito",
-      roles: ["free"],
-      groups: ["shim-free", "shim:youtube-upload", "shim:openrouter:paid", "shim:delegate"],
+      roles: ["member"],
+      groups: ["shim-member", "shim:youtube-upload", "shim:delegate"],
     };
 
     // Viewer is read-only
@@ -245,12 +242,12 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
     assert.equal(canAccessDelegationTools(viewer).allowed, false);
     assert.equal(authorizeMcpShimCall({ principal: viewer, shimName: "playwright", taskName: "record_url", inputs: {}, shimPermission: openPlaywrightRule }).allowed, false);
 
-    // Free can run open free shims & openrouter :free, blocked from paid & protected
-    assert.equal(canAccessUpload(free).allowed, true);
-    assert.equal(authorizeMcpShimCall({ principal: free, shimName: "playwright", taskName: "record_url", inputs: {}, shimPermission: openPlaywrightRule }).allowed, true);
+    // Member can run open shims & uploads, blocked from protected
+    assert.equal(canAccessUpload(member).allowed, true);
+    assert.equal(authorizeMcpShimCall({ principal: member, shimName: "playwright", taskName: "record_url", inputs: {}, shimPermission: openPlaywrightRule }).allowed, true);
     assert.equal(
       authorizeMcpShimCall({
-        principal: free,
+        principal: member,
         shimName: "openrouter",
         taskName: "ask_model",
         inputs: { model: "google/gemma-3-27b-it:free" },
@@ -258,22 +255,9 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
       }).allowed,
       true,
     );
-    const freePaidAttempt = authorizeMcpShimCall({
-      principal: free,
-      shimName: "openrouter",
-      taskName: "ask_model",
-      inputs: { model: "openai/gpt-4o-mini" },
-      shimPermission: openOrRule,
-    });
-    assert.equal(freePaidAttempt.allowed, false);
-    assert.equal(authorizeMcpShimCall({ principal: free, shimName: "polly", taskName: "synthesize", inputs: {} }).allowed, false);
-    assert.equal(authorizeMcpShimCall({ principal: free, shimName: "youtube-upload", taskName: "upload_video", inputs: {} }).allowed, false);
-    assert.equal(authorizeMcpShimCall({ principal: free, shimName: "delegate", taskName: "delegate_task", inputs: {} }).allowed, false);
-
-    // Paid can run openrouter paid models, still blocked from protected shims
     assert.equal(
       authorizeMcpShimCall({
-        principal: paid,
+        principal: member,
         shimName: "openrouter",
         taskName: "ask_model",
         inputs: { model: "openai/gpt-4o-mini" },
@@ -281,40 +265,29 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
       }).allowed,
       true,
     );
-    assert.equal(authorizeMcpShimCall({ principal: paid, shimName: "bedrock", taskName: "ask_model", inputs: {} }).allowed, false);
-    assert.equal(canAccessDelegationTools(paid).allowed, false);
+    assert.equal(authorizeMcpShimCall({ principal: member, shimName: "polly", taskName: "synthesize", inputs: {} }).allowed, false);
+    assert.equal(authorizeMcpShimCall({ principal: member, shimName: "youtube-upload", taskName: "upload_video", inputs: {} }).allowed, false);
+    assert.equal(authorizeMcpShimCall({ principal: member, shimName: "delegate", taskName: "delegate_task", inputs: {} }).allowed, false);
 
-    // Protected can run AWS, youtube-upload, delegate, pip, playwright
+    // Protected can run AWS, youtube-upload, delegate, playwright
     assert.equal(authorizeMcpShimCall({ principal: prot, shimName: "bedrock", taskName: "ask_model", inputs: {} }).allowed, true);
     assert.equal(authorizeMcpShimCall({ principal: prot, shimName: "polly", taskName: "synthesize", inputs: {} }).allowed, true);
     assert.equal(authorizeMcpShimCall({ principal: prot, shimName: "youtube-upload", taskName: "upload_video", inputs: {} }).allowed, true);
     assert.equal(canAccessDelegationTools(prot).allowed, true);
 
-    // Per-shim groups unlock only those exact shims/tiers
+    // Per-shim groups unlock only those exact shims
     assert.equal(authorizeMcpShimCall({ principal: customShimUser, shimName: "youtube-upload", taskName: "upload_video", inputs: {} }).allowed, true);
-    assert.equal(
-      authorizeMcpShimCall({
-        principal: customShimUser,
-        shimName: "openrouter",
-        taskName: "ask_model",
-        inputs: { model: "openai/gpt-4o-mini" },
-        shimPermission: openOrRule,
-      }).allowed,
-      true,
-    );
     assert.equal(canAccessDelegationTools(customShimUser).allowed, true);
     assert.equal(authorizeMcpShimCall({ principal: customShimUser, shimName: "bedrock", taskName: "ask_model", inputs: {} }).allowed, false);
 
     const openRouterSummary = getToolAuthorizationSummary({
-      principal: free,
+      principal: member,
       shimName: "openrouter",
       taskName: "ask_model",
-      hasDualTiers: true,
       shimPermission: openOrRule,
     });
     assert.equal(openRouterSummary.access, "open");
     assert.equal(openRouterSummary.authorized, true);
-    assert.deepEqual(openRouterSummary.authorized_tiers, { free: true, paid: false });
   });
 
   it("propagates Cognito identity & roles through ShimShimma OAuth code, access token, and refresh token", async () => {
@@ -332,8 +305,8 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
         chatClientId: "claude",
         principal: {
           provider: "cognito",
-          roles: ["free", "paid"],
-          groups: ["shimshimma-paid", "shim:delegate"],
+          roles: ["member"],
+          groups: ["shim-member", "shim:delegate"],
           subject: "sub-999",
           email: "member@example.com",
         },
@@ -356,8 +329,8 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
       assert.equal(auth.ok, true);
       if (auth.ok) {
         assert.equal(auth.principal.provider, "cognito");
-        assert.deepEqual(auth.principal.roles, ["free", "paid"]);
-        assert.deepEqual(auth.principal.groups, ["shimshimma-paid", "shim:delegate"]);
+        assert.deepEqual(auth.principal.roles, ["member"]);
+        assert.deepEqual(auth.principal.groups, ["shim-member", "shim:delegate"]);
         assert.equal(auth.principal.email, "member@example.com");
       }
 
@@ -375,7 +348,7 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
       );
       assert.equal(authAfterRefresh.ok, true);
       if (authAfterRefresh.ok) {
-        assert.deepEqual(authAfterRefresh.principal.roles, ["free", "paid"]);
+        assert.deepEqual(authAfterRefresh.principal.roles, ["member"]);
       }
     } finally {
       if (prevSecret === undefined) delete process.env.MCP_OAUTH_SECRET;
@@ -421,16 +394,16 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
     g.__shimshimmaPgPoolCreatedAt = Date.now();
 
     try {
-      const freeCtx = {
+      const memberCtx = {
         tenantId: "default",
         clientId: "claude",
         origin: "https://shim.amplify.app",
-        principal: { provider: "cognito" as const, roles: ["free" as const], groups: ["shimshimma-free"] },
+        principal: { provider: "cognito" as const, roles: ["member" as const], groups: ["shim-member"] },
       };
 
       const blockedTasks = await handleMcpJsonRpcMessage(
         { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_tasks", arguments: {} } },
-        freeCtx,
+        memberCtx,
       );
       assert.equal((blockedTasks.body?.result as { isError: boolean }).isError, true);
       assert.ok(
@@ -444,11 +417,11 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
           method: "tools/call",
           params: { name: "submit_task", arguments: { shim: "polly", task: "synthesize", inputs: { script: "Hi" } } },
         },
-        freeCtx,
+        memberCtx,
       );
       assert.equal((blockedPolly.body?.result as { isError: boolean }).isError, true);
 
-      const blockedPaidOr = await handleMcpJsonRpcMessage(
+      const blockedOpenRouter = await handleMcpJsonRpcMessage(
         {
           jsonrpc: "2.0",
           id: 3,
@@ -458,18 +431,18 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
             arguments: { shim: "openrouter", task: "ask_model", inputs: { model: "openai/gpt-4o-mini", prompt: "Hi" } },
           },
         },
-        freeCtx,
+        memberCtx,
       );
-      assert.equal((blockedPaidOr.body?.result as { isError: boolean }).isError, true);
+      assert.equal((blockedOpenRouter.body?.result as { isError: boolean }).isError, true);
 
       const toolsList = await handleMcpJsonRpcMessage(
         { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "list_tools", arguments: {} } },
-        freeCtx,
+        memberCtx,
       );
       const parsedTools = JSON.parse(
         ((toolsList.body?.result as { content: Array<{ text: string }> }).content[0]?.text) ?? "{}",
       ) as { caller_roles: string[]; tools: Array<{ access: string; authorized: boolean }> };
-      assert.deepEqual(parsedTools.caller_roles, ["free"]);
+      assert.deepEqual(parsedTools.caller_roles, ["member"]);
       assert.equal(parsedTools.tools[0]?.access, "protected");
       assert.equal(parsedTools.tools[0]?.authorized, false);
     } finally {
@@ -498,10 +471,10 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
         enabled: true,
       },
       {
-        principal_id: "prin_group_paid",
+        principal_id: "prin_group_member",
         match_type: "group",
-        match_value: "shim-paid",
-        role: "paid",
+        match_value: "shim-member",
+        role: "member",
         can_upload: true,
         can_delegate: false,
         allowed_shims: ["polly"],
@@ -581,7 +554,7 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
       client_name: "Demo Connector",
       redirect_uris: [],
       allowed_scopes: ["mcp:tools"],
-      max_role: "free",
+      max_role: "member",
       enabled: true,
     };
     const cappedPolicy = resolvePrincipalFromDbRules({
@@ -589,7 +562,7 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
       rules,
       clientRule: cappedClient,
     });
-    assert.equal(cappedPolicy.role, "free");
+    assert.equal(cappedPolicy.role, "member");
     assert.equal(
       authorizeMcpShimCall({
         principal: contractor,
@@ -612,8 +585,7 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
     const disabledShimRule: ShimPermissionRule = {
       shim_name: "playwright",
       access_class: "disabled",
-      min_role: "free",
-      paid_min_role: "paid",
+      min_role: "member",
       allow_anonymous: false,
       required_scopes: ["mcp:tools"],
     };
@@ -632,8 +604,7 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
     const scopedRule: ShimPermissionRule = {
       shim_name: "playwright",
       access_class: "open",
-      min_role: "free",
-      paid_min_role: "paid",
+      min_role: "member",
       allow_anonymous: false,
       required_scopes: ["mcp:web"],
     };
@@ -749,8 +720,7 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
       const dbRule: ShimPermissionRule = {
         shim_name: slug,
         access_class: "open",
-        min_role: "free",
-        paid_min_role: "paid",
+        min_role: "member",
         allow_anonymous: true,
         required_scopes: ["mcp:tools"],
       };
@@ -764,7 +734,7 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
           resolvedPolicy: anonPolicy,
         }).allowed,
         true,
-        `${slug} should allow anonymous free-tier calls`,
+        `${slug} should allow anonymous calls`,
       );
       // Without DB rule, fails closed (requires OAuth)
       const noRule = authorizeMcpShimCall({
@@ -780,8 +750,7 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
     const clayAnonRule: ShimPermissionRule = {
       shim_name: "claymation",
       access_class: "open",
-      min_role: "free",
-      paid_min_role: "paid",
+      min_role: "member",
       allow_anonymous: true,
       required_scopes: ["mcp:tools"],
     };
@@ -797,18 +766,7 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
       true,
     );
 
-    // Paid tier, non-anonymous shims, upload, and delegation all trigger step-up auth
-    const paidClay = authorizeMcpShimCall({
-      principal: anonPrincipal,
-      shimName: "claymation",
-      taskName: "generate_model",
-      inputs: { model: "google/gemini-2.5-flash" },
-      shimPermission: clayAnonRule,
-      resolvedPolicy: anonPolicy,
-    });
-    assert.equal(paidClay.allowed, false);
-    if (!paidClay.allowed) assert.equal(paidClay.requiresAuth, true);
-
+    // Non-anonymous shims, upload, and delegation all trigger step-up auth
     for (const [slug, task] of [
       ["openrouter", "ask_model"],
       ["polly", "synthesize"],
@@ -930,5 +888,55 @@ describe("cognito RBAC policy (protected & tiered shims)", () => {
       g.__shimshimmaPgPool = prevPool;
       g.__shimshimmaPgPoolCreatedAt = prevCreated;
     }
+  });
+});
+
+describe("OAuth redirect origin structured transport helpers", () => {
+  it("round-trips origins including IPv4 loopback without embedding raw http://<ip> URLs in JSON", () => {
+    const raw = [
+      "https://us-east-1.quicksight.aws.amazon.com",
+      "https://muse.amazon.com",
+      "https://muse.ai",
+      "https://gemini.google.com",
+      "https://aistudio.google.com",
+      "https://quicksight.aws.amazon.com",
+      "https://quick.aws.amazon.com",
+      "https://claude.ai",
+      "https://claude.com",
+      "https://chatgpt.com",
+      "https://chat.openai.com",
+      "https://copilot.microsoft.com",
+      "http://localhost",
+      "http://127.0.0.1",
+      "http://127.0.0.1/",
+    ].join("\n");
+
+    const parsed = parseOAuthRedirectOriginsText(raw);
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+
+    const payloadJson = JSON.stringify(parsed.entries);
+    assert.ok(!payloadJson.includes("http://127.0.0.1"), "JSON payload must avoid raw http://<ipv4> for WAF compatibility");
+    assert.equal(parsed.entries.length, 14);
+
+    const serialized = serializeOAuthRedirectOriginEntries(parsed.entries);
+    assert.equal(serialized.ok, true);
+    if (!serialized.ok) return;
+
+    assert.equal(serialized.origins[0], "https://us-east-1.quicksight.aws.amazon.com");
+    assert.equal(serialized.origins.includes("http://localhost"), true);
+    assert.equal(serialized.origins.includes("http://127.0.0.1"), true);
+    assert.equal(serialized.origins.length, 14);
+
+    assert.equal(parseOAuthRedirectOriginsText("javascript:alert(1)").ok, false);
+    assert.equal(parseOAuthRedirectOriginsText("not-a-url").ok, false);
+    assert.equal(
+      serializeOAuthRedirectOriginEntries([{ scheme: "ftp", host: "example.com" }]).ok,
+      false,
+    );
+    assert.equal(
+      serializeOAuthRedirectOriginEntries([{ scheme: "http", host: "user:pass@127.0.0.1" }]).ok,
+      false,
+    );
   });
 });

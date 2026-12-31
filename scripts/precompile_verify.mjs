@@ -287,6 +287,48 @@ for (const file of appFiles) {
   }
 }
 
+// 4b. Mode Isolation Gate: Shim Lab stays lean & Studio doesn't statically import Lab/Firebase
+const labOnlyFiles = [
+  path.join(root, "src", "aistudio", "LabPage.tsx"),
+  path.join(root, "src", "aistudio", "ShimLabView.tsx"),
+];
+const LAB_FORBIDDEN_PATTERNS = [
+  /^@\/aws\//,
+  /^@\/mcp\//,
+  /^firebase\//,
+  /^@\/aistudio\/store$/,
+  /^@\/app\/actions$/,
+  /^@\/app\/actions\/index$/,
+  /^@\/app\/components\/(StudioShell|HomeDesk|WorkshopPanel|SettingsWorkspace)$/,
+];
+for (const lf of labOnlyFiles) {
+  if (!fs.existsSync(lf)) fail(`Missing expected Lab entry file: ${path.relative(root, lf)}`);
+  const src = fs.readFileSync(lf, "utf-8");
+  for (const spec of extractValueImports(src)) {
+    if (LAB_FORBIDDEN_PATTERNS.some((re) => re.test(spec))) {
+      fail(`Mode isolation violation: ${path.relative(root, lf)} must not statically import '${spec}'`);
+    }
+  }
+}
+
+const studioOnlyFiles = [
+  path.join(root, "src", "app", "StudioPage.tsx"),
+  path.join(root, "src", "app", "components", "StudioShell.tsx"),
+];
+const STUDIO_FORBIDDEN_PATTERNS = [
+  /^@\/aistudio\/(lab|LabPage|ShimLabView)$/,
+  /^firebase\//,
+];
+for (const sf of studioOnlyFiles) {
+  if (!fs.existsSync(sf)) fail(`Missing expected Studio entry file: ${path.relative(root, sf)}`);
+  const src = fs.readFileSync(sf, "utf-8");
+  for (const spec of extractValueImports(src)) {
+    if (STUDIO_FORBIDDEN_PATTERNS.some((re) => re.test(spec))) {
+      fail(`Mode isolation violation: ${path.relative(root, sf)} must not statically import '${spec}'`);
+    }
+  }
+}
+
 // 5. Per-table SQL RLS verification across migrations/*.sql
 const migDir = path.join(root, "migrations");
 const migFiles = fs.readdirSync(migDir).filter((f) => f.endsWith(".sql")).sort();

@@ -4,6 +4,7 @@
 // revision metadata for Server Components.
 import { isBedrockConfigured, isPollyBridgeConfigured } from "@/aws/bridge";
 import { pool } from "@/aws/db";
+import { getMissingCloudflareEnvVars } from "@/runtime/engines/cloudflare";
 import { isOpenRouterConfigured } from "@/runtime/engines/openrouter";
 import { getMissingYouTubeEnvVars } from "@/runtime/engines/youtube";
 
@@ -16,7 +17,11 @@ export function detectMissingShimEnvVars(shimName: string, declaredSecrets: stri
     }
   }
   const base = shimName.split("@")[0]?.trim().toLowerCase() ?? "";
-  if (base === "openrouter" && !isOpenRouterConfigured()) {
+  if (base === "cloudflare-ai" || base === "cloudflare-workers") {
+    for (const key of getMissingCloudflareEnvVars()) {
+      missing.add(key);
+    }
+  } else if (base === "openrouter" && !isOpenRouterConfigured()) {
     missing.add("OPENROUTER_API_KEY");
   } else if (base === "bedrock" && !isBedrockConfigured()) {
     missing.add("BEDROCK_REGION");

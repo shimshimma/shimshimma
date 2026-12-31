@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  buildTieredClientId,
-  canClientAccessShimTier,
+  buildAliasedClientId,
+  deriveDeterministicAlias,
+  formatClientAlias,
+  generateClientAlias,
+  normalizeClientAlias,
+  parseAliasedClientId,
+} from "@/core/client-alias";
+import {
   canClientAcceptDelegation,
   canClientSubmitJobs,
   friendlyClientRoleLabel,
-  friendlyClientTierLabel,
-  getBaseClientId,
-  inferClientTierFromId,
-  normalizeClientTier,
   resolveClientRolePolicy,
-  resolveClientTier,
 } from "@/core/client-roles";
 
 describe("client-roles", () => {
@@ -86,84 +87,32 @@ describe("client-roles", () => {
   });
 });
 
-describe("client-tiers (free vs paid)", () => {
-  it("normalizes, infers, and resolves client tiers and tiered IDs", () => {
-    assert.equal(normalizeClientTier("free"), "free");
-    assert.equal(normalizeClientTier(" PAID "), "paid");
-    assert.equal(normalizeClientTier("enterprise"), null);
+describe("client-alias (two-word memorable aliases)", () => {
+  it("generates, normalizes, formats, and derives deterministic aliases", () => {
+    const gen = generateClientAlias();
+    assert.match(gen, /^[a-z]+-[a-z]+$/);
 
-    assert.equal(inferClientTierFromId("gemini"), "free");
-    assert.equal(inferClientTierFromId("gemini-paid"), "paid");
-    assert.equal(inferClientTierFromId("gemini_paid"), "paid");
-    assert.equal(inferClientTierFromId("paid-gemini"), "paid");
-    assert.equal(inferClientTierFromId("paid_muse"), "paid");
-    assert.equal(inferClientTierFromId("unpaid"), "free");
+    assert.equal(normalizeClientAlias("  Fuzzy Ferret  "), "fuzzy-ferret");
+    assert.equal(normalizeClientAlias("CALM_OTTER"), "calm-otter");
+    assert.equal(normalizeClientAlias("x"), null);
 
-    assert.equal(resolveClientTier({ tier: "paid", clientId: "gemini" }), "paid");
-    assert.equal(resolveClientTier({ tier: "free", clientId: "gemini-paid" }), "free");
-    assert.equal(resolveClientTier({ clientId: "gemini-paid" }), "paid");
-    assert.equal(resolveClientTier({ clientId: "gemini" }), "free");
-
-    assert.equal(getBaseClientId("gemini-paid"), "gemini");
-    assert.equal(getBaseClientId("paid-gemini"), "gemini");
-    assert.equal(getBaseClientId("gemini"), "gemini");
-    assert.equal(buildTieredClientId("gemini", "paid"), "gemini-paid");
-    assert.equal(buildTieredClientId("gemini-paid", "free"), "gemini");
-    assert.equal(friendlyClientTierLabel("free"), "Free");
-    assert.equal(friendlyClientTierLabel("paid"), "Paid");
+    assert.equal(formatClientAlias("fuzzy-ferret"), "Fuzzy Ferret");
+    assert.equal(deriveDeterministicAlias("abc"), deriveDeterministicAlias("abc"));
+    assert.match(deriveDeterministicAlias("abc"), /^[a-z]+-[a-z]+$/);
   });
 
-  it("gates paid shim tasks behind paid clients only when enforced", () => {
-    assert.equal(
-      canClientAccessShimTier({
-        clientId: "gemini",
-        clientTier: "free",
-        shimTier: "paid",
-        enforcePaidClientGate: false,
-      }).ok,
-      true,
-    );
+  it("builds and parses aliased client IDs cleanly", () => {
+    assert.equal(buildAliasedClientId("gemini", "fuzzy-ferret"), "gemini-fuzzy-ferret");
+    assert.equal(buildAliasedClientId("gemini-fuzzy-ferret", "fuzzy-ferret"), "gemini-fuzzy-ferret");
 
-    assert.equal(
-      canClientAccessShimTier({
-        clientId: "gemini",
-        clientTier: "free",
-        shimTier: "free",
-        enforcePaidClientGate: true,
-      }).ok,
-      true,
-    );
+    const parsed = parseAliasedClientId("gemini-fuzzy-ferret");
+    assert.equal(parsed.family, "gemini");
+    assert.equal(parsed.alias, "fuzzy-ferret");
+    assert.equal(parsed.aliasLabel, "Fuzzy Ferret");
 
-    assert.equal(
-      canClientAccessShimTier({
-        clientId: "amplify_ui",
-        clientTier: "free",
-        shimTier: "paid",
-        enforcePaidClientGate: true,
-      }).ok,
-      true,
-    );
-
-    assert.equal(
-      canClientAccessShimTier({
-        clientId: "gemini-paid",
-        clientTier: "paid",
-        shimTier: "paid",
-        enforcePaidClientGate: true,
-      }).ok,
-      true,
-    );
-
-    const blocked = canClientAccessShimTier({
-      clientId: "gemini",
-      clientTier: "free",
-      shimTier: "paid",
-      enforcePaidClientGate: true,
-    });
-    assert.equal(blocked.ok, false);
-    if (!blocked.ok) {
-      assert.equal(blocked.code, "CLIENT_TIER_REQUIRED");
-      assert.ok(blocked.hint.includes("gemini-paid"));
-    }
+    const plain = parseAliasedClientId("claude");
+    assert.equal(plain.family, "claude");
+    assert.equal(plain.alias, null);
+    assert.equal(plain.aliasLabel, null);
   });
 });
