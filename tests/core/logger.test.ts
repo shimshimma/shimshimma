@@ -95,7 +95,7 @@ describe("multi-level structured logger", () => {
   });
 
   it("extracts request correlation IDs and CloudFront IDs", () => {
-    const req = new Request("https://shim.amplify.app/api/mcp", {
+    const req = new Request("https://shim.amplify.app/mcp", {
       headers: {
         "x-request-id": "req_custom_42",
         "x-amz-cf-id": "cf_abc123",
@@ -106,7 +106,7 @@ describe("multi-level structured logger", () => {
       cf_id: "cf_abc123",
     });
 
-    const fallback = extractRequestLogContext(new Request("https://shim.amplify.app/api/mcp"));
+    const fallback = extractRequestLogContext(new Request("https://shim.amplify.app/mcp"));
     assert.match(fallback.request_id, /^req_[a-f0-9]{8}$/);
     assert.equal(fallback.cf_id, undefined);
   });

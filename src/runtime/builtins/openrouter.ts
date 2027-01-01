@@ -11,6 +11,43 @@ import {
   type OpenRouterChatMessage,
 } from "@/runtime/engines/openrouter";
 import { ShimConfigError, ShimValidationError, type BuiltInShimDefinition } from "@/runtime/types";
+import type { ShimExecutionContext } from "@/runtime/types";
+
+async function routeOpenRouterChat(
+  ctx: ShimExecutionContext,
+  args: Parameters<typeof callOpenRouterChat>[0],
+) {
+  let native: Awaited<ReturnType<typeof callOpenRouterChat>> | undefined;
+  const messages = [
+    ...(args.system ? [{ role: "system" as const, content: args.system }] : []),
+    ...(args.messages ?? []),
+    ...(args.prompt ? [{ role: "user" as const, content: args.prompt }] : []),
+  ];
+  const invoke = async () => {
+    native = await callOpenRouterChat(args);
+    return native.reply;
+  };
+  const reply = ctx.requestAI
+    ? await ctx.requestAI({
+        model: args.model ?? getOpenRouterDefaultModel(),
+        messages,
+        requiredFormat: args.responseFormat ? "json" : "text",
+      }, invoke)
+    : await invoke();
+  return native ?? {
+    model_requested: args.model ?? getOpenRouterDefaultModel(),
+    model_used: args.model ?? getOpenRouterDefaultModel(),
+    ok: true,
+    reply,
+    latency_ms: 0,
+    prompt_tokens: 0,
+    completion_tokens: 0,
+    total_tokens: 0,
+    finish_reason: "stop",
+    generation_id: null,
+    cost_usd: null,
+  };
+}
 
 export const openRouterShim: BuiltInShimDefinition = {
   name: "openrouter",
@@ -186,7 +223,7 @@ export const openRouterShim: BuiltInShimDefinition = {
       };
     }
 
-    if (process.env.MOCK_AWS_BRIDGE !== "true" && !isOpenRouterConfigured()) {
+    if (ctx.aiMode !== "custom_ai" && process.env.MOCK_AWS_BRIDGE !== "true" && !isOpenRouterConfigured()) {
       throw new ShimConfigError("OPENROUTER_API_KEY is not configured.", {
         hint: "Set OPENROUTER_API_KEY in Amplify secrets and redeploy.",
       });
@@ -258,7 +295,7 @@ export const openRouterShim: BuiltInShimDefinition = {
     const firstModel = targetModels[0] ?? getOpenRouterDefaultModel();
     const report =
       ctx.taskName === "ask_model"
-        ? await callOpenRouterChat({
+        ? await routeOpenRouterChat(ctx, {
             model: firstModel,
             prompt: prompt || undefined,
             messages: messages.length > 0 ? messages : undefined,
@@ -277,13 +314,31 @@ export const openRouterShim: BuiltInShimDefinition = {
             failed_count: single.ok ? 0 : 1,
             total_cost_usd: single.cost_usd,
           }))
-        : await compareOpenRouterModels({
+        : ctx.aiMode !== "custom_ai"
+          ? await compareOpenRouterModels({
             models: targetModels,
             prompt,
             system,
             temperature,
             maxTokens,
-          });
+          })
+          : await (async () => {
+              const results = [];
+              for (const model of targetModels.slice(0, MAX_OPENROUTER_COMPARE_MODELS)) {
+                results.push(await routeOpenRouterChat(ctx, { model, prompt, system, temperature, maxTokens }));
+              }
+              const succeeded_count = results.filter((item) => item.ok).length;
+              return {
+                base_url: getOpenRouterBaseUrl(),
+                prompt,
+                system: system ?? null,
+                mock: false,
+                results,
+                succeeded_count,
+                failed_count: results.length - succeeded_count,
+                total_cost_usd: null,
+              };
+            })();
 
     const anySucceeded = report.succeeded_count > 0;
     const art = await ctx.saveJsonArtifact("openrouter_report.json", report);

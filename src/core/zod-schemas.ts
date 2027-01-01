@@ -75,6 +75,7 @@ export const UploadShimManifestSchema = z
         z
           .object({
             name: z.string().min(1).max(80),
+            ai_modes: z.array(z.enum(["api", "custom_ai"])).max(2).optional(),
             description: z.string().max(500).optional(),
             when_to_use: z.string().max(300).optional(),
             example_inputs: z.array(InputItemSchema).max(25).optional(),

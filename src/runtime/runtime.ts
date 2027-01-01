@@ -33,6 +33,8 @@ import {
   type PersistedArtifact,
   type ShimErrorCode,
   type ShimExecutionContext,
+  type ShimAiTicket,
+  ShimAiTicketYield,
   type ShimManifestShape,
   type ShimQuarantineInfo,
   type ShimTaskOutcome,
@@ -429,6 +431,9 @@ export async function executeBuiltInShim(args: {
   manifest: ShimManifestShape;
   rawInputs: Array<{ name: string; mode?: string; value?: unknown }>;
   inputRecord?: Record<string, unknown>;
+  aiMode?: "api" | "custom_ai";
+  aiAnswers?: string[];
+  aiRunId?: string;
 }): Promise<ShimExecutionResult> {
   const operation = args.operation ?? "submit_job";
 
@@ -552,7 +557,8 @@ export async function executeBuiltInShim(args: {
     `INSERT INTO public.jobs
        (job_id, tenant_id, request_id, idempotency_key, client_id, namespace,
         shim_version_id, task_name, runtime, ai_policy, attestation, state, input_json)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'aws_bridge', $9, 'bridge_verified', 'running', $10::jsonb)`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'aws_bridge', $9, 'bridge_verified', 'running', $10::jsonb)
+     ON CONFLICT (job_id) DO UPDATE SET state = 'running', result_json = NULL, updated_at = now()`,
     [
       args.jobId,
       args.tenantId,
@@ -582,9 +588,28 @@ export async function executeBuiltInShim(args: {
     taskName: args.taskName,
     runtime: "aws_bridge",
     aiPolicy: args.aiPolicy,
+    aiMode: args.aiMode ?? "api",
     manifest: args.manifest,
     rawInputs: args.rawInputs,
     inputs: validatedInputs,
+    async requestAI(request, apiCall) {
+      if ((args.aiMode ?? "api") === "api") return apiCall();
+      const answerIndex = aiAnswerIndex++;
+      const supplied = args.aiAnswers?.[answerIndex];
+      if (typeof supplied === "string") return supplied;
+      const runId = args.aiRunId ?? args.jobId;
+      const ticket: ShimAiTicket = {
+        ticket_id: `tkt_${runId.replace(/[^a-zA-Z0-9_-]/g, "").slice(-24)}_${answerIndex + 1}`,
+        model_hint: request.model.slice(0, 120),
+        required_format: request.requiredFormat ?? "text",
+        messages: request.messages.slice(0, 24).map((message) => ({
+          role: message.role,
+          content: message.content.slice(0, 24_000),
+        })),
+        step_index: answerIndex + 1,
+      };
+      throw new ShimAiTicketYield(ticket);
+    },
     async saveArtifact(opts) {
       return persistShimArtifact({
         tenantId: args.tenantId,
@@ -626,6 +651,7 @@ export async function executeBuiltInShim(args: {
       });
     },
   };
+  let aiAnswerIndex = 0;
 
   logInfo("shim.run.start", {
     component: "shim.runtime",
@@ -637,11 +663,43 @@ export async function executeBuiltInShim(args: {
   });
 
   try {
-    const outcome: ShimTaskOutcome = await runWithTimeout(
-      shimDef.execute(ctx),
-      shimDef.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      `${args.shimVersionId}:${args.taskName}`,
-    );
+    let outcome: ShimTaskOutcome;
+    try {
+      outcome = await runWithTimeout(
+        shimDef.execute(ctx),
+        shimDef.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        `${args.shimVersionId}:${args.taskName}`,
+      );
+    } catch (err) {
+      if (!(err instanceof ShimAiTicketYield)) throw err;
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      const ticketResult = {
+        summary: "Waiting for the connected chat model to complete this AI step.",
+        ai_mode: "custom_ai",
+        status: "NEEDS_AI",
+        ticket: err.ticket,
+        duration_ms: durationMs,
+      };
+      await pool.query(
+        `UPDATE public.jobs SET state = 'running', result_json = $2::jsonb, updated_at = now() WHERE job_id = $1`,
+        [args.jobId, JSON.stringify(ticketResult)],
+      );
+      return {
+        httpStatus: 200,
+        jobResult: ticketResult,
+        responseBody: {
+          status: "ok",
+          request_id: args.requestId,
+          operation,
+          job: {
+            job_id: args.jobId,
+            state: "running",
+            attestation: "bridge_verified",
+            ...ticketResult,
+          },
+        },
+      };
+    }
 
     const state = outcome.state === "failed" ? "failed" : "succeeded";
 
@@ -918,6 +976,9 @@ export async function executeDynamicJsShim(args: {
   sourceCode: string;
   rawInputs: Array<{ name: string; mode?: string; value?: unknown }>;
   inputRecord?: Record<string, unknown>;
+  aiMode?: "api" | "custom_ai";
+  aiAnswers?: string[];
+  aiRunId?: string;
 }): Promise<ShimExecutionResult> {
   const operation = args.operation ?? "submit_job";
 
@@ -1066,7 +1127,8 @@ export async function executeDynamicJsShim(args: {
     `INSERT INTO public.jobs
        (job_id, tenant_id, request_id, idempotency_key, client_id, namespace,
         shim_version_id, task_name, runtime, ai_policy, attestation, state, input_json)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'amplify_js', $9, 'bridge_verified', 'running', $10::jsonb)`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'amplify_js', $9, 'bridge_verified', 'running', $10::jsonb)
+     ON CONFLICT (job_id) DO UPDATE SET state = 'running', result_json = NULL, updated_at = now()`,
     [
       args.jobId,
       args.tenantId,
@@ -1114,14 +1176,91 @@ export async function executeDynamicJsShim(args: {
     job_id: args.jobId,
     client_id: args.clientId,
   });
-  const jsResult = await runJsShimInAmplify({
-    shimVersionId: args.shimVersionId,
-    sourceCode: args.sourceCode,
-    entrypoint: args.entrypoint,
-    manifest: args.manifest as Record<string, unknown>,
-    task: args.taskName,
-    params: resolvedImg.params,
-  });
+  let aiAnswerIndex = 0;
+  let jsResult: Awaited<ReturnType<typeof runJsShimInAmplify>>;
+  try {
+    jsResult = await runJsShimInAmplify({
+      shimVersionId: args.shimVersionId,
+      sourceCode: args.sourceCode,
+      entrypoint: args.entrypoint,
+      manifest: args.manifest as Record<string, unknown>,
+      task: args.taskName,
+      params: resolvedImg.params,
+      aiMode: args.aiMode ?? "api",
+      aiRequest: async (rawRequest, rawApiCall) => {
+        if (!rawRequest || typeof rawRequest !== "object" || Array.isArray(rawRequest)) {
+          throw new ShimValidationError("AI request must be an object.");
+        }
+        const request = rawRequest as Record<string, unknown>;
+        const rawMessages = Array.isArray(request.messages) ? request.messages : [];
+        const messages: ShimAiTicket["messages"] = [];
+        for (const raw of rawMessages.slice(0, 24)) {
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+          const item = raw as Record<string, unknown>;
+          if (!["system", "user", "assistant"].includes(String(item.role))) continue;
+          if (typeof item.content === "string") {
+            messages.push({ role: item.role as "system" | "user" | "assistant", content: item.content.slice(0, 24_000) });
+            continue;
+          }
+          if (!Array.isArray(item.content) || item.content.length > 16) continue;
+          const content: Array<Record<string, unknown>> = [];
+          for (const part of item.content) {
+            if (!part || typeof part !== "object" || Array.isArray(part)) continue;
+            const value = part as Record<string, unknown>;
+            if (value.type === "text" && typeof value.text === "string") {
+              content.push({ type: "text", text: value.text.slice(0, 24_000) });
+            } else if (value.type === "image_url" && value.image_url && typeof value.image_url === "object") {
+              const imageUrl = (value.image_url as Record<string, unknown>).url;
+              if (typeof imageUrl === "string" && imageUrl.length <= 5_500_000 && /^(https:\/\/|data:image\/(?:png|jpeg|webp|gif);base64,)/i.test(imageUrl)) {
+                content.push({ type: "image_url", image_url: { url: imageUrl } });
+              }
+            }
+          }
+          if (content.length > 0) messages.push({ role: item.role as "system" | "user" | "assistant", content });
+        }
+        if (messages.length === 0) throw new ShimValidationError("AI request requires messages.");
+        if ((args.aiMode ?? "api") === "api") {
+          if (typeof rawApiCall !== "function") throw new ShimValidationError("API mode requires a native provider callback.");
+          const value = await (rawApiCall as () => Promise<unknown>)();
+          if (typeof value !== "string") throw new ShimValidationError("Native AI callback must return text.");
+          return value;
+        }
+        const answerIndex = aiAnswerIndex++;
+        const supplied = args.aiAnswers?.[answerIndex];
+        if (typeof supplied === "string") return supplied;
+        throw new ShimAiTicketYield({
+          ticket_id: `tkt_${(args.aiRunId ?? args.jobId).replace(/[^a-zA-Z0-9_-]/g, "").slice(-24)}_${answerIndex + 1}`,
+          model_hint: typeof request.model === "string" ? request.model.slice(0, 120) : "chat_bot",
+          required_format: request.required_format === "json" ? "json" : "text",
+          messages,
+          step_index: answerIndex + 1,
+        });
+      },
+    });
+  } catch (err) {
+    if (!(err instanceof ShimAiTicketYield)) throw err;
+    const ticketResult = {
+      summary: "Waiting for the connected chat model to complete this AI step.",
+      ai_mode: "custom_ai",
+      status: "NEEDS_AI",
+      ticket: err.ticket,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    };
+    await pool.query(
+      `UPDATE public.jobs SET state = 'running', result_json = $2::jsonb, updated_at = now() WHERE job_id = $1`,
+      [args.jobId, JSON.stringify(ticketResult)],
+    );
+    return {
+      httpStatus: 200,
+      jobResult: ticketResult,
+      responseBody: {
+        status: "ok",
+        request_id: args.requestId,
+        operation,
+        job: { job_id: args.jobId, state: "running", runtime: "amplify_js", ...ticketResult },
+      },
+    };
+  }
 
   const emittedOutputs: PersistedArtifact[] = [];
   for (const out of jsResult.outputs) {

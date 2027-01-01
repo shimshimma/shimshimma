@@ -241,7 +241,7 @@ describe("operator session auth", () => {
         assert.equal(isHeaderStoreOperatorAuthorized(headers), true);
 
         const stateTok = createOperatorCognitoStateToken({
-          cog_redirect_uri: "https://shim.amplify.app/api/mcp/oauth/cognito/callback",
+          cog_redirect_uri: "https://shim.amplify.app/mcp/oauth/cognito/callback",
           cog_code_verifier: "verifier-123",
           nonce_hash: "nonce-hash-abc",
           return_to: "/?tab=shims",
@@ -473,12 +473,12 @@ function withShareEnv(
 describe("control panel share links", () => {
   it("accepts only safe https URLs without credentials or control characters", () => {
     assert.equal(
-      parseSafeHttpsUrl("  https://shim.amplify.app/api/mcp  "),
-      "https://shim.amplify.app/api/mcp",
+      parseSafeHttpsUrl("  https://shim.amplify.app/mcp  "),
+      "https://shim.amplify.app/mcp",
     );
     assert.equal(parseSafeHttpsUrl(undefined), null);
     assert.equal(parseSafeHttpsUrl("   "), null);
-    assert.equal(parseSafeHttpsUrl("http://shim.amplify.app/api/mcp"), null);
+    assert.equal(parseSafeHttpsUrl("http://shim.amplify.app/mcp"), null);
     assert.equal(parseSafeHttpsUrl("javascript:alert(1)"), null);
     assert.equal(parseSafeHttpsUrl("data:text/html,<script>alert(1)</script>"), null);
     assert.equal(parseSafeHttpsUrl("https://user:pass@example.com/folder"), null);
@@ -502,7 +502,7 @@ describe("control panel share links", () => {
         visible: true,
         publicEnabled: false,
         mcpEnabled: operator.mcpEnabled,
-        mcpUrl: "https://shim.amplify.app/api/mcp",
+        mcpUrl: "https://shim.amplify.app/mcp",
       });
     });
 
@@ -518,7 +518,7 @@ describe("control panel share links", () => {
         visible: true,
         publicEnabled: true,
         mcpEnabled: viewer.mcpEnabled,
-        mcpUrl: "https://shim.amplify.app/api/mcp",
+        mcpUrl: "https://shim.amplify.app/mcp",
       });
     });
   });

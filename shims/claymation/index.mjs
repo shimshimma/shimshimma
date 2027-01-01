@@ -1181,7 +1181,7 @@ export async function run(input, ctx) {
     }
 
     const apiKey = String(ctx?.secrets?.OPENROUTER_API_KEY ?? "").trim();
-    if (!apiKey) {
+    if (!apiKey && ctx?.ai_mode !== "custom_ai") {
       return {
         status: "failed",
         summary:
@@ -1247,42 +1247,51 @@ export async function run(input, ctx) {
       `Calling OpenRouter model '${model}' (${resolvedImageUrl ? "with reference image" : "text-only"}).`,
     );
 
-    const resp = await ctx.fetch(OPENROUTER_CHAT_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "X-Title": "ShimShimma Claymation",
-      },
-      body: JSON.stringify({
+    let nativeBody = null;
+    const text = await ctx.request_ai(
+      {
         model,
-        temperature: 0.4,
-        max_tokens: maxTokens,
-        response_format: { type: "json_object" },
+        required_format: "json",
         messages: [
           { role: "system", content: CLAYMATION_SYSTEM_PROMPT },
-          { role: "user", content: userParts },
+          {
+            role: "user",
+            content: userParts,
+          },
         ],
-      }),
-    });
-
-    if (!resp.ok) {
-      const errBody = await resp.text();
-      return {
-        status: "failed",
-        summary: `OpenRouter HTTP ${resp.status}: ${errBody.slice(0, 180)}`,
-        outputs: [],
-      };
-    }
-
-    const body = await resp.json();
-    const content = body?.choices?.[0]?.message?.content;
-    const text =
-      typeof content === "string"
-        ? content
-        : Array.isArray(content)
-          ? content.map((c) => (typeof c?.text === "string" ? c.text : "")).join("\n")
-          : "";
+      },
+      async () => {
+        const resp = await ctx.fetch(OPENROUTER_CHAT_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            "X-Title": "ShimShimma Claymation",
+          },
+          body: JSON.stringify({
+            model,
+            temperature: 0.4,
+            max_tokens: maxTokens,
+            response_format: { type: "json_object" },
+            messages: [
+              { role: "system", content: CLAYMATION_SYSTEM_PROMPT },
+              { role: "user", content: userParts },
+            ],
+          }),
+        });
+        if (!resp.ok) {
+          const errBody = await resp.text();
+          throw new Error(`OpenRouter HTTP ${resp.status}: ${errBody.slice(0, 180)}`);
+        }
+        nativeBody = await resp.json();
+        const content = nativeBody?.choices?.[0]?.message?.content;
+        return typeof content === "string"
+          ? content
+          : Array.isArray(content)
+            ? content.map((c) => (typeof c?.text === "string" ? c.text : "")).join("\n")
+            : "";
+      },
+    );
     const parsedScene = extractJsonObject(text);
     if (!parsedScene || typeof parsedScene !== "object") {
       return {
@@ -1306,8 +1315,8 @@ export async function run(input, ctx) {
       };
     }
 
-    const modelUsed = typeof body?.model === "string" && body.model ? body.model : model;
-    const usage = body?.usage && typeof body.usage === "object" ? body.usage : {};
+    const modelUsed = typeof nativeBody?.model === "string" && nativeBody.model ? nativeBody.model : model;
+    const usage = nativeBody?.usage && typeof nativeBody.usage === "object" ? nativeBody.usage : {};
     const outputs = buildModelOutputs(scene, animationPrompt);
 
     return {

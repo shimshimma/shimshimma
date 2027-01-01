@@ -1,4 +1,4 @@
-// app/api/mcp/oauth/register/route.ts
+// app/mcp/oauth/register/route.ts
 // RFC 7591 stateless Dynamic Client Registration endpoint for MCP OAuth 2.1.
 import { NextResponse } from "next/server";
 import { createLogger, extractRequestLogContext } from "@/core/logger";

@@ -320,6 +320,7 @@ export interface PersistedArtifact {
 
 export interface ShimManifestTask {
   name: string;
+  ai_modes?: Array<"api" | "custom_ai">;
   description?: string;
   when_to_use?: string;
   example_inputs?: Array<{ name: string; mode: string; value?: unknown }>;
@@ -376,6 +377,13 @@ export interface ShimExecutionContext {
   readonly taskName: string;
   readonly runtime: string;
   readonly aiPolicy: string;
+  /** `api` keeps the shim's native provider path; `custom_ai` yields MCP work tickets. */
+  readonly aiMode?: "api" | "custom_ai";
+  /** Route a model call through the selected mode. `apiCall` is the shim's native provider implementation. */
+  requestAI?(
+    request: { model: string; messages: Array<{ role: "system" | "user" | "assistant"; content: string }>; requiredFormat?: "text" | "json" },
+    apiCall: () => Promise<string>,
+  ): Promise<string>;
   readonly manifest: ShimManifestShape;
   readonly rawInputs: Array<{ name: string; mode?: string; value?: unknown }>;
   readonly inputs: Record<string, unknown>;
@@ -397,6 +405,24 @@ export interface ShimExecutionContext {
     },
   ): Promise<PersistedArtifact>;
   log(message: string): void;
+}
+
+export interface ShimAiTicket {
+  ticket_id: string;
+  model_hint: string;
+  required_format: "text" | "json";
+  messages: Array<{ role: "system" | "user" | "assistant"; content: unknown }>;
+  step_index: number;
+}
+
+export class ShimAiTicketYield extends Error {
+  readonly ticket: ShimAiTicket;
+
+  constructor(ticket: ShimAiTicket) {
+    super("Shim execution yielded an AI ticket.");
+    this.name = "ShimAiTicketYield";
+    this.ticket = ticket;
+  }
 }
 
 export interface BuiltInShimDefinition {

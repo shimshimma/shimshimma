@@ -339,7 +339,15 @@ describe("Code cleanup, deduplication & UI contract invariants", () => {
       encoding: "utf-8",
       env: dryEnv,
     });
-    assert.ok(pollyOut.includes("POLLY_BRIDGE_ACCESS_KEY_ID"));
+    assert.ok(pollyOut.includes("POLLY_USE_IAM_ROLE"));
+    assert.ok(!pollyOut.includes("create-access-key"), "default Polly setup must not create static IAM keys");
+
+    const pollyKeysOut = execFileSync("bash", [setupPath, "polly", "--iam-user-keys", "--dry-run", "--non-interactive"], {
+      encoding: "utf-8",
+      env: dryEnv,
+    });
+    assert.ok(pollyKeysOut.includes("create-access-key"), "static Polly keys require explicit opt-in");
+    assert.ok(pollyKeysOut.includes("POLLY_BRIDGE_ACCESS_KEY_ID"));
 
     const cogOut = execFileSync("bash", [setupPath, "cognito", "--dry-run", "--non-interactive"], {
       encoding: "utf-8",

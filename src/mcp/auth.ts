@@ -1,7 +1,7 @@
 // lib/mcp/auth.ts
 // Stateless OAuth 2.1 + PKCE (S256) + Dynamic Client Registration (RFC 7591)
 // with optional Amazon Cognito OAuth + RBAC ("OAuth via Cognito all the way through")
-// and optional static Bearer authentication for /api/mcp.
+// and optional static Bearer authentication for /mcp.
 import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { isAiStudioMode, resolvePublicOrigin } from "@/core/app-config";

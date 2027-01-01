@@ -89,7 +89,7 @@ if (args.dryRun) {
   console.log(`Updated amplify.jsonc name: '${previousName}' -> '${args.name}'`);
 }
 
-const callbackUrl = `${origin}/api/mcp/oauth/cognito/callback`;
+const callbackUrl = `${origin}/mcp/oauth/cognito/callback`;
 const appFlag = `--app ${args.name} -e ${args.env} --region ${args.region}`;
 
 console.log(`
@@ -97,7 +97,7 @@ Next steps for '${args.name}' (${args.region}, env: ${args.env}):
 
 1. Target URLs
    App Origin:           ${origin}
-   MCP Connector URL:    ${origin}/api/mcp
+   MCP Connector URL:    ${origin}/mcp
    Cognito Callback URL: ${callbackUrl}
    Cognito Sign-Out URL: ${origin}/
 

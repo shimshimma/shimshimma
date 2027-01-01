@@ -108,7 +108,7 @@ describe("app-config multi-app portability & origin hardening", () => {
       () => {
         assert.equal(
           getCognitoCallbackUrl("https://demo-hub.amplify.app/"),
-          "https://demo-hub.amplify.app/api/mcp/oauth/cognito/callback",
+          "https://demo-hub.amplify.app/mcp/oauth/cognito/callback",
         );
         assert.equal(getAppUserAgent("LinkCheck"), "DemoHub-LinkCheck/1.0 (+https://demo-hub.amplify.app)");
         assert.equal(

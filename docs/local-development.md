@@ -26,7 +26,7 @@
    ```bash
    SHIMSHIMMA_MODE=amplify NEXT_PUBLIC_SHIMSHIMMA_MODE=amplify npm run dev
    ```
-   The Studio UI and `/api/mcp` listen on port **`3000`**.
+   The Studio UI and `/mcp` listen on port **`3000`**.
 
 ## Verification Commands
 

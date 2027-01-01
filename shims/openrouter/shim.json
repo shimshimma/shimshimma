@@ -11,8 +11,12 @@
     "strategy": "bridge_probe",
     "notes": "Checks that OPENROUTER_API_KEY is configured."
   },
-  "network": ["https://openrouter.ai"],
-  "secrets": ["OPENROUTER_API_KEY"],
+  "network": [
+    "https://openrouter.ai"
+  ],
+  "secrets": [
+    "OPENROUTER_API_KEY"
+  ],
   "aws_bridge": {
     "service": "openrouter"
   },
@@ -22,8 +26,16 @@
       "description": "List available OpenRouter models with optional free-tier, provider, search, and limit filters.",
       "when_to_use": "Use first to find exact OpenRouter model slugs (including ':free' models) before calling ask_model or compare_models.",
       "example_inputs": [
-        { "name": "free_only", "mode": "inline", "value": true },
-        { "name": "limit", "mode": "inline", "value": 20 }
+        {
+          "name": "free_only",
+          "mode": "inline",
+          "value": true
+        },
+        {
+          "name": "limit",
+          "mode": "inline",
+          "value": 20
+        }
       ],
       "input_schema": {
         "type": "object",
@@ -58,7 +70,11 @@
       },
       "output_schema": {
         "type": "object",
-        "required": ["models", "count", "source"]
+        "required": [
+          "models",
+          "count",
+          "source"
+        ]
       }
     },
     {
@@ -66,9 +82,21 @@
       "description": "Send a prompt or chat history to one OpenRouter model and return the reply, timing, tokens, and cost.",
       "when_to_use": "Use when you want one answer from any OpenRouter model (or 'openrouter/auto').",
       "example_inputs": [
-        { "name": "model", "mode": "inline", "value": "google/gemma-3-27b-it:free" },
-        { "name": "prompt", "mode": "inline", "value": "Give a 2-sentence summary of HTTP 206 Partial Content." },
-        { "name": "max_tokens", "mode": "inline", "value": 256 }
+        {
+          "name": "model",
+          "mode": "inline",
+          "value": "google/gemma-3-27b-it:free"
+        },
+        {
+          "name": "prompt",
+          "mode": "inline",
+          "value": "Give a 2-sentence summary of HTTP 206 Partial Content."
+        },
+        {
+          "name": "max_tokens",
+          "mode": "inline",
+          "value": 256
+        }
       ],
       "input_schema": {
         "type": "object",
@@ -94,10 +122,22 @@
             "description": "Optional chat messages array of { role: 'system'|'user'|'assistant', content: string }.",
             "items": {
               "type": "object",
-              "required": ["role", "content"],
+              "required": [
+                "role",
+                "content"
+              ],
               "properties": {
-                "role": { "type": "string", "enum": ["system", "user", "assistant"] },
-                "content": { "type": "string" }
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "system",
+                    "user",
+                    "assistant"
+                  ]
+                },
+                "content": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -133,26 +173,54 @@
       },
       "output_schema": {
         "type": "object",
-        "required": ["results", "succeeded_count", "failed_count", "base_url"]
-      }
+        "required": [
+          "results",
+          "succeeded_count",
+          "failed_count",
+          "base_url"
+        ]
+      },
+      "ai_modes": [
+        "api",
+        "custom_ai"
+      ]
     },
     {
       "name": "compare_models",
       "description": "Run the same prompt across up to 25 OpenRouter models in parallel and return replies, timing, tokens, and cost.",
       "when_to_use": "Use to compare quality, speed, and price across several OpenRouter models at once.",
       "example_inputs": [
-        { "name": "models", "mode": "inline", "value": ["google/gemma-3-27b-it:free", "meta-llama/llama-3.3-70b-instruct:free"] },
-        { "name": "prompt", "mode": "inline", "value": "List 3 differences between SQLite and Postgres." },
-        { "name": "max_tokens", "mode": "inline", "value": 256 }
+        {
+          "name": "models",
+          "mode": "inline",
+          "value": [
+            "google/gemma-3-27b-it:free",
+            "meta-llama/llama-3.3-70b-instruct:free"
+          ]
+        },
+        {
+          "name": "prompt",
+          "mode": "inline",
+          "value": "List 3 differences between SQLite and Postgres."
+        },
+        {
+          "name": "max_tokens",
+          "mode": "inline",
+          "value": 256
+        }
       ],
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["prompt"],
+        "required": [
+          "prompt"
+        ],
         "properties": {
           "models": {
             "type": "array",
-            "items": { "type": "string" },
+            "items": {
+              "type": "string"
+            },
             "minItems": 1,
             "maxItems": 25,
             "default": [
@@ -163,7 +231,9 @@
           },
           "model_ids": {
             "type": "array",
-            "items": { "type": "string" },
+            "items": {
+              "type": "string"
+            },
             "minItems": 1,
             "maxItems": 25,
             "description": "Optional alias for 'models'."
@@ -196,8 +266,17 @@
       },
       "output_schema": {
         "type": "object",
-        "required": ["results", "succeeded_count", "failed_count", "base_url"]
-      }
+        "required": [
+          "results",
+          "succeeded_count",
+          "failed_count",
+          "base_url"
+        ]
+      },
+      "ai_modes": [
+        "api",
+        "custom_ai"
+      ]
     },
     {
       "name": "key_status",
@@ -211,7 +290,9 @@
       },
       "output_schema": {
         "type": "object",
-        "required": ["configured"]
+        "required": [
+          "configured"
+        ]
       }
     }
   ]

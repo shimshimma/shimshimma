@@ -62,6 +62,9 @@ export async function processEnvelope(args: {
   clientId: string;
   envelope: unknown;
   jobIdOverride?: string;
+  aiMode?: "api" | "custom_ai";
+  aiAnswers?: string[];
+  aiRunId?: string;
 }): Promise<{ httpStatus: number; responseBody: Record<string, unknown> }> {
   const principal = { tenantId: args.tenantId ?? "default" };
   const clientId = args.clientId || "gemini";
@@ -273,6 +276,9 @@ export async function processEnvelope(args: {
           manifest,
           rawInputs: p.data.inputs,
           inputRecord: p.data as Record<string, unknown>,
+          aiMode: args.aiMode,
+          aiAnswers: args.aiAnswers,
+          aiRunId: args.aiRunId,
         });
         httpStatus = execRes.httpStatus;
         responseBody = execRes.responseBody;
@@ -329,6 +335,9 @@ export async function processEnvelope(args: {
             sourceCode: bundle.source_code,
             rawInputs: p.data.inputs,
             inputRecord: p.data as Record<string, unknown>,
+            aiMode: args.aiMode,
+            aiAnswers: args.aiAnswers,
+            aiRunId: args.aiRunId,
           });
           httpStatus = execRes.httpStatus;
           responseBody = execRes.responseBody;

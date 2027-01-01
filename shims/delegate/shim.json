@@ -16,7 +16,7 @@
   "client_protocol": {
     "discovery": {
       "mcp_tools": ["list_tasks", "get_task", "list_tools", "submit_task", "complete_task", "get_result"],
-      "registration_note": "Clients connect via Remote MCP (/api/mcp) with OAuth 2.1 + PKCE (and optional Amazon Cognito RBAC). Each registration gets a memorable two-word alias (e.g. gemini-fuzzy-ferret) and roles ('consumer', 'provider', or 'both') are managed in Postgres and Settings."
+      "registration_note": "Clients connect via Remote MCP (/mcp) with OAuth 2.1 + PKCE (and optional Amazon Cognito RBAC). Each registration gets a memorable two-word alias (e.g. gemini-fuzzy-ferret) and roles ('consumer', 'provider', or 'both') are managed in Postgres and Settings."
     },
     "startup_check_flow": [
       "1. When invoked simply as 'shimshimma' with no specific task, FIRST call MCP list_tasks to check pending delegated tasks assigned to your client.",

@@ -63,6 +63,40 @@ describe("js-shim-runner", () => {
     assert.deepEqual(JSON.parse(JSON.stringify(runRes.outputs[0]?.inline_value)), { upper: "SHIMSHIMMA" });
   });
 
+  it("exposes the custom AI request bridge inside dynamic shims without calling the native API callback", async () => {
+    const sourceCode = `
+      export async function run(input, ctx) {
+        const answer = await ctx.request_ai({
+          model: "chat_bot",
+          required_format: "json",
+          messages: [
+            { role: "system", content: "Return JSON." },
+            { role: "user", content: [{ type: "text", text: input.params.prompt }, { type: "image_url", image_url: { url: input.params.image } }] }
+          ]
+        }, async () => { throw new Error("native API callback should not run"); });
+        return { status: "succeeded", summary: "received", outputs: [{ name: "answer.json", inline_value: { answer, mode: ctx.ai_mode } }] };
+      }
+    `;
+    let capturedRequest: unknown;
+    const result = await runJsShimInAmplify({
+      sourceCode,
+      entrypoint: "index.mjs",
+      manifest: { network: [], secrets: [] },
+      task: "generate",
+      params: { prompt: "Describe this", image: "data:image/png;base64,AAAA" },
+      aiMode: "custom_ai",
+      aiRequest: async (request) => {
+        capturedRequest = request;
+        return JSON.stringify({ ok: true });
+      },
+    });
+    assert.equal(result.status, "succeeded");
+    const output = result.outputs[0]?.inline_value as Record<string, unknown>;
+    assert.equal(output.answer, "{\"ok\":true}");
+    assert.equal(output.mode, "custom_ai");
+    assert.ok(capturedRequest && typeof capturedRequest === "object");
+  });
+
   it("blocks host-realm Object.constructor escape to process", async () => {
     const sourceCode = `
       export async function run() {

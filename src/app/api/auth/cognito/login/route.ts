@@ -1,6 +1,6 @@
 // app/api/auth/cognito/login/route.ts
 // Starts the Amazon Cognito Hosted UI OAuth 2.1 + PKCE (S256) flow for Studio
-// operator sign-in. Reuses the existing /api/mcp/oauth/cognito/callback URL.
+// operator sign-in. Reuses the existing /mcp/oauth/cognito/callback URL.
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { isAiStudioMode } from "@/core/app-config";
@@ -35,7 +35,7 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const returnTo = sanitizeReturnTo(url.searchParams.get("next"));
-  const cogRedirectUri = `${fallbackBase}/api/mcp/oauth/cognito/callback`;
+  const cogRedirectUri = `${fallbackBase}/mcp/oauth/cognito/callback`;
   const cogCodeVerifier = crypto.randomBytes(32).toString("base64url");
   const cogCodeChallenge = crypto
     .createHash("sha256")
@@ -71,7 +71,7 @@ export async function GET(request: Request) {
     httpOnly: true,
     sameSite: "lax",
     secure: aiStudio || process.env.NODE_ENV === "production",
-    path: "/api/mcp/oauth/cognito/callback",
+    path: "/mcp/oauth/cognito/callback",
     maxAge: 600,
   });
   return response;

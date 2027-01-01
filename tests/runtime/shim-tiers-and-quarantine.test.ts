@@ -86,7 +86,7 @@ describe("shim-level quarantine & read-only redaction", () => {
         shimName: "openrouter",
         taskName: "ask_model",
         aiPolicy: "hosted_api",
-        manifest: { runtime: "aws_bridge", cost_class: "low" },
+        manifest: { runtime: "aws_bridge", cost_class: "low" } as const,
         rawInputs: [
           { name: "model", value: "google/gemma-3-27b-it:free" },
           { name: "prompt", value: "Hello" },
@@ -111,7 +111,7 @@ describe("shim-level quarantine & read-only redaction", () => {
         shimName: "openrouter",
         taskName: "ask_model",
         aiPolicy: "hosted_api",
-        manifest: { runtime: "aws_bridge", cost_class: "low" },
+        manifest: { runtime: "aws_bridge", cost_class: "low" } as const,
         rawInputs: [
           { name: "model", value: "google/gemma-3-27b-it:free" },
           { name: "prompt", value: "Hello" },
@@ -123,6 +123,64 @@ describe("shim-level quarantine & read-only redaction", () => {
       g.__shimshimmaPgPoolCreatedAt = prevCreated;
       if (prevMock === undefined) delete process.env.MOCK_AWS_BRIDGE;
       else process.env.MOCK_AWS_BRIDGE = prevMock;
+    }
+  });
+
+  it("yields and resumes a custom AI ticket without invoking the shim's provider", async () => {
+    const g = globalThis as {
+      __shimshimmaPgPool?: unknown;
+      __shimshimmaPgPoolCreatedAt?: number;
+    };
+    const previousPool = g.__shimshimmaPgPool;
+    const previousCreated = g.__shimshimmaPgPoolCreatedAt;
+    const fakeClient = {
+      async query() { return { rows: [] }; },
+      release() {},
+    };
+    g.__shimshimmaPgPool = {
+      connect: async () => fakeClient,
+      query: fakeClient.query,
+      end: async () => {},
+    };
+    g.__shimshimmaPgPoolCreatedAt = Date.now();
+    try {
+      const base = {
+        tenantId: "default",
+        clientId: "gemini-test-client",
+        namespace: "demo",
+        requestId: "req_ioc_custom_1",
+        idempotencyKey: "ioc-idempotency-key",
+        jobId: "job_ioc_custom_1",
+        shimVersionId: "openrouter@1.0.0",
+        shimName: "openrouter",
+        taskName: "ask_model",
+        aiPolicy: "hosted_api",
+        manifest: { runtime: "aws_bridge", cost_class: "low" } as const,
+        rawInputs: [
+          { name: "model", value: "google/gemma-3-27b-it:free" },
+          { name: "prompt", value: "Return a short greeting." },
+        ],
+        aiMode: "custom_ai" as const,
+        aiRunId: "run_ioc_custom_test",
+      };
+      const parked = await executeBuiltInShim(base);
+      assert.equal(parked.httpStatus, 200);
+      assert.equal(parked.jobResult.status, "NEEDS_AI");
+      const ticket = parked.jobResult.ticket as { model_hint: string; messages: Array<{ content: string }> };
+      assert.equal(ticket.model_hint, "google/gemma-3-27b-it:free");
+      assert.equal(ticket.messages.at(-1)?.content, "Return a short greeting.");
+
+      const resumed = await executeBuiltInShim({
+        ...base,
+        requestId: "req_ioc_custom_2",
+        aiAnswers: ["Hello from the connected chat model."],
+      });
+      assert.equal(resumed.httpStatus, 200);
+      assert.equal(resumed.responseBody.job && typeof resumed.responseBody.job === "object" ? (resumed.responseBody.job as Record<string, unknown>).state : null, "succeeded");
+      assert.equal((resumed.jobResult.results as Array<Record<string, unknown>>)[0]?.reply, "Hello from the connected chat model.");
+    } finally {
+      g.__shimshimmaPgPool = previousPool;
+      g.__shimshimmaPgPoolCreatedAt = previousCreated;
     }
   });
 });

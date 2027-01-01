@@ -29,29 +29,6 @@ export function BrandEmblem({ size = 28 }: { size?: number }) {
   );
 }
 
-export function ShimmyAvatar({
-  size = 44,
-  decorative = false,
-  className,
-}: {
-  size?: 36 | 44 | 64;
-  decorative?: boolean;
-  className?: string;
-}) {
-  const sizeClass =
-    size === 36 ? "cs-shimmy-sm" : size === 64 ? "cs-shimmy-lg" : "cs-shimmy-md";
-  return (
-    <img
-      src="/shimmy-lab.webp"
-      width={size}
-      height={size}
-      alt={decorative ? "" : "Shimmy, the ShimShimma lab pup"}
-      aria-hidden={decorative || undefined}
-      className={`cs-shimmy-avatar ${sizeClass}${className ? ` ${className}` : ""}`}
-    />
-  );
-}
-
 export function ThemeToggleButton({
   theme,
   onToggle,

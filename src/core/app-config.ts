@@ -244,7 +244,7 @@ export function resolvePublicOrigin(
 }
 
 export function getCognitoCallbackUrl(origin: string): string {
-  return `${origin.replace(/\/+$/, "")}/api/mcp/oauth/cognito/callback`;
+  return `${origin.replace(/\/+$/, "")}/mcp/oauth/cognito/callback`;
 }
 
 export function getAppUserAgent(suffix?: string): string {

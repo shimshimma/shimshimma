@@ -183,14 +183,13 @@ export function middleware(request: NextRequest) {
       pathname === "/privacy" ||
       pathname === "/connector/login" ||
       pathname === "/api/auth/cognito/login" ||
-      pathname === "/api/mcp" ||
-      pathname.startsWith("/api/mcp/oauth/") ||
+      pathname === "/mcp" ||
+      pathname.startsWith("/mcp/oauth/") ||
       pathname.startsWith("/.well-known/oauth-") ||
       pathname.startsWith("/_next/") ||
       pathname.startsWith("/vendor/") ||
       pathname === "/favicon.ico" ||
-      pathname === "/favicon.svg" ||
-      pathname === "/shimmy-lab.webp";
+      pathname === "/favicon.svg";
 
     // Signed artifact URLs and session cookies are verified in the Node route handler
     const isSignedArtifactReq =

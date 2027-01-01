@@ -164,7 +164,7 @@ export function getControlPanelShareLinks(opts: {
   }
   const cleanOrigin = (opts.origin ?? getConfiguredAppOrigin() ?? "").trim().replace(/\/+$/, "");
   const safeOrigin = cleanOrigin ? parseSafeHttpsUrl(cleanOrigin) : null;
-  const mcpUrl = safeOrigin ? `${safeOrigin.replace(/\/+$/, "")}/api/mcp` : null;
+  const mcpUrl = safeOrigin ? `${safeOrigin.replace(/\/+$/, "")}/mcp` : null;
   return {
     visible: true,
     publicEnabled,

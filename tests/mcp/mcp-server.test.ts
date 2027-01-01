@@ -25,9 +25,9 @@ import {
   verifyDynamicClientId,
   verifyMcpBearerRequest,
 } from "@/mcp/auth";
-import { GET as authorizeGet, POST as authorizePost } from "@/app/api/mcp/oauth/authorize/route";
-import { GET as cognitoCallbackGet } from "@/app/api/mcp/oauth/cognito/callback/route";
-import { POST as tokenPost } from "@/app/api/mcp/oauth/token/route";
+import { GET as authorizeGet, POST as authorizePost } from "@/app/mcp/oauth/authorize/route";
+import { GET as cognitoCallbackGet } from "@/app/mcp/oauth/cognito/callback/route";
+import { POST as tokenPost } from "@/app/mcp/oauth/token/route";
 import { resetPermissionsCacheForTests } from "@/mcp/permissions-store";
 import { type MCP_TOOL_DEFINITIONS, handleMcpJsonRpcMessage } from "@/mcp/server";
 import { friendlyClientName } from "@/core/ui-labels";
@@ -80,7 +80,7 @@ describe("mcp oauth 2.1 + pkce", () => {
         registerDynamicClient({ redirectUris: ["https://claude.ai/api/mcp/auth_callback"] }).ok,
         false,
       );
-      const auth = await verifyMcpBearerRequest(new Request("https://shim.amplify.app/api/mcp"));
+      const auth = await verifyMcpBearerRequest(new Request("https://shim.amplify.app/mcp"));
       assert.equal(auth.ok, false);
     });
 
@@ -163,7 +163,7 @@ describe("mcp oauth 2.1 + pkce", () => {
       assert.equal(replay.ok, false);
 
       // Access token authenticates MCP requests as claude-paid
-      const bearerReq = new Request("https://shim.amplify.app/api/mcp", {
+      const bearerReq = new Request("https://shim.amplify.app/mcp", {
         headers: { Authorization: `Bearer ${exchanged.tokens.access_token}` },
       });
       const auth = await verifyMcpBearerRequest(bearerReq);
@@ -191,7 +191,7 @@ describe("mcp oauth 2.1 + pkce", () => {
     await withMcpEnv({ bearer: "static-test-bearer-999" }, async () => {
       assert.equal(isMcpEnabled(), true);
       const ok = await verifyMcpBearerRequest(
-        new Request("https://shim.amplify.app/api/mcp", {
+        new Request("https://shim.amplify.app/mcp", {
           headers: {
             Authorization: "Bearer static-test-bearer-999",
             "X-ShimShimma-Client-Id": "claude-web",
@@ -344,7 +344,7 @@ describe("mcp oauth 2.1 + pkce", () => {
         });
         assert.equal(okRefresh.ok, true);
 
-        // 2. client_secret_basic registration + /api/mcp/oauth/token Authorization: Basic parsing
+        // 2. client_secret_basic registration + /mcp/oauth/token Authorization: Basic parsing
         const regBasic = registerDynamicClient({
           clientName: "Google Basic",
           redirectUris: [geminiUris[2]!],
@@ -365,7 +365,7 @@ describe("mcp oauth 2.1 + pkce", () => {
 
         const wrongBasicHeader = `Basic ${Buffer.from(`${encodeURIComponent(regBasic.clientId)}:cs_sec_wrong`).toString("base64")}`;
         const wrongBasicRes = await tokenPost(
-          new Request("https://shim.amplify.app/api/mcp/oauth/token", {
+          new Request("https://shim.amplify.app/mcp/oauth/token", {
             method: "POST",
             headers: {
               "Content-Type": "application/x-www-form-urlencoded",
@@ -384,7 +384,7 @@ describe("mcp oauth 2.1 + pkce", () => {
 
         const okBasicHeader = `Basic ${Buffer.from(`${encodeURIComponent(regBasic.clientId)}:${encodeURIComponent(regBasic.clientSecret)}`).toString("base64")}`;
         const okBasicRes = await tokenPost(
-          new Request("https://shim.amplify.app/api/mcp/oauth/token", {
+          new Request("https://shim.amplify.app/mcp/oauth/token", {
             method: "POST",
             headers: {
               "Content-Type": "application/x-www-form-urlencoded",
@@ -412,7 +412,7 @@ describe("mcp oauth 2.1 + pkce", () => {
           ),
         );
         const mcpRoute = fs.readFileSync(
-          path.join(process.cwd(), "src/app/api/mcp/route.ts"),
+          path.join(process.cwd(), "src/app/mcp/route.ts"),
           "utf8",
         );
         assert.ok(mcpRoute.includes("snapshot.shimPermissions.some((s) => s.allow_anonymous)"));
@@ -507,6 +507,7 @@ describe("mcp streamable http json-rpc server", () => {
       "get_task",
       "list_tools",
       "upload_file",
+      "step_run",
       "submit_task",
       "complete_task",
       "get_result",
@@ -1058,7 +1059,7 @@ describe("CloudFront 2KB WAF fix: compact client_id, cookie-bound Cognito state,
         mcp_code_challenge_method: "S256",
         mcp_scope: "mcp:tools",
         chat_client_id: "gemini",
-        cog_redirect_uri: "https://shim.amplify.app/api/mcp/oauth/cognito/callback",
+        cog_redirect_uri: "https://shim.amplify.app/mcp/oauth/cognito/callback",
         cog_code_verifier: "verifier-0123456789abcdef0123456789abcdef0123456789",
       });
       assert.ok(bundle);
@@ -1082,7 +1083,7 @@ describe("CloudFront 2KB WAF fix: compact client_id, cookie-bound Cognito state,
         mcp_code_challenge_method: "S256",
         mcp_scope: "mcp:tools",
         chat_client_id: "claude",
-        cog_redirect_uri: "https://shim.amplify.app/api/mcp/oauth/cognito/callback",
+        cog_redirect_uri: "https://shim.amplify.app/mcp/oauth/cognito/callback",
         cog_code_verifier: "verifier-legacy",
       });
       assert.ok(directState);
@@ -1167,7 +1168,7 @@ describe("CloudFront 2KB WAF fix: compact client_id, cookie-bound Cognito state,
         if (!reg.ok) return;
 
         const challenge = crypto.createHash("sha256").update("v".repeat(48)).digest("base64url");
-        const authUrl = new URL("https://shim.amplify.app/api/mcp/oauth/authorize");
+        const authUrl = new URL("https://shim.amplify.app/mcp/oauth/authorize");
         authUrl.searchParams.set("response_type", "code");
         authUrl.searchParams.set("client_id", reg.clientId);
         authUrl.searchParams.set("redirect_uri", googleUris[2]!);
@@ -1201,7 +1202,7 @@ describe("CloudFront 2KB WAF fix: compact client_id, cookie-bound Cognito state,
         form.set("chat_client_id", "gemini");
 
         const postRes = await authorizePost(
-          new Request("https://shim.amplify.app/api/mcp/oauth/authorize", {
+          new Request("https://shim.amplify.app/mcp/oauth/authorize", {
             method: "POST",
             headers: { "Content-Type": "application/x-www-form-urlencoded" },
             body: form.toString(),
@@ -1218,11 +1219,11 @@ describe("CloudFront 2KB WAF fix: compact client_id, cookie-bound Cognito state,
         assert.ok(setCookie.includes(`${MCP_COGNITO_STATE_COOKIE}=`));
         assert.match(setCookie, /HttpOnly/i);
         assert.match(setCookie, /SameSite=Lax/i);
-        assert.ok(setCookie.includes("Path=/api/mcp/oauth/cognito/callback"));
+        assert.ok(setCookie.includes("Path=/mcp/oauth/cognito/callback"));
 
         // Invalid state on callback clears cookie cleanly
         const badCb = await cognitoCallbackGet(
-          new Request("https://shim.amplify.app/api/mcp/oauth/cognito/callback?code=abc&state=cs_cn_invalid"),
+          new Request("https://shim.amplify.app/mcp/oauth/cognito/callback?code=abc&state=cs_cn_invalid"),
         );
         assert.equal(badCb.status, 400);
         const clearCookie = badCb.headers.get("set-cookie") ?? "";
@@ -1310,7 +1311,7 @@ describe("client aliases & exclusive single-worker task claiming", () => {
 
         const challenge = crypto.createHash("sha256").update("v".repeat(48)).digest("base64url");
         const makeAuthUrl = (cid: string) => {
-          const u = new URL("https://shim.amplify.app/api/mcp/oauth/authorize");
+          const u = new URL("https://shim.amplify.app/mcp/oauth/authorize");
           u.searchParams.set("response_type", "code");
           u.searchParams.set("client_id", cid);
           u.searchParams.set("redirect_uri", geminiUri);

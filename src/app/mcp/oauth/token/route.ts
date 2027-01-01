@@ -1,4 +1,4 @@
-// app/api/mcp/oauth/token/route.ts
+// app/mcp/oauth/token/route.ts
 // OAuth 2.1 token endpoint supporting authorization_code (PKCE S256) and refresh_token.
 import { NextResponse } from "next/server";
 import { createLogger, extractRequestLogContext } from "@/core/logger";

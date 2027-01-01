@@ -8,7 +8,37 @@ import {
   isBedrockConfigured,
   listBedrockModels,
 } from "@/aws/bridge";
-import { ShimConfigError, ShimValidationError, type BuiltInShimDefinition } from "@/runtime/types";
+import { ShimConfigError, ShimValidationError, type BuiltInShimDefinition, type ShimExecutionContext } from "@/runtime/types";
+
+async function routeBedrockChat(
+  ctx: ShimExecutionContext,
+  args: Parameters<typeof converseBedrockModel>[0],
+) {
+  let native: Awaited<ReturnType<typeof converseBedrockModel>> | undefined;
+  const invoke = async () => {
+    native = await converseBedrockModel(args);
+    return native.reply;
+  };
+  const reply = ctx.requestAI
+    ? await ctx.requestAI({
+        model: args.modelId,
+        messages: [
+          ...(args.system ? [{ role: "system" as const, content: args.system }] : []),
+          { role: "user", content: args.prompt },
+        ],
+        requiredFormat: "text",
+      }, invoke)
+    : await invoke();
+  return native ?? {
+    model_id: args.modelId,
+    ok: true,
+    reply,
+    latency_ms: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+    stop_reason: "end_turn",
+  };
+}
 
 export const bedrockShim: BuiltInShimDefinition = {
   name: "bedrock",
@@ -123,7 +153,7 @@ export const bedrockShim: BuiltInShimDefinition = {
           : CURATED_BEDROCK_MODELS.slice(0, 2).map((m) => m.id);
     }
 
-    if (process.env.MOCK_AWS_BRIDGE !== "true" && !isBedrockConfigured()) {
+    if (ctx.aiMode !== "custom_ai" && process.env.MOCK_AWS_BRIDGE !== "true" && !isBedrockConfigured()) {
       throw new ShimConfigError("Amazon Bedrock is not configured.", {
         hint: "Attach an Amplify Bedrock role or set BEDROCK_REGION and BEDROCK_BRIDGE_* secrets, then redeploy.",
       });
@@ -132,7 +162,7 @@ export const bedrockShim: BuiltInShimDefinition = {
     const firstModelId = targetModelIds[0] ?? "";
     const report =
       ctx.taskName === "ask_model"
-        ? await converseBedrockModel({
+        ? await routeBedrockChat(ctx, {
             modelId: firstModelId,
             prompt,
             system,
@@ -147,13 +177,29 @@ export const bedrockShim: BuiltInShimDefinition = {
             succeeded_count: single.ok ? 1 : 0,
             failed_count: single.ok ? 0 : 1,
           }))
-        : await compareBedrockModels({
+        : ctx.aiMode !== "custom_ai"
+          ? await compareBedrockModels({
             modelIds: targetModelIds,
             prompt,
             system,
             temperature,
             maxTokens,
-          });
+          })
+          : await (async () => {
+              const results = [];
+              for (const modelId of targetModelIds.slice(0, MAX_COMPARE_MODELS)) {
+                results.push(await routeBedrockChat(ctx, { modelId, prompt, system, temperature, maxTokens }));
+              }
+              return {
+                bedrock_region: getBedrockRegion(),
+                prompt,
+                system: system ?? null,
+                mock: false,
+                results,
+                succeeded_count: results.filter((item) => item.ok).length,
+                failed_count: results.filter((item) => !item.ok).length,
+              };
+            })();
 
     const anySucceeded = report.succeeded_count > 0;
     const art = await ctx.saveJsonArtifact("bedrock_report.json", report);

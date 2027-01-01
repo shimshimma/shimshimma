@@ -30,7 +30,7 @@ export async function GET(request: Request) {
   const { oauthSettings } = await loadPermissionsSnapshot("default");
   return NextResponse.json(
     {
-      resource: `${origin}/api/mcp`,
+      resource: `${origin}/mcp`,
       resource_name: "Shim Shimma",
       resource_documentation: "https://shimshimma.github.io/",
       authorization_servers: [origin],

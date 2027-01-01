@@ -322,7 +322,7 @@ describe("cognito RBAC policy (protected shims)", () => {
       if (!exchanged.ok) return;
 
       const auth = await verifyMcpBearerRequest(
-        new Request("https://shim.amplify.app/api/mcp", {
+        new Request("https://shim.amplify.app/mcp", {
           headers: { Authorization: `Bearer ${exchanged.tokens.access_token}` },
         }),
       );
@@ -342,7 +342,7 @@ describe("cognito RBAC policy (protected shims)", () => {
       if (!refreshed.ok) return;
 
       const authAfterRefresh = await verifyMcpBearerRequest(
-        new Request("https://shim.amplify.app/api/mcp", {
+        new Request("https://shim.amplify.app/mcp", {
           headers: { Authorization: `Bearer ${refreshed.tokens.access_token}` },
         }),
       );

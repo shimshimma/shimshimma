@@ -6,7 +6,7 @@ Shim Shimma separates authentication (**who you are** via Amazon Cognito) from a
 
 ## Studio UI & Server Actions
 
-Files: `src/middleware.ts`, `src/core/operator-auth.ts`, `src/app/api/auth/cognito/login/route.ts`, `src/app/api/mcp/oauth/cognito/callback/route.ts`, `src/app/actions/shared.ts`, `src/core/workspace-status.ts`.
+Files: `src/middleware.ts`, `src/core/operator-auth.ts`, `src/app/api/auth/cognito/login/route.ts`, `src/app/mcp/oauth/cognito/callback/route.ts`, `src/app/actions/shared.ts`, `src/core/workspace-status.ts`.
 
 - **Cognito-default operator sign-in:** Studio "Sign in to manage" uses **Amazon Cognito OAuth 2.1 + PKCE (`S256`)** via `GET /api/auth/cognito/login` and verifies `role === "admin"` against Postgres (`resolvePrincipalFromDbRules`) before issuing the signed HttpOnly cookie `shimshimma_session` (`cog.<exp>.<user>.<sig>`). Use `OPERATOR_SESSION_SECRET` (or fall back to `MCP_OAUTH_SECRET`) to sign session cookies.
 - **Opt-in password / Basic Auth fallback:** Password login and HTTP Basic Auth are **disabled and hidden by default**. Opt in only by setting both `OPERATOR_PASSWORD_AUTH_ENABLED=true` and `OPERATOR_AUTH_PASSWORD`. API routes only send `WWW-Authenticate: Basic` when password auth is explicitly enabled.
@@ -16,7 +16,7 @@ Files: `src/middleware.ts`, `src/core/operator-auth.ts`, `src/app/api/auth/cogni
 - `MAINTENANCE_MODE=true` returns HTTP `503` across UI, `/api/*`, and `/health`.
 - Every mutating Server Action must wrap its work in `authorizeAction(...)` (`src/app/actions/shared.ts`).
 
-## Single-URL `/api/mcp` Step-Up Auth
+## Single-URL `/mcp` Step-Up Auth
 
 Files: `src/mcp/auth.ts`, `src/aws/cognito.ts`, `src/mcp/policy.ts`, `src/mcp/permissions-store.ts`.
 
@@ -31,17 +31,17 @@ Files: `src/mcp/auth.ts`, `src/aws/cognito.ts`, `src/mcp/policy.ts`, `src/mcp/pe
 
 ### Optional OAuth via Environment Variables
 
-OAuth on `/api/mcp` is optional and controlled via three environment variables (`src/mcp/auth.ts`):
+OAuth on `/mcp` is optional and controlled via three environment variables (`src/mcp/auth.ts`):
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `MCP_OAUTH_ENABLED` | `true` in `amplify` mode; `false` in `aistudio` mode unless `MCP_OAUTH_SECRET` is set | When `false`, all OAuth 2.1 metadata and token endpoints (`/.well-known/oauth-*`, `/api/mcp/oauth/*`) return HTTP `404` (`oauth_disabled`), and `/api/mcp` omits `WWW-Authenticate` OAuth headers. |
-| `MCP_REQUIRE_AUTH` | `true` in `amplify` mode; `false` in `aistudio` mode unless `MCP_OAUTH_SECRET` or `MCP_BEARER_TOKEN` is set | When `false`, unauthenticated `/api/mcp` requests run directly under `MCP_UNAUTHENTICATED_ROLE` without OAuth or Bearer tokens. Explicit `Authorization` headers are **always** validated strictly and never silently downgraded. |
+| `MCP_OAUTH_ENABLED` | `true` in `amplify` mode; `false` in `aistudio` mode unless `MCP_OAUTH_SECRET` is set | When `false`, all OAuth 2.1 metadata and token endpoints (`/.well-known/oauth-*`, `/mcp/oauth/*`) return HTTP `404` (`oauth_disabled`), and `/mcp` omits `WWW-Authenticate` OAuth headers. |
+| `MCP_REQUIRE_AUTH` | `true` in `amplify` mode; `false` in `aistudio` mode unless `MCP_OAUTH_SECRET` or `MCP_BEARER_TOKEN` is set | When `false`, unauthenticated `/mcp` requests run directly under `MCP_UNAUTHENTICATED_ROLE` without OAuth or Bearer tokens. Explicit `Authorization` headers are **always** validated strictly and never silently downgraded. |
 | `MCP_UNAUTHENTICATED_ROLE` | `admin` in `aistudio` mode; `member` in `amplify` mode | Effective MCP role (`viewer`, `member`, `protected`, or `admin`) granted to unauthenticated requests when `MCP_REQUIRE_AUTH=false`. |
 
 ## Database Schema & Migrations (Amplify / Postgres Mode)
 
-All Postgres schema and baseline seeds start in [`migrations/20261227000000_init_shimshimma.sql`](../migrations/20261227000000_init_shimshimma.sql) (every `public` table with `ENABLE ROW LEVEL SECURITY`), followed by later immutable timestamped migrations including [`migrations/20261230050500_set_default_oauth_origins.sql`](../migrations/20261230050500_set_default_oauth_origins.sql) (setting the **6 default OAuth redirect origins**) and [`migrations/20261231010000_aliases_drop_tiers_and_spend.sql`](../migrations/20261231010000_aliases_drop_tiers_and_spend.sql) (adding `oauth_clients.alias`, dropping `spend_ledger` / `jobs.spend_entry_id` / `shim_permissions.paid_min_role`, and migrating `free`/`paid` roles to `member`):
+All Postgres schema and baseline seeds start in [`migrations/20261227000000_init_shimshimma.sql`](../migrations/20261227000000_init_shimshimma.sql) (every `public` table with `ENABLE ROW LEVEL SECURITY`). The original applied migrations remain immutable. [`migrations/20270101083700_flattened_v1_reset.sql`](../migrations/20270101083700_flattened_v1_reset.sql) consolidates their SQL and the pending AI routing changes into a full schema and seed replay. Its one-time reset clears application rows in `public`; deploy it only when an intentional production reset is planned.
 
 ### Core Tables (9)
 `client_profiles`, `shim_versions`, `shim_bundles`, `shim_revisions`, `jobs`, `artifacts`, `artifact_blobs`, `kb_documents`, `idempotency_responses`.
@@ -62,7 +62,7 @@ All Postgres schema and baseline seeds start in [`migrations/20261227000000_init
 
 Files: `src/aistudio/firebase-blueprint.json`, `src/aistudio/firestore.rules`, `src/aistudio/firebase-applet-config.json`, `src/aistudio/firebase-client.ts`, `src/aistudio/firestore-sync.ts`, `src/aistudio/store.ts`, `src/aistudio/FirebaseProvider.tsx`, `src/aistudio/FirebaseErrorBoundary.tsx`.
 
-- When `SHIMSHIMMA_MODE=aistudio` is active and no Postgres connection variables are configured, server-side queries transparently route through `src/aistudio/store.ts` (pre-seeded with the 8 active built-in shims and default permissions) so the Studio UI and `/api/mcp` work immediately.
+- When `SHIMSHIMMA_MODE=aistudio` is active and no Postgres connection variables are configured, server-side queries transparently route through `src/aistudio/store.ts` (pre-seeded with the 8 active built-in shims and default permissions) so the Studio UI and `/mcp` work immediately.
 - In the browser, `FirebaseProvider` connects to Cloud Firestore via the Firebase Web Modular SDK (`getFirestore(app, firebaseConfig.firestoreDatabaseId)`) with **Google Sign-In (`signInWithPopup`)**.
 - Signed-in users can persist and sync their workspace snapshot (custom shims, recent runs, permissions, chat companions, library records, and theme preferences) under user-scoped paths defined in [`src/aistudio/firebase-blueprint.json`](../src/aistudio/firebase-blueprint.json):
   - `/users/{userId}`

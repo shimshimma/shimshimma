@@ -119,6 +119,7 @@ export const SHIM_FORMAT_SPEC = {
   },
   runtimes: ["amplify_js", "aws_bridge", "client_shim"] as const,
   ai_policies: ["none", "hosted_api", "local_model"] as const,
+  ai_modes: ["api", "custom_ai"] as const,
   cost_classes: ["free", "low", "medium", "high"] as const,
   approval_rules: ["auto", "operator_required"] as const,
   logging: {
@@ -148,6 +149,7 @@ export function renderShimFormatMarkdown(): string {
     "## Exported Entrypoint Functions",
     "- `export async function ready(ctx)` — returns `{ ready, summary, checks }`.",
     "- `export async function run(input, ctx)` — receives `{ task, params }` and returns `{ status, summary, outputs }`.",
+    "- AI-capable tasks may declare `ai_modes: ['api', 'custom_ai']`. API mode keeps the shim's native provider request. Custom AI mode calls `await ctx.request_ai({ model, messages, required_format }, nativeApiCall)`; ShimShimma persists and returns a resumable MCP ticket, then replays the shim with the submitted completion.",
     "",
     "## Structured Logging (`ctx.logger`)",
     "Always instrument `ready(ctx)` and `run(input, ctx)` with multi-level structured logging.",

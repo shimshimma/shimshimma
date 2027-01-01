@@ -345,7 +345,7 @@ describe("ui formatting, canonical companions, MCP templates & anti-slop CSS gua
     );
     assert.ok(!connLoginSrc.includes("style={{"), "ConnectorLoginClient.tsx must not contain inline style={{...}}");
     assert.ok(!privacySrc.includes("style={{"), "app/privacy/page.tsx must not contain inline styles");
-    assert.ok(!privacySrc.includes("(`/api/mcp`)"), "app/privacy/page.tsx must use <code> instead of raw backticks");
+    assert.ok(!privacySrc.includes("(`/mcp`)"), "app/privacy/page.tsx must use <code> instead of raw backticks");
     assert.ok(!boundarySrc.includes("style={{"), "FirebaseErrorBoundary must not contain inline styles");
 
     const combinedUi = [pageSrc, shellSrc, deskSrc, workshopSrc, settingsSrc].join("\n");

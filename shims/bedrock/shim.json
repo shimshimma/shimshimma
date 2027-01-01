@@ -22,8 +22,16 @@
       "description": "List active Amazon Bedrock models available for on-demand calls in your AWS region.",
       "when_to_use": "Use before ask_model or compare_models to find exact Bedrock model IDs.",
       "example_inputs": [
-        { "name": "live", "mode": "inline", "value": true },
-        { "name": "open_only", "mode": "inline", "value": true }
+        {
+          "name": "live",
+          "mode": "inline",
+          "value": true
+        },
+        {
+          "name": "open_only",
+          "mode": "inline",
+          "value": true
+        }
       ],
       "input_schema": {
         "type": "object",
@@ -47,7 +55,11 @@
       },
       "output_schema": {
         "type": "object",
-        "required": ["models", "count", "bedrock_region"]
+        "required": [
+          "models",
+          "count",
+          "bedrock_region"
+        ]
       }
     },
     {
@@ -55,14 +67,28 @@
       "description": "Send a prompt to one Amazon Bedrock model and return the reply, timing, and token counts.",
       "when_to_use": "Use when you want a quick answer from one specific Bedrock model ID.",
       "example_inputs": [
-        { "name": "model_id", "mode": "inline", "value": "us.amazon.nova-micro-v1:0" },
-        { "name": "prompt", "mode": "inline", "value": "Summarize three benefits of row-level security in one short paragraph." },
-        { "name": "max_tokens", "mode": "inline", "value": 256 }
+        {
+          "name": "model_id",
+          "mode": "inline",
+          "value": "us.amazon.nova-micro-v1:0"
+        },
+        {
+          "name": "prompt",
+          "mode": "inline",
+          "value": "Summarize three benefits of row-level security in one short paragraph."
+        },
+        {
+          "name": "max_tokens",
+          "mode": "inline",
+          "value": 256
+        }
       ],
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["prompt"],
+        "required": [
+          "prompt"
+        ],
         "properties": {
           "model_id": {
             "type": "string",
@@ -97,26 +123,54 @@
       },
       "output_schema": {
         "type": "object",
-        "required": ["results", "succeeded_count", "failed_count", "bedrock_region"]
-      }
+        "required": [
+          "results",
+          "succeeded_count",
+          "failed_count",
+          "bedrock_region"
+        ]
+      },
+      "ai_modes": [
+        "api",
+        "custom_ai"
+      ]
     },
     {
       "name": "compare_models",
       "description": "Run the same prompt across up to 50 Amazon Bedrock models in parallel and return side-by-side replies.",
       "when_to_use": "Use to compare answer quality, speed, and token usage across multiple Bedrock models at once.",
       "example_inputs": [
-        { "name": "model_ids", "mode": "inline", "value": ["us.amazon.nova-micro-v1:0", "us.amazon.nova-lite-v1:0"] },
-        { "name": "prompt", "mode": "inline", "value": "Explain idempotency keys in two short sentences." },
-        { "name": "max_tokens", "mode": "inline", "value": 256 }
+        {
+          "name": "model_ids",
+          "mode": "inline",
+          "value": [
+            "us.amazon.nova-micro-v1:0",
+            "us.amazon.nova-lite-v1:0"
+          ]
+        },
+        {
+          "name": "prompt",
+          "mode": "inline",
+          "value": "Explain idempotency keys in two short sentences."
+        },
+        {
+          "name": "max_tokens",
+          "mode": "inline",
+          "value": 256
+        }
       ],
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["prompt"],
+        "required": [
+          "prompt"
+        ],
         "properties": {
           "model_ids": {
             "type": "array",
-            "items": { "type": "string" },
+            "items": {
+              "type": "string"
+            },
             "minItems": 1,
             "maxItems": 50,
             "default": [
@@ -153,8 +207,17 @@
       },
       "output_schema": {
         "type": "object",
-        "required": ["results", "succeeded_count", "failed_count", "bedrock_region"]
-      }
+        "required": [
+          "results",
+          "succeeded_count",
+          "failed_count",
+          "bedrock_region"
+        ]
+      },
+      "ai_modes": [
+        "api",
+        "custom_ai"
+      ]
     }
   ]
 }

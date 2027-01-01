@@ -2,7 +2,7 @@
 
 import { useState, useTransition, type ReactNode, type RefObject } from "react";
 import { changeOperatorPasswordAction, signInOperatorAction } from "@/app/actions";
-import { BrandEmblem, ShimmyAvatar } from "./BrandMarks";
+import { BrandEmblem } from "./BrandMarks";
 
 export default function OperatorAuthForm({
   eyebrow,
@@ -100,7 +100,6 @@ export default function OperatorAuthForm({
     <form className="cs-modal cs-modal-narrow" onSubmit={handleSubmit}>
       <div className="cs-modal-brand">
         <BrandEmblem size={28} />
-        <ShimmyAvatar size={36} decorative />
         <span className="cs-eyebrow">
           {mode === "change-password" ? "ShimShimma Security Update" : eyebrow}
         </span>

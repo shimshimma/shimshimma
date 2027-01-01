@@ -66,7 +66,7 @@ _(AI Generated)_
 | Doc | What's inside |
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | Stack, runtime modes (`amplify` default / `aistudio`), repository map, all 16 HTTP routes, MCP tools/resources/prompts, 3-pace task model, 8-shim catalog, tiers, quarantine & spend controls |
-| [docs/auth-and-database.md](docs/auth-and-database.md) | Cognito-default Studio sign-in, optional single-URL `/api/mcp` step-up OAuth, Cognito AuthN vs Postgres AuthZ, single flattened v1 migration (14 RLS-protected tables), and Cloud Firestore sync |
+| [docs/auth-and-database.md](docs/auth-and-database.md) | Cognito-default Studio sign-in, optional single-URL `/mcp` step-up OAuth, Cognito AuthN vs Postgres AuthZ, single flattened v1 migration (14 RLS-protected tables), and Cloud Firestore sync |
 | [docs/deploy-amplify.md](docs/deploy-amplify.md) | AWS Amplify Gen 3 setup, `npm run configure`, S3/Bedrock integrations, complete env var & secret reference, Cognito setup & OAuth user provisioning, deploy, logs & smoke tests |
 | [docs/local-development.md](docs/local-development.md) | Running in AI Studio mode (port 3000, zero Postgres required, Cloud Firestore sync) or Amplify/Postgres mode, verification commands (`npm run lint:rules`) & clean-room `.env` rule |
 | [docs/coding-practices.md](docs/coding-practices.md) | Lazy DB pool, client/server boundary, HSTS/CSP/Edge middleware, 4-way shim parity, `node:vm` sandbox, anti-regression guards, forking & MITNC-1.0 rules |
@@ -80,8 +80,8 @@ Shim Shimma supports two runtime modes controlled by `SHIMSHIMMA_MODE` (and `NEX
 - **`amplify` (code default):** Production AWS Amplify Gen 3 mode backed by Managed Postgres (`@aws-amplifygen3/db-js`) and Amazon S3, with fail-closed OAuth 2.1 + PKCE (`S256`), Cognito-default Studio sign-in (requiring the Postgres `admin` role), and database-backed RBAC.
 - **`aistudio` (local/AI Studio mode):** Runs out of the box on port `3000` with an in-process workspace store seeded from `shims/*/shim.json`, optional **Cloud Firestore** sync via Firebase Auth (Google Sign-In + hardened `src/aistudio/firestore.rules`), and optional MCP OAuth.
 
-OAuth on `/api/mcp` and the OAuth 2.1 endpoints is optional via environment variables:
-- `MCP_OAUTH_ENABLED=false` disables the OAuth 2.1 endpoints (`/.well-known/oauth-*` and `/api/mcp/oauth/*` return `404`) and omits OAuth `WWW-Authenticate` challenges.
+OAuth on `/mcp` and the OAuth 2.1 endpoints is optional via environment variables:
+- `MCP_OAUTH_ENABLED=false` disables the OAuth 2.1 endpoints (`/.well-known/oauth-*` and `/mcp/oauth/*` return `404`) and omits OAuth `WWW-Authenticate` challenges.
 - `MCP_REQUIRE_AUTH=false` allows open MCP access without Bearer tokens (using `MCP_UNAUTHENTICATED_ROLE`, default `admin` in `aistudio` mode / `free` in `amplify` mode). In `aistudio` mode, open access is enabled automatically when no OAuth/Bearer secrets are configured; explicit `Authorization` headers are always validated strictly.
 
 ### Deploying Shim Shimma
@@ -89,7 +89,7 @@ OAuth on `/api/mcp` and the OAuth 2.1 endpoints is optional via environment vari
 Quick start (see [docs/deploy-amplify.md](docs/deploy-amplify.md) for prerequisites, `npm run configure`, integrations, secrets, and Cognito setup):
 
 ```bash
-./setup.sh core                                          # S3 + Cognito + MCP_OAUTH_SECRET (optional: bedrock, cloudflare, polly, openrouter, youtube)
+./setup.sh core                                          # S3 + Cognito + MCP_OAUTH_SECRET; optional services need explicit subcommands
 npm run lint:rules
 npm run verify
 aws amplifygen3 deploy                                   # preview (default)

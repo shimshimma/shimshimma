@@ -1,4 +1,4 @@
-// app/api/mcp/route.ts
+// app/mcp/route.ts
 // Single-URL Remote MCP Streamable HTTP endpoint:
 //   - Authenticated callers (OAuth 2.1, Cognito JWT, or static Bearer): full DB-controlled RBAC.
 //   - Unauthenticated callers (no Authorization header): allowed on DB-approved

@@ -126,6 +126,28 @@ interface IdempotencyRow {
   response_json: Record<string, unknown>;
 }
 
+interface IocRunLocalRow extends Record<string, unknown> {
+  run_id: string;
+  tenant_id: string;
+  client_id: string;
+  job_id: string;
+  shim_name: string;
+  shim_version_id: string;
+  task_name: string;
+  namespace: string;
+  ai_mode: "api" | "custom_ai";
+  status: "WAITING_AI" | "RUNNING" | "DONE" | "FAILED";
+  step_token: string | null;
+  resume_lease_until: string | null;
+  input_json: Record<string, unknown>;
+  answers_json: string[];
+  ticket_json: Record<string, unknown> | null;
+  response_json: Record<string, unknown> | null;
+  processed_tokens: string[];
+  created_at: string;
+  updated_at: string;
+}
+
 interface ShimPermissionRow {
   tenant_id: string;
   shim_name: string;
@@ -210,6 +232,8 @@ interface AiStudioState {
   oauthClients: Map<string, OAuthClientRow>;
   oauthSettings: Map<string, OAuthSettingsRow>;
   kbDocuments: Map<string, KbDocumentRow>;
+  iocRuns: Map<string, IocRunLocalRow>;
+  iocDeltas: Map<string, Array<Record<string, unknown>>>;
 }
 
 declare global {
@@ -346,12 +370,14 @@ function seedDefaultState(): AiStudioState {
     oauthClients: new Map(),
     oauthSettings: new Map(),
     kbDocuments: new Map(),
+    iocRuns: new Map(),
+    iocDeltas: new Map(),
   };
 
   seedBuiltinShims(state);
 
   // client_profiles intentionally starts empty (matching Postgres): assistants are only recorded
-  // once they actually connect via /api/mcp or are restored from user sync.
+  // once they actually connect via /mcp or are restored from user sync.
 
   const seededPrincipals: Array<Omit<OAuthPrincipalRow, "tenant_id" | "allowed_shims" | "denied_shims" | "allowed_scopes" | "enabled" | "updated_by" | "updated_at">> = [
     {
@@ -1553,7 +1579,110 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
     return makeResult([{ cnt: String(state.kbDocuments.size) } as unknown as T]);
   }
 
+  // ---- DURABLE IoC RUNS ----
+  if (upper.startsWith("INSERT INTO PUBLIC.IOC_RUNS")) {
+    const runId = String(params[0] ?? "");
+    const row: IocRunLocalRow = {
+      run_id: runId,
+      tenant_id: String(params[1] ?? "default"),
+      client_id: String(params[2] ?? ""),
+      job_id: String(params[3] ?? ""),
+      shim_name: String(params[4] ?? ""),
+      shim_version_id: String(params[5] ?? ""),
+      task_name: String(params[6] ?? ""),
+      namespace: String(params[7] ?? "demo"),
+      ai_mode: params[8] === "api" ? "api" : "custom_ai",
+      status: String(params[9] ?? "RUNNING") as IocRunLocalRow["status"],
+      step_token: (params[10] as string | null) ?? null,
+      resume_lease_until: null,
+      input_json: parseJsonParam(params[11]),
+      answers_json: [],
+      ticket_json: parseNullableJsonParam(params[12]),
+      response_json: parseNullableJsonParam(params[13]),
+      processed_tokens: [],
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    state.iocRuns.set(runId, row);
+    return makeResult([], 1);
+  }
+
+  if (upper.includes("FROM PUBLIC.IOC_RUNS")) {
+    const runId = String(params[0] ?? "");
+    const tenantId = String(params[1] ?? "default");
+    const row = state.iocRuns.get(runId);
+    return makeResult(row && row.tenant_id === tenantId ? [{ ...row } as unknown as T] : []);
+  }
+
+  if (upper.startsWith("UPDATE PUBLIC.IOC_RUNS SET STATUS = $3")) {
+    const row = state.iocRuns.get(String(params[0] ?? ""));
+    if (!row || row.tenant_id !== String(params[1] ?? "default")) return makeResult([], 0);
+    row.status = String(params[2] ?? row.status) as IocRunLocalRow["status"];
+    row.step_token = (params[3] as string | null) ?? null;
+    if (params[4] !== null && params[4] !== undefined) row.answers_json = parseStringArray(params[4]);
+    row.ticket_json = parseNullableJsonParam(params[5]);
+    row.response_json = parseNullableJsonParam(params[6]);
+    if (params[7] !== null && params[7] !== undefined) row.processed_tokens = parseStringArray(params[7]);
+    row.resume_lease_until = null;
+    row.updated_at = nowIso;
+    return makeResult([], 1);
+  }
+
+  if (upper.startsWith("UPDATE PUBLIC.IOC_RUNS SET ANSWERS_JSON = $3")) {
+    const row = state.iocRuns.get(String(params[0] ?? ""));
+    if (!row || row.tenant_id !== String(params[1] ?? "default")) return makeResult([], 0);
+    row.answers_json = parseStringArray(params[2]);
+    row.processed_tokens = parseStringArray(params[3]);
+    row.status = "RUNNING";
+    row.step_token = null;
+    row.ticket_json = null;
+    row.resume_lease_until = new Date(Date.now() + 55_000).toISOString();
+    row.updated_at = nowIso;
+    return makeResult([], 1);
+  }
+
+  if (upper.startsWith("UPDATE PUBLIC.IOC_RUNS SET RESUME_LEASE_UNTIL")) {
+    const row = state.iocRuns.get(String(params[0] ?? ""));
+    if (!row || row.tenant_id !== String(params[1] ?? "default")) return makeResult([], 0);
+    row.resume_lease_until = new Date(Date.now() + 55_000).toISOString();
+    row.updated_at = nowIso;
+    return makeResult([], 1);
+  }
+
+  if (upper.startsWith("INSERT INTO PUBLIC.IOC_DELTAS")) {
+    const runId = String(params[0] ?? "");
+    const deltas = state.iocDeltas.get(runId) ?? [];
+    const isParameterizedEvent = upper.includes("$3, $4::JSONB");
+    const row = {
+      run_id: runId,
+      seq: deltas.length + 1,
+      step_token: (params[1] as string | null) ?? null,
+      event_type: isParameterizedEvent ? String(params[2]) : "ai_submit",
+      payload: parseJsonParam(isParameterizedEvent ? params[3] : params[2]),
+      created_at: nowIso,
+    };
+    deltas.push(row);
+    state.iocDeltas.set(runId, deltas);
+    return makeResult([], 1);
+  }
+
   return makeResult([]);
+}
+
+function parseStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+    } catch { return []; }
+  }
+  return [];
+}
+
+function parseNullableJsonParam(value: unknown): Record<string, unknown> | null {
+  if (value === null || value === undefined || value === "null") return null;
+  return parseJsonParam(value);
 }
 
 export interface FirestoreRestorePayload {

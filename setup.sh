@@ -37,7 +37,7 @@ Subcommands:
                  (alias: add-user; auto-creates missing group(s))
   bedrock        Connect Amplify first-party Bedrock integration (no static IAM keys) and probe access
   cloudflare     Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets (+ optional default model)
-  polly          Create least-privilege Polly IAM user & set Amplify secrets (or use --iam-role)
+  polly          Enable Polly with the Amplify execution role (or explicitly create IAM user keys)
   openrouter     Set OPENROUTER_API_KEY (secret) and optional OPENROUTER_DEFAULT_MODEL
   youtube        Set YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN (secrets)
   status         Inspect live Amplify vars and report readiness for Core + every aws_bridge shim
@@ -55,7 +55,8 @@ Global options:
 Subcommand options:
   --bucket <name>       Override S3 bucket name (default: <app>-uploads-<account-id>)
   --model-arn <arn>     Pin a Bedrock model/inference profile ARN (for 'bedrock')
-  --iam-role            Set POLLY_USE_IAM_ROLE=true instead of creating IAM keys (for 'polly')
+  --iam-role            Use the Amplify execution role for Polly (default; for 'polly')
+  --iam-user-keys       Create a dedicated Polly IAM user and store its keys (for 'polly'; less preferred)
   --pool-id <id>        Cognito User Pool ID (for 'cognito' / 'cognito-user')
   --email <email>       User email (for 'cognito-user' / 'add-user')
   --password <pass>     Permanent password (for 'cognito-user'; prefer USER_PASSWORD env var)
@@ -103,7 +104,7 @@ COMMAND=""
 CONFIG_FILE=""
 DRY_RUN=0
 NON_INTERACTIVE=0
-IAM_ROLE_MODE=0
+IAM_ROLE_MODE=1
 REPLACE_GROUPS=0
 
 CLI_APP_NAME=""
@@ -155,6 +156,7 @@ while [[ $# -gt 0 ]]; do
     --group=*|--groups=*) CLI_USER_GROUP="${1#*=}"; shift ;;
     --replace-groups) REPLACE_GROUPS=1; shift ;;
     --iam-role) IAM_ROLE_MODE=1; shift ;;
+    --iam-user-keys) IAM_ROLE_MODE=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --non-interactive) NON_INTERACTIVE=1; shift ;;
     -h|--help|help)
@@ -537,7 +539,7 @@ setup_cognito() {
       --allowed-o-auth-scopes openid email profile \
       --supported-identity-providers COGNITO \
       --explicit-auth-flows ALLOW_REFRESH_TOKEN_AUTH ALLOW_USER_AUTH ALLOW_USER_SRP_AUTH \
-      --callback-urls "${APP_ORIGIN}/api/mcp/oauth/cognito/callback" \
+      --callback-urls "${APP_ORIGIN}/mcp/oauth/cognito/callback" \
       --logout-urls "${APP_ORIGIN}/"
     local g
     for g in shim-viewer shim-free shim-paid shim-protected shim-admin; do
@@ -606,7 +608,7 @@ setup_cognito() {
       --allowed-o-auth-scopes openid email profile \
       --supported-identity-providers COGNITO \
       --explicit-auth-flows ALLOW_REFRESH_TOKEN_AUTH ALLOW_USER_AUTH ALLOW_USER_SRP_AUTH \
-      --callback-urls "${APP_ORIGIN}/api/mcp/oauth/cognito/callback" \
+      --callback-urls "${APP_ORIGIN}/mcp/oauth/cognito/callback" \
       --logout-urls "${APP_ORIGIN}/" \
       --query 'UserPoolClient.ClientId' --output text)"
     printf '  Created App Client: %s\n' "${client_id}"
@@ -709,8 +711,8 @@ setup_polly() {
   if [[ "${IAM_ROLE_MODE}" -eq 1 ]]; then
     set_amplify_var POLLY_USE_IAM_ROLE "true"
     cat <<EOF
-  Enabled POLLY_USE_IAM_ROLE=true (no static IAM keys created).
-  Ensure your Amplify environment role allows:
+  Enabled POLLY_USE_IAM_ROLE=true (no IAM user or static keys created).
+  Attach this least-privilege policy to the Amplify execution role used by the deployed app:
     ${policy_doc}
 EOF
     return 0

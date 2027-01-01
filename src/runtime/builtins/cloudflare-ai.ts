@@ -14,6 +14,42 @@ import {
   type CloudflareChatMessage,
 } from "@/runtime/engines/cloudflare";
 import { ShimConfigError, ShimValidationError, type BuiltInShimDefinition } from "@/runtime/types";
+import type { ShimExecutionContext } from "@/runtime/types";
+
+async function routeCloudflareChat(
+  ctx: ShimExecutionContext,
+  args: Parameters<typeof callCloudflareChat>[0],
+) {
+  let native: Awaited<ReturnType<typeof callCloudflareChat>> | undefined;
+  const messages = [
+    ...(args.system ? [{ role: "system" as const, content: args.system }] : []),
+    ...(args.messages ?? []),
+    ...(args.prompt ? [{ role: "user" as const, content: args.prompt }] : []),
+  ];
+  const invoke = async () => {
+    native = await callCloudflareChat(args);
+    return native.reply;
+  };
+  const reply = ctx.requestAI
+    ? await ctx.requestAI({
+        model: args.model ?? getCloudflareDefaultModel(),
+        messages,
+        requiredFormat: args.responseFormat ? "json" : "text",
+      }, invoke)
+    : await invoke();
+  return native ?? {
+    model_requested: args.model,
+    model_used: args.model,
+    ok: true,
+    reply,
+    latency_ms: 0,
+    prompt_tokens: 0,
+    completion_tokens: 0,
+    total_tokens: 0,
+    finish_reason: "stop",
+    error: undefined,
+  };
+}
 
 function extensionForMime(mime: string): string {
   const low = mime.toLowerCase();
@@ -316,7 +352,7 @@ export const cloudflareAiShim: BuiltInShimDefinition = {
         (typeof inputMap.model === "string" && inputMap.model.trim()) ||
         getCloudflareDefaultModel();
       ctx.log(`Calling Cloudflare Workers AI model ${model}`);
-      const res = await callCloudflareChat({
+      const res = await routeCloudflareChat(ctx, {
         model,
         prompt: prompt || undefined,
         messages: messages.length > 0 ? messages : undefined,
@@ -357,13 +393,26 @@ export const cloudflareAiShim: BuiltInShimDefinition = {
         ? rawModels.filter((m): m is string => typeof m === "string" && m.trim().length > 0)
         : [getCloudflareDefaultModel(), "@cf/meta/llama-3.2-3b-instruct"];
     ctx.log(`Comparing ${targetModels.length} Cloudflare Workers AI model(s)`);
-    const cmp = await compareCloudflareModels({
+    const cmp = ctx.aiMode !== "custom_ai"
+      ? await compareCloudflareModels({
       models: targetModels,
       prompt,
       system,
       temperature,
       maxTokens,
-    });
+      })
+      : await (async () => {
+          const results = [];
+          for (const model of targetModels.slice(0, MAX_CLOUDFLARE_COMPARE_MODELS)) {
+            results.push(await routeCloudflareChat(ctx, { model, prompt, system, temperature, maxTokens }));
+          }
+          return {
+            base_url: getCloudflareApiBaseUrl(),
+            results,
+            succeeded_count: results.filter((item) => item.ok).length,
+            failed_count: results.filter((item) => !item.ok).length,
+          };
+        })();
     const art = await ctx.saveJsonArtifact("cloudflare_compare.json", cmp);
     return {
       state: cmp.succeeded_count > 0 ? "succeeded" : "failed",

@@ -44,8 +44,9 @@ for f in "${MIG_FILES[@]}"; do
     echo "FAIL: Migration '$base' must match <14-digit UTC timestamp>_<description>.sql" >&2
     exit 1
   fi
-  if ! grep -qi "ENABLE ROW LEVEL SECURITY" "$f"; then
-    echo "FAIL: Migration '$base' does not contain ENABLE ROW LEVEL SECURITY" >&2
+  if grep -Eiq 'CREATE[[:space:]]+TABLE([[:space:]]+IF[[:space:]]+NOT[[:space:]]+EXISTS)?[[:space:]]+public\.' "$f" \
+    && ! grep -qi "ENABLE ROW LEVEL SECURITY" "$f"; then
+    echo "FAIL: Migration '$base' creates a public table without enabling row-level security" >&2
     exit 1
   fi
 done

@@ -1,4 +1,4 @@
-// app/api/mcp/oauth/cognito/callback/route.ts
+// app/mcp/oauth/cognito/callback/route.ts
 // Amazon Cognito Hosted UI OAuth callback for both:
 //   1. Studio operator sign-in (state prefix `cs_opst_`) — requires Postgres `admin` role
 //   2. ShimShimma MCP OAuth 2.1 (state prefix `cs_cst_`) — maps cognito:groups -> MCP roles
@@ -51,7 +51,7 @@ function clearMcpStateCookie(res: NextResponse): NextResponse {
     httpOnly: true,
     sameSite: "lax",
     secure: aiStudio || process.env.NODE_ENV === "production",
-    path: "/api/mcp/oauth/cognito/callback",
+    path: "/mcp/oauth/cognito/callback",
     maxAge: 0,
   });
   return res;
@@ -65,7 +65,7 @@ function redirectClearingNonce(url: string): NextResponse {
     httpOnly: true,
     sameSite: "lax",
     secure: aiStudio || process.env.NODE_ENV === "production",
-    path: "/api/mcp/oauth/cognito/callback",
+    path: "/mcp/oauth/cognito/callback",
     maxAge: 0,
   });
   return res;

@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import vm from "node:vm";
 import { emitLog, logDebug, logError, logInfo, logWarn, sanitizeLogValue, type LogLevel } from "@/core/logger";
 import { assertSafeRemoteUrl, isBlockedHostname, pinnedFetch } from "@/core/net-guard";
+import { ShimAiTicketYield } from "@/runtime/types";
 
 const MAX_JS_SHIM_SOURCE_BYTES = 512 * 1024;
 const PRECOMPILED_CACHE_MAX = 64;
@@ -322,6 +323,8 @@ function createSandboxGlobals(args: {
   shimVersionId?: string;
   task?: string;
   phase?: "ready" | "run";
+  aiRequest?: (request: unknown, apiCall: unknown) => Promise<string>;
+  aiMode?: "api" | "custom_ai";
 }): Record<string, unknown> {
   const secretValues = Object.values(args.secrets).filter(
     (v): v is string => typeof v === "string" && v.length >= 6,
@@ -383,6 +386,8 @@ function createSandboxGlobals(args: {
       shim_version_id: args.shimVersionId ?? null,
       secrets: frozenSecrets,
       fetch: args.fetchImpl,
+      request_ai: args.aiRequest,
+      ai_mode: args.aiMode ?? "api",
       log: capture("info"),
       logger: frozenLogger,
     }),
@@ -690,6 +695,8 @@ export async function runJsShimInAmplify(args: {
   manifest: Record<string, unknown>;
   task: string;
   params: Record<string, unknown>;
+  aiRequest?: (request: unknown, apiCall: unknown) => Promise<string>;
+  aiMode?: "api" | "custom_ai";
   timeoutMs?: number;
 }): Promise<JsShimRunResult> {
   const startedAt = Date.now();
@@ -708,6 +715,8 @@ export async function runJsShimInAmplify(args: {
     shimVersionId: args.shimVersionId,
     task: args.task,
     phase: "run",
+    aiRequest: args.aiRequest,
+    aiMode: args.aiMode,
   });
 
   logDebug("shim.js.exec.start", {
@@ -847,6 +856,7 @@ export async function runJsShimInAmplify(args: {
     });
     return { status, summary, outputs, metrics, logs };
   } catch (err) {
+    if (err instanceof ShimAiTicketYield) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     logError("shim.js.exec.failed", err, {
       component: "shim.sandbox",

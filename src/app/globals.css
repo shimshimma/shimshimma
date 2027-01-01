@@ -236,36 +236,6 @@ html[data-theme="dark"] .cs-topbar {
   font-weight: 400;
 }
 
-/* Framed Shimmy mascot portrait */
-.cs-shimmy-avatar {
-  border-radius: 999px;
-  border: 2px solid var(--ink);
-  background: var(--paper);
-  box-shadow: 0 0 0 2px var(--gold);
-  object-fit: cover;
-  flex-shrink: 0;
-}
-
-.cs-shimmy-sm {
-  width: 36px;
-  height: 36px;
-}
-
-.cs-shimmy-md {
-  width: 44px;
-  height: 44px;
-}
-
-.cs-shimmy-lg {
-  width: 64px;
-  height: 64px;
-}
-
-.cs-empty-mascot {
-  display: block;
-  margin: 0 auto 12px;
-}
-
 /* Recessed warm segmented navigation rail */
 .cs-nav {
   display: inline-flex;

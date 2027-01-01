@@ -13,8 +13,12 @@
     "smoke_params": {},
     "notes": "Runs ready(ctx) inside the node:vm sandbox. skill_guide and build_model work with zero API keys; generate_model uses OPENROUTER_API_KEY via https://openrouter.ai."
   },
-  "network": ["https://openrouter.ai"],
-  "secrets": ["OPENROUTER_API_KEY"],
+  "network": [
+    "https://openrouter.ai"
+  ],
+  "secrets": [
+    "OPENROUTER_API_KEY"
+  ],
   "tasks": [
     {
       "name": "generate_model",
@@ -45,7 +49,9 @@
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["animation_prompt"],
+        "required": [
+          "animation_prompt"
+        ],
         "properties": {
           "image_artifact_id": {
             "type": "string",
@@ -107,8 +113,16 @@
       },
       "output_schema": {
         "type": "object",
-        "required": ["scene", "model_used", "skill"]
-      }
+        "required": [
+          "scene",
+          "model_used",
+          "skill"
+        ]
+      },
+      "ai_modes": [
+        "api",
+        "custom_ai"
+      ]
     },
     {
       "name": "build_model",
@@ -127,17 +141,215 @@
             "duration_sec": 4,
             "boil_intensity": 0.45,
             "parts": [
-              { "id": "body", "shape": "ellipsoid", "color": "#d46a3e", "position": [0, 0.55, 0], "scale": [0.75, 0.6, 0.9], "smooth_blend": 0.14, "animation": { "type": "breathe", "amplitude": 0.05, "speed": 1 } },
-              { "id": "belly", "shape": "ellipsoid", "color": "#f4ead7", "position": [0, 0.48, 0.42], "scale": [0.46, 0.42, 0.34], "parent": "body" },
-              { "id": "head", "shape": "sphere", "color": "#d46a3e", "position": [0, 1.28, 0.25], "scale": [0.58, 0.52, 0.54], "animation": { "type": "tilt", "amplitude": 0.18, "speed": 1, "axis": "z" } },
-              { "id": "snout", "shape": "ellipsoid", "color": "#f4ead7", "position": [0, -0.08, 0.42], "scale": [0.3, 0.22, 0.3], "parent": "head" },
-              { "id": "nose", "shape": "sphere", "color": "#2b2522", "position": [0, -0.02, 0.66], "scale": [0.1, 0.08, 0.09], "glossy": true, "parent": "head" },
-              { "id": "eye_l", "shape": "sphere", "color": "#1f1b18", "position": [-0.22, 0.12, 0.46], "scale": [0.075, 0.075, 0.06], "glossy": true, "parent": "head" },
-              { "id": "eye_r", "shape": "sphere", "color": "#1f1b18", "position": [0.22, 0.12, 0.46], "scale": [0.075, 0.075, 0.06], "glossy": true, "parent": "head" },
-              { "id": "ear_l", "shape": "cone", "color": "#d46a3e", "position": [-0.36, 0.52, 0], "rotation": [0, 0, 0.35], "scale": [0.22, 0.42, 0.2], "parent": "head" },
-              { "id": "ear_r", "shape": "cone", "color": "#d46a3e", "position": [0.36, 0.52, 0], "rotation": [0, 0, -0.35], "scale": [0.22, 0.42, 0.2], "parent": "head" },
-              { "id": "tail", "shape": "capsule", "color": "#d46a3e", "position": [0.42, 0.42, -0.58], "rotation": [0.85, 0.4, -0.6], "scale": [0.22, 0.65, 0.22], "animation": { "type": "sway", "amplitude": 0.22, "speed": 1, "axis": "y" } },
-              { "id": "tail_tip", "shape": "sphere", "color": "#f4ead7", "position": [0, 0.44, 0], "scale": [0.19, 0.24, 0.19], "parent": "tail" }
+              {
+                "id": "body",
+                "shape": "ellipsoid",
+                "color": "#d46a3e",
+                "position": [
+                  0,
+                  0.55,
+                  0
+                ],
+                "scale": [
+                  0.75,
+                  0.6,
+                  0.9
+                ],
+                "smooth_blend": 0.14,
+                "animation": {
+                  "type": "breathe",
+                  "amplitude": 0.05,
+                  "speed": 1
+                }
+              },
+              {
+                "id": "belly",
+                "shape": "ellipsoid",
+                "color": "#f4ead7",
+                "position": [
+                  0,
+                  0.48,
+                  0.42
+                ],
+                "scale": [
+                  0.46,
+                  0.42,
+                  0.34
+                ],
+                "parent": "body"
+              },
+              {
+                "id": "head",
+                "shape": "sphere",
+                "color": "#d46a3e",
+                "position": [
+                  0,
+                  1.28,
+                  0.25
+                ],
+                "scale": [
+                  0.58,
+                  0.52,
+                  0.54
+                ],
+                "animation": {
+                  "type": "tilt",
+                  "amplitude": 0.18,
+                  "speed": 1,
+                  "axis": "z"
+                }
+              },
+              {
+                "id": "snout",
+                "shape": "ellipsoid",
+                "color": "#f4ead7",
+                "position": [
+                  0,
+                  -0.08,
+                  0.42
+                ],
+                "scale": [
+                  0.3,
+                  0.22,
+                  0.3
+                ],
+                "parent": "head"
+              },
+              {
+                "id": "nose",
+                "shape": "sphere",
+                "color": "#2b2522",
+                "position": [
+                  0,
+                  -0.02,
+                  0.66
+                ],
+                "scale": [
+                  0.1,
+                  0.08,
+                  0.09
+                ],
+                "glossy": true,
+                "parent": "head"
+              },
+              {
+                "id": "eye_l",
+                "shape": "sphere",
+                "color": "#1f1b18",
+                "position": [
+                  -0.22,
+                  0.12,
+                  0.46
+                ],
+                "scale": [
+                  0.075,
+                  0.075,
+                  0.06
+                ],
+                "glossy": true,
+                "parent": "head"
+              },
+              {
+                "id": "eye_r",
+                "shape": "sphere",
+                "color": "#1f1b18",
+                "position": [
+                  0.22,
+                  0.12,
+                  0.46
+                ],
+                "scale": [
+                  0.075,
+                  0.075,
+                  0.06
+                ],
+                "glossy": true,
+                "parent": "head"
+              },
+              {
+                "id": "ear_l",
+                "shape": "cone",
+                "color": "#d46a3e",
+                "position": [
+                  -0.36,
+                  0.52,
+                  0
+                ],
+                "rotation": [
+                  0,
+                  0,
+                  0.35
+                ],
+                "scale": [
+                  0.22,
+                  0.42,
+                  0.2
+                ],
+                "parent": "head"
+              },
+              {
+                "id": "ear_r",
+                "shape": "cone",
+                "color": "#d46a3e",
+                "position": [
+                  0.36,
+                  0.52,
+                  0
+                ],
+                "rotation": [
+                  0,
+                  0,
+                  -0.35
+                ],
+                "scale": [
+                  0.22,
+                  0.42,
+                  0.2
+                ],
+                "parent": "head"
+              },
+              {
+                "id": "tail",
+                "shape": "capsule",
+                "color": "#d46a3e",
+                "position": [
+                  0.42,
+                  0.42,
+                  -0.58
+                ],
+                "rotation": [
+                  0.85,
+                  0.4,
+                  -0.6
+                ],
+                "scale": [
+                  0.22,
+                  0.65,
+                  0.22
+                ],
+                "animation": {
+                  "type": "sway",
+                  "amplitude": 0.22,
+                  "speed": 1,
+                  "axis": "y"
+                }
+              },
+              {
+                "id": "tail_tip",
+                "shape": "sphere",
+                "color": "#f4ead7",
+                "position": [
+                  0,
+                  0.44,
+                  0
+                ],
+                "scale": [
+                  0.19,
+                  0.24,
+                  0.19
+                ],
+                "parent": "tail"
+              }
             ]
           }
         }
@@ -145,7 +357,9 @@
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["scene_spec"],
+        "required": [
+          "scene_spec"
+        ],
         "properties": {
           "scene_spec": {
             "type": "object",
@@ -160,7 +374,11 @@
       },
       "output_schema": {
         "type": "object",
-        "required": ["scene", "part_count", "skill"]
+        "required": [
+          "scene",
+          "part_count",
+          "skill"
+        ]
       }
     },
     {
@@ -175,7 +393,12 @@
       },
       "output_schema": {
         "type": "object",
-        "required": ["skill_install_cmd", "npm_install_cmd", "look_rules", "scene_schema"]
+        "required": [
+          "skill_install_cmd",
+          "npm_install_cmd",
+          "look_rules",
+          "scene_schema"
+        ]
       }
     }
   ]

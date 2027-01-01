@@ -1,4 +1,4 @@
-// app/api/mcp/oauth/authorize/route.ts
+// app/mcp/oauth/authorize/route.ts
 // Authorization, sign-in, forced password change, and consent page for ShimShimma Connector.
 // Uses Amazon Cognito Hosted UI when COGNITO_* env vars are configured, or
 // falls back to OPERATOR_AUTH_PASSWORD / shimshimma_session (including forced password updates).
@@ -155,7 +155,7 @@ function renderConsentPage(params: {
     <p>Sign in to grant access to your Shim Shimma tools according to your workspace permissions.</p>
     ${forceHint}
     ${errBlock}
-    <form method="POST" action="/api/mcp/oauth/authorize">
+    <form method="POST" action="/mcp/oauth/authorize">
       <input type="hidden" name="step" value="authorize" />
       <input type="hidden" name="client_id" value="${escapeHtml(params.clientId)}" />
       <input type="hidden" name="redirect_uri" value="${escapeHtml(params.redirectUri)}" />
@@ -221,7 +221,7 @@ function renderPasswordChangePage(params: {
       <li>Include uppercase, lowercase, a number, and a symbol</li>
       <li>Must be different from your temporary password</li>
     </ul>
-    <form method="POST" action="/api/mcp/oauth/authorize">
+    <form method="POST" action="/mcp/oauth/authorize">
       <input type="hidden" name="step" value="change_password" />
       <input type="hidden" name="client_id" value="${escapeHtml(params.clientId)}" />
       <input type="hidden" name="redirect_uri" value="${escapeHtml(params.redirectUri)}" />
@@ -499,7 +499,7 @@ export async function POST(request: Request) {
   // Amazon Cognito Hosted UI sign-in (Cognito natively handles NEW_PASSWORD_REQUIRED challenges)
   if (useCognito) {
     const origin = getPublicOrigin(request);
-    const cogRedirectUri = `${origin}/api/mcp/oauth/cognito/callback`;
+    const cogRedirectUri = `${origin}/mcp/oauth/cognito/callback`;
     const cogCodeVerifier = crypto.randomBytes(32).toString("base64url");
     const cogCodeChallenge = crypto
       .createHash("sha256")
@@ -539,7 +539,7 @@ export async function POST(request: Request) {
       httpOnly: true,
       sameSite: "lax",
       secure: aiStudio || process.env.NODE_ENV === "production",
-      path: "/api/mcp/oauth/cognito/callback",
+      path: "/mcp/oauth/cognito/callback",
       maxAge: 600,
     });
     return res;

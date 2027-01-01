@@ -45,6 +45,7 @@ import {
 } from "@/runtime/lifecycle";
 import { loadInstalledShims } from "@/runtime/store";
 import { guessMimeFromFilename, persistShimArtifact } from "@/runtime/runtime";
+import { appendIocDelta, claimInterruptedIocRun, createIocRun, getIocRun, submitIocAnswer, updateIocRun } from "@/runtime/ioc-store";
 import { validateTaskInputs } from "@/runtime/schema-validator";
 import type { ShimManifestShape } from "@/runtime/types";
 import { classifyTaskPace, type TaskExecutionMode } from "@/core/task-pace";
@@ -83,6 +84,7 @@ export const MCP_SERVER_INSTRUCTIONS = [
   "2. Bare 'shimshimma', 'check shimshimma', 'down', or a scheduled tick: call list_tasks (or its shortcut down) first. For each pending delegation, call get_task(job_id), run the real native prompt/skill/flow verbatim (never simulate remote skills locally), and call complete_task(job_id, outcome, summary, output) or missing_inputs if outcome is 'needs_input'. Share finished requests; if nothing is waiting, say 'All caught up — nothing waiting right now.' (or exit silently on a scheduled tick).",
   "3. Canonical client_id families: claude, gemini, muse, quick (AWS Quick), copilot, codex, antigravity. Connected instances append a two-word alias (e.g. gemini-fuzzy-ferret) so multiple sessions can claim delegated work exclusively.",
   "4. Run shims (3 task paces): call list_tools to inspect schemas, readiness, and pace. Fast (<15s) returns inline; Medium (1–2 min) polls get_result(job_id, wait_seconds: 25); Come back later (delegated or held for operator approval — never self-approve) tells the user calmly and checks later with get_result(job_id).",
+  "4a. AI routing is explicit per AI-capable task. Use step_run(config={shim, task, inputs, ai_mode:'api'}) to use the shim's native provider/API. Use ai_mode:'custom_ai' to receive a ticket, answer it with the connected chat model, then immediately call step_run(run_id, step_token, output); repeat until DONE. Never add mailbox/proxy instructions to API-mode requests.",
   "5. S3 uploads: call upload_file with inline content/content_base64 (up to 10 MB) or mode 'presigned_url' for large files, then pass artifact_id or s3_key into submit_task or complete_task (via s3_key / outputs[{ mode: 's3_key', value: s3_key }]).",
   "6. Cross-chat skills & AWS Quick flows: pure passthrough — never simulate locally. Call submit_task with shim 'delegate', task 'delegate_task' (or 'delegate_fanout'), execution_mode 'passthrough', action_type ('skill' or 'flow'), exact target_action, verbatim action_inputs, and a self-contained prompt. Never fabricate missing values or leave placeholders. On AWS Quick ('quick'), run flows via a background task with exact values verbatim.",
   "7. Step-up auth & scheduled checks: public shims work without OAuth; protected shims trigger OAuth sign-in automatically. Only when asked, configure your chat client's native scheduler every 5–15 min (min 2 min) to check list_tasks.",
@@ -250,6 +252,34 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
         namespace: {
           type: "string",
           description: "Optional workspace namespace (default 'demo').",
+        },
+      },
+    },
+  },
+  {
+    name: "step_run",
+    description:
+      "Run an AI-capable shim in API mode (the shim's native provider) or custom_ai mode (durable MCP tickets completed by the connected chat model). Resume custom_ai runs with run_id, step_token, and output until DONE.",
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        run_id: { type: "string", description: "Existing custom_ai run to resume." },
+        step_token: { type: "string", description: "One-time token returned with the current ticket." },
+        output: { type: "string", description: "Completion produced by the connected chat model for the current ticket." },
+        config: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            shim: { type: "string" },
+            version: { type: "string" },
+            task: { type: "string" },
+            inputs: { type: "object" },
+            ai_mode: { type: "string", enum: ["api", "custom_ai"], default: "api" },
+            namespace: { type: "string" },
+          },
+          required: ["shim", "task", "inputs", "ai_mode"],
         },
       },
     },
@@ -1075,6 +1105,13 @@ async function handleListTools(
         pace_label: pace.label,
         estimated_duration: pace.estimated_duration,
         readiness_status: status,
+        ...(t.ai_modes ? {
+          ai_modes: t.ai_modes,
+          ai_mode_readiness: {
+            api: status === "ready",
+            custom_ai: t.ai_modes.includes("custom_ai"),
+          },
+        } : {}),
         input_schema: t.input_schema ?? { type: "object" },
         ...(t.example_inputs ? { example_inputs: t.example_inputs } : {}),
       });
@@ -1214,6 +1251,224 @@ async function resolveShimMetaForPace(
   } catch {
     return { approvalRule: null, runtime: null, costClass: null };
   }
+}
+
+function asInlineInputs(inputs: Record<string, unknown>): Array<{ name: string; mode: "inline"; value: unknown }> {
+  return Object.entries(inputs).map(([name, value]) => ({ name, mode: "inline", value }));
+}
+
+function iocResponseFromEnvelope(args: {
+  runId: string;
+  jobId: string;
+  processed: { httpStatus: number; responseBody: Record<string, unknown> };
+  stepToken?: string | null;
+}): Record<string, unknown> {
+  const job = args.processed.responseBody.job && typeof args.processed.responseBody.job === "object"
+    ? args.processed.responseBody.job as Record<string, unknown>
+    : {};
+  const rawTicket = job.ticket && typeof job.ticket === "object" ? job.ticket as Record<string, unknown> : null;
+  const state = rawTicket ? "NEEDS_AI" : args.processed.httpStatus >= 400 || job.state === "failed" ? "FAILED" : "DONE";
+  return {
+    run_id: args.runId,
+    job_id: args.jobId,
+    status: state,
+    ...(state === "NEEDS_AI" && args.stepToken ? { step_token: args.stepToken } : {}),
+    ...(rawTicket ? {
+      progress: {
+        step: typeof rawTicket.step_index === "number" ? rawTicket.step_index : 1,
+        label: typeof rawTicket.stage_label === "string" ? rawTicket.stage_label : "Waiting for chat model completion",
+      },
+      ticket: {
+        ticket_id: typeof rawTicket.ticket_id === "string" ? rawTicket.ticket_id : undefined,
+        model_hint: typeof rawTicket.model_hint === "string" ? rawTicket.model_hint : "chat_bot",
+        required_format: rawTicket.required_format === "json" ? "json" : "text",
+        step_index: typeof rawTicket.step_index === "number" ? rawTicket.step_index : 1,
+        messages: Array.isArray(rawTicket.messages) ? rawTicket.messages : [],
+      },
+    } : {}),
+    ...(state === "DONE" ? { result: job } : {}),
+    ...(state === "FAILED" ? { error: args.processed.responseBody.error ?? job.error_message ?? job.summary } : {}),
+  };
+}
+
+async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestContext) {
+  const tenantId = ctx.tenantId ?? "default";
+  const runId = typeof args.run_id === "string" ? args.run_id.trim() : "";
+  if (!runId) {
+    const config = args.config && typeof args.config === "object" && !Array.isArray(args.config)
+      ? args.config as Record<string, unknown>
+      : {};
+    const shimName = typeof config.shim === "string" ? config.shim.trim() : "";
+    const taskName = typeof config.task === "string" ? config.task.trim() : "";
+    const aiMode = config.ai_mode === "custom_ai" ? "custom_ai" : config.ai_mode === "api" ? "api" : null;
+    const inputs = config.inputs && typeof config.inputs === "object" && !Array.isArray(config.inputs)
+      ? config.inputs as Record<string, unknown>
+      : {};
+    if (!shimName || !taskName || !aiMode) {
+      return toolErr("config.shim, config.task, config.inputs, and config.ai_mode ('api' or 'custom_ai') are required.", "INVALID_INPUT");
+    }
+    if (aiMode === "api") {
+      // Keep the provider path on the exact same policy, pace, and approval pipeline as submit_task.
+      const submitted = await handleSubmitTask({ shim: shimName, task: taskName, inputs, version: config.version, namespace: config.namespace }, ctx);
+      if (submitted.isError) return submitted;
+      try {
+        const payload = JSON.parse(submitted.content[0]?.text ?? "{}") as Record<string, unknown>;
+        return toolOk({ ...payload, ai_mode: "api", status: payload.state === "running" ? "RUNNING" : "DONE" });
+      } catch {
+        return submitted;
+      }
+    }
+
+    const meta = await resolveShimMetaForPace(tenantId, shimName);
+    const version = typeof config.version === "string" && config.version.trim()
+      ? config.version.trim()
+      : undefined;
+    const shimQuery = await pool.query<{
+      shim_version_id: string; shim_name: string; version: string; ai_policy: string;
+      manifest_json: Record<string, unknown>; readiness_status: string | null;
+    }>(
+      `SELECT shim_version_id, shim_name, version, ai_policy, manifest_json, readiness_status
+       FROM public.shim_versions
+       WHERE tenant_id = $1 AND shim_name = $2 AND status = 'published'
+         AND ($3::text IS NULL OR version = $3)
+       ORDER BY published_at DESC NULLS LAST, version DESC LIMIT 1`,
+      [tenantId, shimName, version ?? null],
+    );
+    const shim = shimQuery.rows[0];
+    if (!shim) return toolErr(`Published shim not found: ${shimName}${version ? `@${version}` : ""}`, "NOT_FOUND");
+    const tasks = Array.isArray(shim.manifest_json.tasks) ? shim.manifest_json.tasks : [];
+    const task = tasks.find((item) => item && typeof item === "object" && (item as Record<string, unknown>).name === taskName) as Record<string, unknown> | undefined;
+    const aiModes = Array.isArray(task?.ai_modes) ? task.ai_modes : [];
+    if (!aiModes.includes("custom_ai")) {
+      return toolErr(`Task '${shimName}:${taskName}' does not declare custom_ai routing. Use its API mode or choose an AI-capable task.`, "AI_MODE_UNSUPPORTED");
+    }
+    const authzCtx = await resolveRequestAuthz(ctx);
+    const authz = authorizeMcpShimCall({
+      principal: authzCtx.principal,
+      shimName,
+      taskName,
+      inputs,
+      costClass: meta.costClass,
+      defaultOpenRouterModel: process.env.OPENROUTER_DEFAULT_MODEL?.trim() || undefined,
+      shimPermission: authzCtx.shimPermBySlug.get(normalizeShimSlug(shimName)) ?? null,
+      resolvedPolicy: authzCtx.resolvedPolicy,
+      grantedScopes: authzCtx.grantedScopes,
+    });
+    if (!authz.allowed) return toolErr(`${authz.message} ${authz.hint}`, authz.code, { requiresAuth: authz.requiresAuth });
+    if (authzCtx.principal.provider === "anonymous" && (meta.approvalRule === "operator_required" || meta.runtime === "client_shim")) {
+      return toolErr(`Sign in via OAuth to run '${shimName}:${taskName}'.`, "MCP_AUTH_REQUIRED", { requiresAuth: true });
+    }
+
+    const newRunId = `run_${ulid()}`;
+    const jobId = `job_${ulid()}`;
+    const namespace = typeof config.namespace === "string" && config.namespace.trim() ? config.namespace.trim() : "demo";
+    const requestId = `req_${ulid()}`;
+    const inputItems = asInlineInputs(inputs);
+    const processed = await processEnvelope({
+      tenantId,
+      clientId: ctx.clientId,
+      jobIdOverride: jobId,
+      aiMode: "custom_ai",
+      aiRunId: newRunId,
+      envelope: {
+        protocol_version: "1.0", message_type: "request", request_id: requestId,
+        idempotency_key: crypto.randomUUID(), operation: "submit_job", namespace,
+        payload: { shim: shimName, version: shim.version, task: taskName, inputs: inputItems },
+      },
+    });
+    const rawJob = processed.responseBody.job && typeof processed.responseBody.job === "object" ? processed.responseBody.job as Record<string, unknown> : {};
+    if (typeof rawJob.job_id !== "string") {
+      const message = typeof processed.responseBody.error === "string"
+        ? processed.responseBody.error
+        : typeof rawJob.error_message === "string" ? rawJob.error_message : "Shim task was rejected before a job could be created.";
+      return toolErr(message, typeof processed.responseBody.error_code === "string" ? processed.responseBody.error_code : "SHIM_REJECTED");
+    }
+    const ticket = rawJob.ticket && typeof rawJob.ticket === "object" ? rawJob.ticket as Record<string, unknown> : null;
+    const stepToken = ticket ? `tok_${ulid()}` : null;
+    const response = iocResponseFromEnvelope({ runId: newRunId, jobId, processed, stepToken });
+    await createIocRun({
+      runId: newRunId, tenantId, clientId: ctx.clientId, jobId, shimName,
+      shimVersionId: shim.shim_version_id, taskName, namespace, aiMode: "custom_ai",
+      input: { version: shim.version, inputs }, status: ticket ? "WAITING_AI" : processed.httpStatus >= 400 ? "FAILED" : "DONE",
+      stepToken, ticket, response,
+    });
+    if (ticket) await appendIocDelta(newRunId, stepToken, "ticket_issued", { ticket_id: ticket.ticket_id, model_hint: ticket.model_hint });
+    else await appendIocDelta(newRunId, null, processed.httpStatus >= 400 ? "failed" : "complete", { job_id: jobId });
+    return toolOk(response);
+  }
+
+  const stepToken = typeof args.step_token === "string" ? args.step_token.trim() : "";
+  const output = typeof args.output === "string" ? args.output : "";
+  if (!stepToken || typeof args.output !== "string") return toolErr("run_id, step_token, and string output are required to resume a custom_ai run.", "INVALID_INPUT");
+  if (output.length > 100_000) return toolErr("AI completion exceeds the 100,000 character limit.", "INVALID_INPUT");
+  const loaded = await getIocRun(runId, tenantId);
+  if (!loaded) return toolErr(`Unknown IoC run '${runId}'.`, "NOT_FOUND");
+  if (loaded.client_id !== ctx.clientId) return toolErr(`IoC run '${runId}' belongs to another client.`, "FORBIDDEN");
+  const meta = await resolveShimMetaForPace(tenantId, loaded.shim_name);
+  const authzCtx = await resolveRequestAuthz(ctx);
+  const authz = authorizeMcpShimCall({
+    principal: authzCtx.principal,
+    shimName: loaded.shim_name,
+    taskName: loaded.task_name,
+    inputs: (loaded.input_json.inputs as Record<string, unknown>) ?? {},
+    costClass: meta.costClass,
+    defaultOpenRouterModel: process.env.OPENROUTER_DEFAULT_MODEL?.trim() || undefined,
+    shimPermission: authzCtx.shimPermBySlug.get(normalizeShimSlug(loaded.shim_name)) ?? null,
+    resolvedPolicy: authzCtx.resolvedPolicy,
+    grantedScopes: authzCtx.grantedScopes,
+  });
+  if (!authz.allowed) return toolErr(`${authz.message} ${authz.hint}`, authz.code, { requiresAuth: authz.requiresAuth });
+  if (loaded.status === "DONE" || loaded.status === "FAILED") return toolOk(loaded.response_json ?? { run_id: runId, status: loaded.status });
+  const resumeAfterInterruptedStep = loaded.status === "RUNNING" && loaded.processed_tokens.includes(stepToken);
+  if (loaded.processed_tokens.includes(stepToken) && !resumeAfterInterruptedStep) {
+    return toolOk({ ...(loaded.response_json ?? {}), idempotent_replay: true });
+  }
+  if (!resumeAfterInterruptedStep && (loaded.status !== "WAITING_AI" || loaded.step_token !== stepToken)) {
+    return toolErr("step_token is stale or does not match the active ticket.", "STALE_STEP_TOKEN");
+  }
+
+  let accepted;
+  try {
+    if (resumeAfterInterruptedStep) {
+      const claim = await claimInterruptedIocRun({ runId, tenantId, clientId: ctx.clientId, stepToken });
+      if (!claim.claimed) return toolOk({ run_id: runId, job_id: loaded.job_id, status: "RUNNING", poll_after_sec: 2 });
+      accepted = { run: loaded, answers: loaded.answers_json, processedTokens: loaded.processed_tokens, replay: false };
+    } else {
+      accepted = await submitIocAnswer({ runId, tenantId, clientId: ctx.clientId, stepToken, output });
+    }
+  } catch (error) {
+    const code = error instanceof Error ? error.message : "IOC_STEP_ERROR";
+    return toolErr(code === "IOC_STEP_TOKEN_STALE" ? "step_token is stale or does not match the active ticket." : code === "IOC_RUN_FORBIDDEN" ? "This IoC run belongs to another client." : "Could not accept this AI completion.", code);
+  }
+  if (accepted.replay) return toolOk({ ...(accepted.run.response_json ?? {}), idempotent_replay: true });
+
+  const requestId = `req_${ulid()}`;
+  const processed = await processEnvelope({
+    tenantId, clientId: ctx.clientId, jobIdOverride: loaded.job_id,
+    aiMode: "custom_ai", aiAnswers: accepted.answers, aiRunId: runId,
+    envelope: {
+      protocol_version: "1.0", message_type: "request", request_id: requestId,
+      idempotency_key: crypto.randomUUID(), operation: "submit_job", namespace: loaded.namespace,
+      payload: {
+        shim: loaded.shim_name,
+        version: loaded.shim_version_id.slice(loaded.shim_name.length + 1),
+        task: loaded.task_name,
+        inputs: asInlineInputs((loaded.input_json.inputs as Record<string, unknown>) ?? {}),
+      },
+    },
+  });
+  const rawJob = processed.responseBody.job && typeof processed.responseBody.job === "object" ? processed.responseBody.job as Record<string, unknown> : {};
+  const ticket = rawJob.ticket && typeof rawJob.ticket === "object" ? rawJob.ticket as Record<string, unknown> : null;
+  const nextToken = ticket ? `tok_${ulid()}` : null;
+  const response = iocResponseFromEnvelope({ runId, jobId: loaded.job_id, processed, stepToken: nextToken });
+  const status = ticket ? "WAITING_AI" : processed.httpStatus >= 400 || rawJob.state === "failed" ? "FAILED" : "DONE";
+  await updateIocRun({
+    runId, tenantId, status, stepToken: nextToken, answers: accepted.answers,
+    processedTokens: accepted.processedTokens, ticket, response,
+  });
+  if (ticket) await appendIocDelta(runId, nextToken, "ticket_issued", { ticket_id: ticket.ticket_id, model_hint: ticket.model_hint });
+  else await appendIocDelta(runId, null, status === "FAILED" ? "failed" : "complete", { job_id: loaded.job_id });
+  return toolOk(response);
 }
 
 async function handleSubmitTask(
@@ -2459,6 +2714,8 @@ async function callMcpTool(
       return handleListTools(args, ctx);
     case "upload_file":
       return handleUploadFile(args, ctx);
+    case "step_run":
+      return handleStepRun(args, ctx);
     case "submit_task":
       return handleSubmitTask(args, ctx);
     case "complete_task":

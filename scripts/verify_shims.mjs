@@ -217,6 +217,22 @@ for (const mf of migFiles) {
       // Ignore non-manifest JSON literals
     }
   }
+  // Apply forward-only AI mode metadata overlays over seeded manifests. This
+  // mirrors the jsonb_set block carried by the flattened production replay.
+  for (const match of sql.matchAll(/\('([^']+)',\s*'((?:\\.|[^'])*)'::jsonb\)/g)) {
+    try {
+      const routeMap = JSON.parse(match[2]);
+      for (const [id, manifest] of seededManifests.entries()) {
+        if (manifest.name !== match[1] || !Array.isArray(manifest.tasks)) continue;
+        for (const task of manifest.tasks) {
+          if (routeMap[task.name]) task.ai_modes = routeMap[task.name];
+        }
+        seededManifests.set(id, manifest);
+      }
+    } catch {
+      // Ignore SQL string literals that are not the task-route mapping.
+    }
+  }
 }
 for (const dir of dirs) {
   if (dir === "template") continue;

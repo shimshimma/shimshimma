@@ -12,6 +12,7 @@ import {
 } from "@/core/app-config";
 import {
   executeAiStudioQuery,
+  resetAiStudioStateForTests,
   restoreFirestoreSnapshotToAiStudioStore,
 } from "@/aistudio/store";
 import {
@@ -664,6 +665,50 @@ describe("AI Studio in-process workspace store", () => {
     );
     assert.equal(restoredShim.rows[0]?.shim_name, "custom-firestore-tool");
     assert.match(restoredShim.rows[0]?.source_code ?? "", /export async function run/);
+  });
+
+  it("stores and resumes durable IoC ticket records in the AI Studio compatibility store", async () => {
+    resetAiStudioStateForTests();
+    await executeAiStudioQuery(
+      `INSERT INTO public.ioc_runs
+         (run_id, tenant_id, client_id, job_id, shim_name, shim_version_id,
+          task_name, namespace, ai_mode, status, step_token, input_json,
+          ticket_json, response_json)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14::jsonb)`,
+      [
+        "run_ioc_store_test", "default", "gemini-test", "job_ioc_store_test",
+        "openrouter", "openrouter@1.0.0", "ask_model", "demo", "custom_ai",
+        "WAITING_AI", "tok_ioc_store_test", JSON.stringify({ prompt: "hi" }),
+        JSON.stringify({ ticket_id: "tkt_1" }), JSON.stringify({ status: "NEEDS_AI" }),
+      ],
+    );
+    const loaded = await executeAiStudioQuery<{ status: string; step_token: string; ticket_json: Record<string, unknown> }>(
+      `SELECT run_id, tenant_id, client_id, job_id, shim_name, shim_version_id,
+              task_name, namespace, ai_mode, status, step_token, resume_lease_until,
+              input_json, answers_json, ticket_json, response_json, processed_tokens
+       FROM public.ioc_runs WHERE run_id = $1 AND tenant_id = $2 FOR UPDATE`,
+      ["run_ioc_store_test", "default"],
+    );
+    assert.equal(loaded.rows[0]?.status, "WAITING_AI");
+    assert.equal(loaded.rows[0]?.step_token, "tok_ioc_store_test");
+    assert.equal(loaded.rows[0]?.ticket_json.ticket_id, "tkt_1");
+    await executeAiStudioQuery(
+      `UPDATE public.ioc_runs SET answers_json = $3::jsonb, processed_tokens = $4::jsonb,
+         status = 'RUNNING', step_token = NULL, ticket_json = NULL,
+         resume_lease_until = now() + interval '55 seconds', updated_at = now()
+       WHERE run_id = $1 AND tenant_id = $2`,
+      ["run_ioc_store_test", "default", JSON.stringify(["answer"]), JSON.stringify(["tok_ioc_store_test"])],
+    );
+    const resumed = await executeAiStudioQuery<{ status: string; answers_json: string[]; processed_tokens: string[] }>(
+      `SELECT run_id, tenant_id, client_id, job_id, shim_name, shim_version_id,
+              task_name, namespace, ai_mode, status, step_token, resume_lease_until,
+              input_json, answers_json, ticket_json, response_json, processed_tokens
+       FROM public.ioc_runs WHERE run_id = $1 AND tenant_id = $2 LIMIT 1`,
+      ["run_ioc_store_test", "default"],
+    );
+    assert.equal(resumed.rows[0]?.status, "RUNNING");
+    assert.deepEqual(resumed.rows[0]?.answers_json, ["answer"]);
+    assert.deepEqual(resumed.rows[0]?.processed_tokens, ["tok_ioc_store_test"]);
   });
 });
 

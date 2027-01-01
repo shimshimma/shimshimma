@@ -4,7 +4,7 @@
 Covers `src/app/`, `src/aistudio/`, `src/aws/`, `src/core/`, `src/mcp/`, `src/runtime/`, `migrations/`, and `shims/`.
 
 ## Core Security Boundaries
-- **Zero-credential chat clients & MCP-first surface:** Chat clients interact exclusively via `/api/mcp` (Streamable HTTP, OAuth 2.1 + PKCE `S256`, optional **Amazon Cognito RBAC**, or `MCP_BEARER_TOKEN`) and never receive AWS keys, database credentials, OAuth refresh tokens, or third-party API keys.
+- **Zero-credential chat clients & MCP-first surface:** Chat clients interact exclusively via `/mcp` (Streamable HTTP, OAuth 2.1 + PKCE `S256`, optional **Amazon Cognito RBAC**, or `MCP_BEARER_TOKEN`) and never receive AWS keys, database credentials, OAuth refresh tokens, or third-party API keys.
 - **Amplify-managed server-side secrets:** All OAuth credentials, API keys, and IAM keys are stored via `aws amplifygen3 var set <NAME> --secret -e <env>` and read strictly server-side. Never place secrets in `NEXT_PUBLIC_*` variables or source code.
 - **Amazon Cognito RBAC (`src/aws/cognito.ts`, `src/mcp/policy.ts`):**
   - Verifies Cognito RS256 JWTs natively via `node:crypto` and JWKS (zero extra npm dependencies).

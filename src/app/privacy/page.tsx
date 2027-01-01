@@ -24,7 +24,7 @@ export default function PrivacyPage() {
           <h2 className="cs-h2 cs-prose-heading">1. Purpose</h2>
           <p className="cs-prose-copy">
             ShimShimma is a private workspace operated solely for its owner and invited collaborators. It connects
-            chat clients via Remote MCP (<code>/api/mcp</code>), supports optional OAuth 2.1 / Amazon Cognito
+            chat clients via Remote MCP (<code>/mcp</code>), supports optional OAuth 2.1 / Amazon Cognito
             authentication, runs in either AWS Amplify mode (Managed Postgres &amp; Amazon S3) or AI Studio mode
             (optional Cloud Firestore sync via Google Sign-In), and optionally connects YouTube when enabled by the
             owner.

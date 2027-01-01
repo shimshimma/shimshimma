@@ -53,22 +53,31 @@ Do **not** re-introduce any of the following:
 | `/api/artifacts/[id]/download` | Signed artifact downloads (`sig` + `exp` HMAC query params or operator session), `ETag` / `304 Not Modified`, and Range (`206`) streaming |
 | `/api/shims/[id]/download` | Operator-authenticated portable v2.0 `.zip` bundle download with `nosniff`, `Content-Security-Policy: sandbox`, and `Cache-Control: no-store` |
 | `/api/shims/upload` | Operator-authenticated same-origin `.zip` shim upload with fail-fast `Content-Length` cap, Zod schema check, and `node:vm` precheck |
-| `/api/mcp` | Stateless Streamable HTTP MCP JSON-RPC 2.0 server (protocol `2025-06-18`; supports optional open-access or OAuth 2.1 step-up) |
+| `/mcp` | Stateless Streamable HTTP MCP JSON-RPC 2.0 server (protocol `2025-06-18`; supports optional open-access or OAuth 2.1 step-up) |
 | `/.well-known/oauth-protected-resource` | RFC 9728 protected resource metadata *(returns `404` when `MCP_OAUTH_ENABLED=false`)* |
-| `/.well-known/oauth-protected-resource/api/mcp` | Resource-scoped metadata for `/api/mcp` *(returns `404` when `MCP_OAUTH_ENABLED=false`)* |
+| `/.well-known/oauth-protected-resource/mcp` | Resource-scoped metadata for `/mcp` *(returns `404` when `MCP_OAUTH_ENABLED=false`)* |
 | `/.well-known/oauth-authorization-server` | RFC 8414 authorization server metadata *(returns `404` when `MCP_OAUTH_ENABLED=false`)* |
-| `/api/mcp/oauth/register` | Dynamic OAuth 2.1 client registration *(returns `404` when `MCP_OAUTH_ENABLED=false`)* |
-| `/api/mcp/oauth/authorize` | OAuth 2.1 + PKCE (`S256`) authorization endpoint, zero inline scripts *(returns `404` when `MCP_OAUTH_ENABLED=false`)* |
-| `/api/mcp/oauth/token` | OAuth 2.1 token exchange / refresh endpoint *(returns `404` when `MCP_OAUTH_ENABLED=false`)* |
-| `/api/mcp/oauth/cognito/callback` | Amazon Cognito Hosted UI callback handling both MCP OAuth clients and Studio `admin` operator sessions *(returns `404` when `MCP_OAUTH_ENABLED=false`)* |
+| `/mcp/oauth/register` | Dynamic OAuth 2.1 client registration *(returns `404` when `MCP_OAUTH_ENABLED=false`)* |
+| `/mcp/oauth/authorize` | OAuth 2.1 + PKCE (`S256`) authorization endpoint, zero inline scripts *(returns `404` when `MCP_OAUTH_ENABLED=false`)* |
+| `/mcp/oauth/token` | OAuth 2.1 token exchange / refresh endpoint *(returns `404` when `MCP_OAUTH_ENABLED=false`)* |
+| `/mcp/oauth/cognito/callback` | Amazon Cognito Hosted UI callback handling both MCP OAuth clients and Studio `admin` operator sessions *(returns `404` when `MCP_OAUTH_ENABLED=false`)* |
 
 ## MCP Surface (`src/mcp/server.ts`)
 
-- **7 runtime & delegation tools:** `list_tools`, `submit_task`, `get_result`, `upload_file`, `list_tasks` (cross-client `client_id` override restricted to admin callers), `get_task`, `complete_task`.
+- **8 runtime & delegation tools:** `list_tools`, `submit_task`, `step_run`, `get_result`, `upload_file`, `list_tasks` (cross-client `client_id` override restricted to admin callers), `get_task`, `complete_task`.
 - **7 shim authoring tools:** `get_shim_format` (read-only) plus OAuth-authorized (`authorizeMcpShimAuthoring`) `get_shim_bundle`, `try_shim_draft` (up to 6 parallel `variants[]` in the sandbox), `publish_shim` (`dry_run` + versioned publish/update with `oauth:<actor>` revision attribution), `clone_shim` (checks source and target permissions), `get_shim_history`, and `rollback_shim` (`restore`, `pause`, `resume`).
 - **2 format resources (`resources/list`, `resources/read`):** `shimshimma://spec/shim-format-v2` (JSON spec + starter blueprints) and `shimshimma://spec/shim-format-v2.md` (Markdown guide).
 - **Server instructions:** Delivered automatically via `initialize` (`result.instructions`, `MCP_SERVER_INSTRUCTIONS`).
 - **Prompt:** Built-in `shimshimma` triage prompt served via `prompts/list` and `prompts/get`.
+
+### AI routing and resumable tickets
+
+AI-capable tasks advertise `ai_modes` in their manifest. `step_run` has two routes:
+
+- `ai_mode: "api"` delegates to `submit_task`, preserving the shim's existing provider credentials, endpoint, and request format. It adds no mailbox instructions to the provider prompt.
+- `ai_mode: "custom_ai"` runs the shim until its next model call, stores the ticket and checkpoint in Postgres, and returns `NEEDS_AI` with a one-use `step_token`. The connected MCP client supplies its completion to `step_run(run_id, step_token, output)`. The shim is replayed with saved answers; it may issue another ticket or finish with the normal shim result.
+
+Tickets and answer deltas are tenant- and client-scoped. Repeated step tokens replay the last response, and terminal runs are immutable from the MCP interface. Current custom-AI tasks are OpenRouter and Bedrock `ask_model` / `compare_models`, Cloudflare `ask_model` / `compare_models`, and Claymation `generate_model`.
 
 ## 3-Pace Task Model (`src/core/task-pace.ts`)
 

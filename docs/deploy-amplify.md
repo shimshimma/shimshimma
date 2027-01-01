@@ -46,12 +46,13 @@ After running `aws login`, you can provision AWS infrastructure and wire the min
                         # Supports --email, --group/--groups (auto-created), --replace-groups, --pool-id
 ./setup.sh bedrock     # Connect first-party Bedrock integration (zero static IAM keys) + probe
 ./setup.sh cloudflare  # Set CLOUDFLARE_API_TOKEN & CLOUDFLARE_ACCOUNT_ID (secrets)
-./setup.sh polly       # Create least-privilege Polly IAM user & secrets (or pass --iam-role)
+./setup.sh polly       # Enable Polly through the Amplify execution role (no static keys)
+./setup.sh polly --iam-user-keys # Explicitly create dedicated IAM keys only when role credentials are unavailable
 ./setup.sh openrouter  # Set OPENROUTER_API_KEY (secret) & optional default model
 ./setup.sh youtube     # Set YOUTUBE_CLIENT_ID / SECRET / REFRESH_TOKEN (secrets)
 ```
 
-Useful flags: `--dry-run` (prints every `aws` / `aws amplifygen3` command without mutating), `--config setup.local.env` (sources a gitignored `KEY=VALUE` file), `--non-interactive`, `--app <name>`, `--env <env>`, `--region <region>`, `--origin <https://...>`. Run `./setup.sh --help` for the full list of described variables. The script never deploys automatically — run `aws amplifygen3 deploy -e <env> --region <region>` afterward so new variables take effect.
+Useful flags: `--dry-run` (prints every `aws` / `aws amplifygen3` command without mutating), `--config setup.local.env` (sources a gitignored `KEY=VALUE` file), `--non-interactive`, `--app <name>`, `--env <env>`, `--region <region>`, `--origin <https://...>`. Setup commands run only when named; `core` configures the S3 and Cognito baseline, while third-party API secrets require their own explicit command. Polly uses the Amplify execution role by default; `--iam-user-keys` opts into static credentials. Run `./setup.sh --help` for the full list of described variables. The script never deploys automatically — run `aws amplifygen3 deploy -e <env> --region <region>` afterward so new variables take effect.
 
 ## First-Party AWS Integrations
 
@@ -113,7 +114,7 @@ aws amplifygen3 var list --all -e production
 | **MCP OAuth & Cognito** | `MCP_OAUTH_ENABLED` | Plaintext | Optional (`true` default in `amplify`; set `false` to disable OAuth 2.1 endpoints completely) |
 | | `MCP_REQUIRE_AUTH` | Plaintext | Optional (`true` default in `amplify`; set `false` to allow unauthenticated MCP calls) |
 | | `MCP_UNAUTHENTICATED_ROLE` | Plaintext | Role granted when `MCP_REQUIRE_AUTH=false` (`member` default in `amplify`, `admin` in `aistudio`) |
-| | `MCP_OAUTH_SECRET` | **Secret** | Signing secret for `/api/mcp` OAuth 2.1 + PKCE (`S256`) |
+| | `MCP_OAUTH_SECRET` | **Secret** | Signing secret for `/mcp` OAuth 2.1 + PKCE (`S256`) |
 | | `MCP_BEARER_TOKEN` | **Secret** | Optional static Bearer token for CLI/test MCP clients |
 | | `MCP_ALLOWED_REDIRECT_ORIGINS` | Plaintext | Optional extra comma-separated redirect origins (primary list in `oauth_settings`) |
 | | `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `COGNITO_DOMAIN`, `COGNITO_REGION` | Plaintext | Enables Cognito Hosted UI AuthN + RS256 JWKS (`cognito:groups`) for both MCP OAuth and Studio "Sign in to manage" |
@@ -177,7 +178,7 @@ COGNITO_CLIENT_ID="$(aws cognito-idp create-user-pool-client \
   --allowed-o-auth-scopes openid email profile \
   --supported-identity-providers COGNITO \
   --explicit-auth-flows ALLOW_REFRESH_TOKEN_AUTH ALLOW_USER_AUTH ALLOW_USER_SRP_AUTH \
-  --callback-urls "${APP_ORIGIN}/api/mcp/oauth/cognito/callback" \
+  --callback-urls "${APP_ORIGIN}/mcp/oauth/cognito/callback" \
   --logout-urls "${APP_ORIGIN}/" \
   --query 'UserPoolClient.ClientId' --output text)"
 
@@ -296,7 +297,7 @@ Post-deploy smoke checks (replace origin if using a preview URL or custom domain
 curl -sSI https://shim.amplify.app/health
 curl -sf https://shim.amplify.app/.well-known/oauth-protected-resource
 curl -sf https://shim.amplify.app/.well-known/oauth-authorization-server
-curl -sf -X POST https://shim.amplify.app/api/mcp \
+curl -sf -X POST https://shim.amplify.app/mcp \
   -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1.0"}}}'
 ```
