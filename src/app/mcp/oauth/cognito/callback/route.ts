@@ -4,7 +4,6 @@
 //   2. ShimShimma MCP OAuth 2.1 (state prefix `cs_cst_`) — maps cognito:groups -> MCP roles
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { isAiStudioMode } from "@/core/app-config";
 import { createLogger, extractRequestLogContext } from "@/core/logger";
 import {
   MCP_COGNITO_STATE_COOKIE,
@@ -45,12 +44,11 @@ function constantTimeEqualsUtf8(a: string, b: string): boolean {
 }
 
 function clearMcpStateCookie(res: NextResponse): NextResponse {
-  const aiStudio = isAiStudioMode();
   res.headers.set("Cache-Control", "no-store");
   res.cookies.set(MCP_COGNITO_STATE_COOKIE, "", {
     httpOnly: true,
     sameSite: "lax",
-    secure: aiStudio || process.env.NODE_ENV === "production",
+    secure: process.env.NODE_ENV === "production",
     path: "/mcp/oauth/cognito/callback",
     maxAge: 0,
   });
@@ -58,13 +56,12 @@ function clearMcpStateCookie(res: NextResponse): NextResponse {
 }
 
 function redirectClearingNonce(url: string): NextResponse {
-  const aiStudio = isAiStudioMode();
   const res = NextResponse.redirect(url, 302);
   res.headers.set("Cache-Control", "no-store");
   res.cookies.set(OPERATOR_OIDC_NONCE_COOKIE, "", {
     httpOnly: true,
     sameSite: "lax",
-    secure: aiStudio || process.env.NODE_ENV === "production",
+    secure: process.env.NODE_ENV === "production",
     path: "/mcp/oauth/cognito/callback",
     maxAge: 0,
   });
@@ -156,11 +153,10 @@ async function handleOperatorCognitoCallback(
     role: resolved.role,
     return_to: safeReturnTo,
   });
-  const aiStudio = isAiStudioMode();
   res.cookies.set(SESSION_COOKIE_NAME, sessionToken, {
     httpOnly: true,
-    sameSite: aiStudio ? "none" : "lax",
-    secure: aiStudio || process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
     path: "/",
     maxAge: OPERATOR_SESSION_TTL_SEC,
   });

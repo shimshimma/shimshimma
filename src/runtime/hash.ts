@@ -1,3 +1,4 @@
+import { getResolvedSecretSync } from "@/core/secrets-store";
 // lib/shim-hash.ts
 // Pure canonical hashing, diffing, and Amplify secret-audit helpers for shims.
 // Kept dependency-free (only Node crypto) so lifecycle and runtime modules can
@@ -123,9 +124,19 @@ export function computeShimDiff(
   const code_changed = (prev.sourceCode ?? null) !== (next.sourceCode ?? null);
   const entrypoint_changed = (prev.entrypoint ?? null) !== (next.entrypoint ?? null);
 
-  const dependencies_changed = false;
+  const prevPackages = Array.isArray((prev.manifest as Record<string, unknown>)?.packages)
+    ? [...((prev.manifest as Record<string, unknown>).packages as string[])].sort()
+    : [];
+  const nextPackages = Array.isArray((next.manifest as Record<string, unknown>)?.packages)
+    ? [...((next.manifest as Record<string, unknown>).packages as string[])].sort()
+    : [];
+  const dependencies_changed = canonicalJson(prevPackages) !== canonicalJson(nextPackages);
+  const prevVersion = String(prev.manifest?.version ?? "").trim();
+  const nextVersion = String(next.manifest?.version ?? "").trim();
+  const version_changed = Boolean(prevVersion && nextVersion && prevVersion !== nextVersion);
 
   const parts: string[] = [];
+  if (version_changed) parts.push(`version(${prevVersion}->${nextVersion})`);
   if (code_changed) parts.push("code updated");
   if (entrypoint_changed) parts.push("entrypoint changed");
   if (tasks_added.length) parts.push(`+${tasks_added.length} task(s)`);
@@ -156,8 +167,8 @@ export function computeShimDiff(
 
 export function buildSecretsAudit(manifest: ShimManifestLike): SecretsAudit {
   const declared = Array.isArray(manifest?.secrets) ? manifest.secrets : [];
-  const configured = declared.filter((name) => Boolean(process.env[name]));
-  const missing = declared.filter((name) => !process.env[name]);
+  const configured = declared.filter((name) => Boolean(getResolvedSecretSync(name)));
+  const missing = declared.filter((name) => !getResolvedSecretSync(name));
   const setupCommands = missing.flatMap((name) => [
     `aws amplifygen3 var set ${name} --secret -e preview`,
     `aws amplifygen3 var set ${name} --secret -e production`,

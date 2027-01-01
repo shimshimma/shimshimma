@@ -11,7 +11,7 @@ import {
   getConfiguredAppOrigin,
   getRuntimeMode,
   getStorageBackendLabel,
-  isAiStudioMode,
+  isLocalMode,
 } from "@/core/app-config";
 import { getLogLevel, type LogThreshold } from "@/core/logger";
 import { getBedrockRegion, isBedrockConfigured, isPollyBridgeConfigured } from "@/aws/bridge";
@@ -388,7 +388,7 @@ export function buildWorkspaceChecks(opts: {
   origin?: string;
 }): HealthCheckItem[] {
   const runtimeMode = getRuntimeMode();
-  const aiStudio = isAiStudioMode();
+  const localMode = isLocalMode();
   const storageBackend = getStorageBackendLabel();
   const mcpEnabled = isMcpEnabled();
   const mcpOAuthEnabled = isMcpOAuthEnabled();
@@ -418,10 +418,10 @@ export function buildWorkspaceChecks(opts: {
       label: "Runtime mode & storage",
       ok: true,
       detail:
-        runtimeMode === "aistudio"
-          ? storageBackend === "firestore_aistudio"
-            ? "AI Studio mode active · Cloud Firestore sync + workspace store (set SHIMSHIMMA_MODE=amplify for AWS Amplify Gen 3)"
-            : "AI Studio mode active · Postgres configured + Cloud Firestore sync"
+        runtimeMode === "local"
+          ? storageBackend === "memory"
+            ? "Local mode active · In-memory fallback store (set DATABASE_URL or deploy on AWS Amplify Gen 3 for Postgres)"
+            : "Local mode active · Postgres configured"
           : "AWS Amplify Gen 3 mode (default) · Managed Postgres + S3",
     },
     {
@@ -443,7 +443,7 @@ export function buildWorkspaceChecks(opts: {
                   ? "Connector is live and protected with an access key"
                   : "Set up a connector secret or enable open access to connect assistants",
       setupCmd:
-        mcpEnabled || aiStudio
+        mcpEnabled || localMode
           ? undefined
           : maybeCmd(buildAmplifyVarCommand("MCP_OAUTH_SECRET", { secret: true, env: activeEnv })),
     },
@@ -459,21 +459,21 @@ export function buildWorkspaceChecks(opts: {
             ? "Direct token sign-in is active (add a sign-in domain for hosted login)"
             : `Optional — connect Amazon Cognito for individual sign-in and group permissions${callbackUrl ? ` (callback: ${callbackUrl})` : ""}`,
       setupCmd:
-        cognitoJwtConfigured || !mcpOAuthEnabled || aiStudio
+        cognitoJwtConfigured || !mcpOAuthEnabled || localMode
           ? undefined
           : maybeCmd(buildAmplifyVarCommand("COGNITO_USER_POOL_ID", { placeholder: "<pool-id>", env: activeEnv })),
     },
     {
       label: "Amazon S3 storage & uploads",
       ok: s3BackupConfigured,
-      optional: aiStudio,
+      optional: localMode,
       detail: s3BackupConfigured
         ? "Handling uploads, staged files, and direct downloads"
-        : aiStudio
-          ? "Optional in AI Studio mode — Cloud Firestore & workspace store active"
+        : localMode
+          ? "Optional in local mode — in-memory store active"
           : "Set BUCKET_NAME or S3_BUCKET for direct S3 uploads (Postgres fallback active)",
       setupCmd:
-        s3BackupConfigured || aiStudio
+        s3BackupConfigured || localMode
           ? undefined
           : maybeCmd(buildAmplifyVarCommand("S3_BUCKET", { placeholder: "<bucket-name>", env: activeEnv })),
     },

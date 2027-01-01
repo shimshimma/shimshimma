@@ -16,6 +16,7 @@ import {
   updateShimVersion,
   upsertShimVersion,
 } from "@/runtime/lifecycle";
+import { isPythonShimEntrypoint, validatePythonPackages } from "@/runtime/python-runner";
 import { loadInstalledShims } from "@/runtime/store";
 import {
   MAX_SHIM_ZIP_BYTES,
@@ -129,6 +130,29 @@ export async function POST(request: Request) {
     const manifest = parsedManifest.data as Record<string, unknown> & ShimManifestLike;
     const runtime = String(manifest.runtime ?? "amplify_js");
 
+    if (runtime === "python_venv") {
+      if (!pkg.entrypoint || !isPythonShimEntrypoint(pkg.entrypoint) || !pkg.sourceCode) {
+        return NextResponse.json(
+          { ok: false, error: "Python shims require a .py entrypoint file (such as main.py)." },
+          { status: 400, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      const pkgCheck = validatePythonPackages((manifest as Record<string, unknown>).packages);
+      if (!pkgCheck.valid) {
+        return NextResponse.json(
+          { ok: false, error: `Disallowed Python package(s): ${pkgCheck.invalid.join(", ")}` },
+          { status: 400, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      const secPolicyPy = validateShimSecretsPolicy(manifest.secrets);
+      if (!secPolicyPy.valid) {
+        return NextResponse.json(
+          { ok: false, error: `Policy check failed: ${[...secPolicyPy.deniedSecrets, ...secPolicyPy.invalidNames].join(", ")}` },
+          { status: 400, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+    }
+
     if (runtime === "amplify_js") {
       if (!pkg.entrypoint || !pkg.sourceCode) {
         return NextResponse.json(
@@ -160,14 +184,15 @@ export async function POST(request: Request) {
     }
 
     const shimVersionId = `${String(manifest.name).trim()}@${String(manifest.version).trim()}`;
-    const existing = (await loadInstalledShims({ includeUnpublished: true })).find(
-      (s) => s.shim_version_id === shimVersionId,
-    );
+    const installedShims = await loadInstalledShims({ includeUnpublished: true });
+    const existing =
+      installedShims.find((s) => s.shim_version_id === shimVersionId) ??
+      installedShims.find((s) => s.shim_name === String(manifest.name).trim());
 
     if (existing) {
       const updated = await updateShimVersion({
         tenantId: "default",
-        shimVersionId,
+        shimVersionId: existing.shim_version_id,
         manifest,
         entrypoint: pkg.entrypoint ?? undefined,
         sourceCode: pkg.sourceCode ?? undefined,
@@ -181,7 +206,10 @@ export async function POST(request: Request) {
           ok: true,
           mode: "updated",
           shimVersionId: updated.shim_version_id,
+          version: updated.version,
           revision: updated.revision,
+          category: updated.category,
+          categoryLabel: updated.category_label,
           changeDetected: updated.change_detected,
           readinessState: updated.readiness.state,
           missingSecrets: missing.length > 0 ? missing : undefined,
@@ -201,7 +229,7 @@ export async function POST(request: Request) {
       sourceCode: pkg.sourceCode ?? undefined,
       uploadedBy: "zip_upload",
       reason: "Uploaded ZIP package",
-      requireReady: runtime === "amplify_js",
+      requireReady: runtime === "amplify_js" || runtime === "python_venv",
     });
     revalidatePath("/");
     const missing = created.secrets_audit.missing_in_amplify;
@@ -210,7 +238,10 @@ export async function POST(request: Request) {
         ok: true,
         mode: "created",
         shimVersionId: created.shim_version_id,
+        version: created.version,
         revision: created.revision,
+        category: created.category,
+        categoryLabel: created.category_label,
         changeDetected: created.change_detected,
         readinessState: created.readiness.state,
         missingSecrets: missing.length > 0 ? missing : undefined,

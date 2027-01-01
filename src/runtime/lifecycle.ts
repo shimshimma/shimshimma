@@ -22,10 +22,13 @@ import {
   type ShimReadinessReport,
 } from "@/runtime/readiness";
 import { UploadShimManifestSchema } from "@/core/zod-schemas";
+import { isPythonShimEntrypoint } from "@/runtime/python-runner";
+import { classifyShimCategory, friendlyShimCategoryLabel, type ShimCategoryId } from "@/core/ui-labels";
 
 function computeProvisionStatus(runtime: string, entrypoint: string | null): string {
   if (runtime === "aws_bridge" || runtime === "client_shim") return "ready";
-  return isJsShimEntrypoint(entrypoint) ? "ready" : "unsupported_python";
+  if (runtime === "python_venv" || isPythonShimEntrypoint(entrypoint)) return "ready";
+  return isJsShimEntrypoint(entrypoint) ? "ready" : "unsupported_runtime";
 }
 
 export interface ShimDeployStage {
@@ -83,7 +86,7 @@ export async function dryRunShimDeployment(args: {
   const effectiveEntrypoint =
     runtime === "aws_bridge" || runtime === "client_shim"
       ? args.entrypoint ?? null
-      : args.entrypoint?.trim() || "index.mjs";
+      : args.entrypoint?.trim() || (runtime === "python_venv" ? "main.py" : "index.mjs");
 
   const readiness = await evaluateShimReadiness({
     shimVersionId,
@@ -159,6 +162,38 @@ async function loadExistingShim(tenantId: string, shimVersionId: string): Promis
   return rows[0] ?? null;
 }
 
+
+async function loadLatestShimByName(tenantId: string, shimName: string): Promise<ExistingShimRow | null> {
+  const { rows } = await pool.query<ExistingShimRow>(
+    `SELECT sv.shim_version_id, sv.shim_name, sv.version, sv.status, sv.ai_policy,
+            sv.zip_sha256, sv.manifest_json, sv.s3_bundle_key,
+            sv.origin, sv.is_customized, sv.baseline_sha256, sv.revision,
+            sb.entrypoint, sb.source_code, sb.uploaded_by
+     FROM public.shim_versions sv
+     LEFT JOIN public.shim_bundles sb ON sb.shim_version_id = sv.shim_version_id
+     WHERE sv.shim_name = $1 AND sv.tenant_id = $2
+     ORDER BY CASE WHEN sv.status = 'published' THEN 0 ELSE 1 END,
+              sv.revision DESC,
+              sv.modified_at DESC NULLS LAST
+     LIMIT 1`,
+    [shimName, tenantId],
+  );
+  return rows[0] ?? null;
+}
+
+async function getMaxRevisionForShim(tenantId: string, shimName: string): Promise<number> {
+  const { rows } = await pool.query<{ max_rev: number | string | null }>(
+    `SELECT GREATEST(
+       COALESCE((SELECT MAX(revision) FROM public.shim_versions WHERE tenant_id = $1 AND shim_name = $2), 0),
+       COALESCE((SELECT MAX(sr.revision) FROM public.shim_revisions sr
+                 JOIN public.shim_versions sv ON sv.shim_version_id = sr.shim_version_id
+                 WHERE sr.tenant_id = $1 AND sv.shim_name = $2), 0)
+     ) AS max_rev`,
+    [tenantId, shimName],
+  );
+  return Number(rows[0]?.max_rev ?? 0) || 0;
+}
+
 async function backupRevisionToS3(
   shimVersionId: string,
   revision: number,
@@ -179,6 +214,9 @@ export async function upsertShimVersion(args: {
   requireReady?: boolean;
 }): Promise<{
   shim_version_id: string;
+  version: string;
+  category: ShimCategoryId;
+  category_label: string;
   shim_status: string;
   origin: "builtin" | "custom";
   is_customized: boolean;
@@ -198,9 +236,12 @@ export async function upsertShimVersion(args: {
   const version = String(args.manifest.version ?? "").trim();
   const shimVersionId = `${name}@${version}`;
   const existing = await loadExistingShim(args.tenantId, shimVersionId);
+  const priorLatest = existing ? null : await loadLatestShimByName(args.tenantId, name);
+  const prevRecord = existing ?? priorLatest;
 
-  const nextEntrypoint = args.entrypoint !== undefined ? args.entrypoint : (existing?.entrypoint ?? "index.mjs");
-  const nextSourceCode = args.sourceCode !== undefined ? args.sourceCode : (existing?.source_code ?? null);
+  const defaultEntrypoint = String(args.manifest.runtime ?? "amplify_js") === "python_venv" ? "main.py" : "index.mjs";
+  const nextEntrypoint = args.entrypoint !== undefined ? args.entrypoint : (prevRecord?.entrypoint ?? defaultEntrypoint);
+  const nextSourceCode = args.sourceCode !== undefined ? args.sourceCode : (prevRecord?.source_code ?? null);
   const contentSha = computeShimContentSha256({
     manifest: args.manifest,
     entrypoint: nextEntrypoint,
@@ -216,6 +257,16 @@ export async function upsertShimVersion(args: {
     : null;
 
   const secretsAudit = buildSecretsAudit(args.manifest);
+  const categoryHints = {
+    category: typeof (args.manifest as Record<string, unknown>).category === "string" ? String((args.manifest as Record<string, unknown>).category) : null,
+    description: typeof args.manifest.description === "string" ? args.manifest.description : null,
+    ai_policy: typeof args.manifest.ai_policy === "string" ? args.manifest.ai_policy : null,
+    runtime: typeof args.manifest.runtime === "string" ? args.manifest.runtime : null,
+    tasks: Array.isArray(args.manifest.tasks) ? args.manifest.tasks : [],
+    packages: Array.isArray((args.manifest as Record<string, unknown>).packages) ? ((args.manifest as Record<string, unknown>).packages as string[]) : [],
+  };
+  const resolvedCategory = classifyShimCategory(name, categoryHints);
+  const resolvedCategoryLabel = friendlyShimCategoryLabel(name, categoryHints);
   const runtime = String(args.manifest.runtime ?? "amplify_js");
   const deployStages: ShimDeployStage[] = [
     { stage: "validate", ok: true, detail: `Validated ${shimVersionId}.` },
@@ -265,7 +316,7 @@ export async function upsertShimVersion(args: {
 
   const initialProvisionStatus =
     readiness.state === "unsupported_runtime"
-      ? "unsupported_python"
+      ? "unsupported_runtime"
       : readiness.state === "ready"
         ? "ready"
         : computeProvisionStatus(runtime, nextEntrypoint);
@@ -273,6 +324,9 @@ export async function upsertShimVersion(args: {
   if (existing && existingContentSha === contentSha && existing.status === "published") {
     return {
       shim_version_id: shimVersionId,
+      version,
+      category: resolvedCategory,
+      category_label: resolvedCategoryLabel,
       shim_status: existing.status,
       origin: existing.origin,
       is_customized: existing.is_customized,
@@ -294,16 +348,21 @@ export async function upsertShimVersion(args: {
   }
 
   const origin: "builtin" | "custom" =
-    existing?.origin ?? (args.uploadedBy === "system" ? "builtin" : "custom");
-  const baselineSha = existing?.baseline_sha256 ?? contentSha;
+    prevRecord?.origin ?? (args.uploadedBy === "system" ? "builtin" : "custom");
+  const baselineSha = prevRecord?.baseline_sha256 ?? contentSha;
   const isCustomized = origin === "custom" || contentSha !== baselineSha;
-  const revision = existing ? existing.revision + 1 : 1;
+  const priorMaxRev = await getMaxRevisionForShim(args.tenantId, name);
+  const revision = prevRecord
+    ? Math.max(priorMaxRev, prevRecord.revision) + 1
+    : priorMaxRev > 0
+      ? priorMaxRev + 1
+      : 1;
   const effectiveAction: ShimRevisionAction =
-    args.action ?? (existing ? "update" : "create");
+    args.action ?? (prevRecord ? "update" : "create");
 
   const diff = computeShimDiff(
-    existing
-      ? { manifest: existing.manifest_json, entrypoint: existing.entrypoint, sourceCode: existing.source_code }
+    prevRecord
+      ? { manifest: prevRecord.manifest_json, entrypoint: prevRecord.entrypoint, sourceCode: prevRecord.source_code }
       : null,
     { manifest: args.manifest, entrypoint: nextEntrypoint, sourceCode: nextSourceCode },
   );
@@ -342,7 +401,8 @@ export async function upsertShimVersion(args: {
                $10, $11, $12, $13, $14, $15::jsonb, now(), NULL,
                $16, $17::jsonb, now())
        ON CONFLICT (shim_version_id) DO UPDATE
-         SET zip_sha256 = EXCLUDED.zip_sha256,
+         SET version = EXCLUDED.version,
+             zip_sha256 = EXCLUDED.zip_sha256,
              ai_policy = EXCLUDED.ai_policy,
              status = 'published',
              manifest_json = EXCLUDED.manifest_json,
@@ -382,6 +442,16 @@ export async function upsertShimVersion(args: {
         readiness.state,
         JSON.stringify(readiness),
       ],
+    );
+
+    // Supersede any other currently published version of this shim so only the updated version is active
+    await client.query(
+      `UPDATE public.shim_versions
+       SET status = 'unpublished',
+           unpublished_at = now(),
+           modified_at = now()
+       WHERE tenant_id = $1 AND shim_name = $2 AND shim_version_id <> $3 AND status = 'published'`,
+      [args.tenantId, name, shimVersionId],
     );
 
     if (nextSourceCode !== null) {
@@ -440,6 +510,9 @@ export async function upsertShimVersion(args: {
 
   return {
     shim_version_id: shimVersionId,
+    version,
+    category: resolvedCategory,
+    category_label: resolvedCategoryLabel,
     shim_status: "published",
     origin,
     is_customized: isCustomized,
@@ -477,9 +550,13 @@ export async function updateShimVersion(args: {
     ? { ...args.manifest }
     : { ...existing.manifest_json, ...(args.patch ?? {}) };
 
-  // Preserve identity unless explicitly creating a new version via /upload
+  // Always preserve shim name; honor an explicitly bumped manifest/patch version or keep existing.version
   mergedManifest.name = existing.shim_name;
-  mergedManifest.version = existing.version;
+  const requestedVersion =
+    typeof mergedManifest.version === "string" && mergedManifest.version.trim()
+      ? mergedManifest.version.trim()
+      : existing.version;
+  mergedManifest.version = requestedVersion;
 
   const validated = UploadShimManifestSchema.safeParse(mergedManifest);
   if (!validated.success) {

@@ -4,7 +4,7 @@
 // and optional static Bearer authentication for /mcp.
 import crypto from "node:crypto";
 import zlib from "node:zlib";
-import { isAiStudioMode, resolvePublicOrigin } from "@/core/app-config";
+import { isLocalMode, resolvePublicOrigin } from "@/core/app-config";
 import {
   deriveDeterministicAlias,
   generateClientAlias,
@@ -83,8 +83,8 @@ export function isMcpOAuthConfigured(): boolean {
 export function isMcpAuthRequired(): boolean {
   const explicit = parseOptionalBoolEnv(process.env.MCP_REQUIRE_AUTH);
   if (explicit !== null) return explicit;
-  // In AI Studio mode, OAuth/auth is optional unless credentials are explicitly configured
-  if (isAiStudioMode()) {
+  // In local dev mode, OAuth/auth is optional unless credentials are explicitly configured
+  if (isLocalMode()) {
     return Boolean(isMcpOAuthConfigured() || getStaticBearerToken() || isCognitoJwtConfigured());
   }
   // In Amplify mode (default), fail closed unless MCP_REQUIRE_AUTH=false is opted into
@@ -101,7 +101,7 @@ export function getUnauthenticatedMcpRole(): McpRole {
   if (raw && (MCP_ROLES as readonly string[]).includes(raw)) {
     return raw as McpRole;
   }
-  return isAiStudioMode() ? "admin" : "member";
+  return isLocalMode() ? "admin" : "member";
 }
 
 export function isMcpEnabled(): boolean {

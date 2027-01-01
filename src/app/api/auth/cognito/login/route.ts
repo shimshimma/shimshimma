@@ -3,7 +3,6 @@
 // operator sign-in. Reuses the existing /mcp/oauth/cognito/callback URL.
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { isAiStudioMode } from "@/core/app-config";
 import { createLogger, extractRequestLogContext } from "@/core/logger";
 import { getPublicOrigin } from "@/mcp/auth";
 import { buildCognitoAuthorizeUrl } from "@/aws/cognito";
@@ -66,11 +65,10 @@ export async function GET(request: Request) {
   const response = NextResponse.redirect(authorizeUrl, 302);
   log.info("auth.cognito.login_redirect", { return_to: returnTo });
   response.headers.set("Cache-Control", "no-store");
-  const aiStudio = isAiStudioMode();
   response.cookies.set(OPERATOR_OIDC_NONCE_COOKIE, nonce, {
     httpOnly: true,
     sameSite: "lax",
-    secure: aiStudio || process.env.NODE_ENV === "production",
+    secure: process.env.NODE_ENV === "production",
     path: "/mcp/oauth/cognito/callback",
     maxAge: 600,
   });

@@ -18,10 +18,11 @@ function fail(msg) {
   process.exit(1);
 }
 
-const VALID_RUNTIMES = new Set(["aws_bridge", "client_shim", "amplify_js"]);
+const VALID_RUNTIMES = new Set(["aws_bridge", "client_shim", "amplify_js", "python_venv"]);
 const VALID_AI_POLICIES = new Set(["none", "hosted_api", "local_model"]);
 const VALID_STRATEGIES = new Set([
   "js_ready_hook",
+  "python_ready_hook",
   "smoke_task",
   "secrets_check",
   "bridge_probe",
@@ -33,9 +34,9 @@ if (fs.existsSync(path.join(shimsDir, "stl-studio"))) fail("shims/stl-studio/ sh
 if (fs.existsSync(path.join(root, "src", "lib", "stl-engine.ts"))) fail("src/lib/stl-engine.ts should not exist");
 if (fs.existsSync(path.join(root, "control-plane"))) fail("control-plane/ should be flattened into repo root");
 if (fs.existsSync(path.join(root, "shimshimma-bus"))) fail("shimshimma-bus/ should not exist; runtime is 100% Postgres + S3 + MCP");
-if (fs.existsSync(path.join(root, "src", "lib"))) fail("src/lib/ should stay removed; use src/{aws,aistudio,mcp,runtime,core}/");
+if (fs.existsSync(path.join(root, "src", "lib"))) fail("src/lib/ should stay removed; use src/{aws,mcp,runtime,core}/");
 if (fs.existsSync(path.join(root, "src", "shims"))) fail("src/shims/ should stay removed; use src/runtime/");
-if (fs.existsSync(path.join(root, "aistudio"))) fail("root aistudio/ should stay merged into src/aistudio/");
+if (fs.existsSync(path.join(root, "aistudio")) || fs.existsSync(path.join(root, "src", "aistudio"))) fail("aistudio/ directories should remain removed");
 for (const retiredShim of ["dep-audit", "gemini", "link-check", "pip", "skill-eval", "typst-preparation", "web-read"]) {
   if (fs.existsSync(path.join(shimsDir, retiredShim))) {
     fail(`Retired shim directory should not exist: shims/${retiredShim}/`);
@@ -188,7 +189,6 @@ function scanNoStaleStl(dirPath) {
 }
 for (const target of [
   path.join(root, "src", "aws"),
-  path.join(root, "src", "aistudio"),
   path.join(root, "src", "mcp"),
   path.join(root, "src", "runtime"),
   path.join(root, "src", "core"),

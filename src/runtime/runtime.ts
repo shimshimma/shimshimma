@@ -15,6 +15,8 @@ import { pool, withTransaction } from "@/aws/db";
 import { recordSystemError } from "@/core/error-log";
 import { logDebug, logError, logInfo, logWarn } from "@/core/logger";
 import { runJsShimInAmplify } from "@/runtime/js-runner";
+import { runPythonShimInVenv } from "@/runtime/python-runner";
+import type { IocRoutingConfig } from "@/runtime/ioc-mailbox-proxy";
 import { sanitizeErrorMessage } from "@/core/net-guard";
 import {
   detectQuotaOrLimitFailure,
@@ -1476,5 +1478,175 @@ export async function runDirectBuiltInTask(args: {
     summary,
     error: typeof execRes.responseBody.error === "string" ? execRes.responseBody.error : undefined,
     jobResult: execRes.jobResult,
+  };
+}
+
+
+export async function executeDynamicPythonShim(args: {
+  tenantId: string;
+  clientId: string;
+  namespace: string;
+  requestId: string;
+  idempotencyKey: string;
+  operation: string;
+  jobId: string;
+  shimVersionId: string;
+  taskName: string;
+  aiPolicy: string;
+  manifest: ShimManifestShape;
+  readinessStatus?: string | null;
+  entrypoint: string;
+  sourceCode: string;
+  rawInputs: Array<{ name: string; mode?: string; value?: unknown }>;
+  inputRecord: Record<string, unknown>;
+  aiMode?: "api" | "custom_ai";
+  aiAnswers?: string[];
+  aiRunId?: string;
+  routing?: IocRoutingConfig;
+}): Promise<ShimExecutionResult> {
+  const startedAt = Date.now();
+  const operation = args.operation || "submit_job";
+  const params: Record<string, unknown> = {};
+  for (const item of args.rawInputs) {
+    if (item && typeof item.name === "string") {
+      params[item.name] = item.value;
+    }
+  }
+
+  await pool.query(
+    `INSERT INTO public.jobs
+       (job_id, tenant_id, request_id, idempotency_key, client_id, namespace, shim_version_id, task_name, runtime, ai_policy, attestation, state, input_json)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'python_venv', $9, 'bridge_verified', 'running', $10::jsonb)
+     ON CONFLICT (job_id) DO UPDATE SET state = 'running', updated_at = now()`,
+    [
+      args.jobId,
+      args.tenantId,
+      args.requestId,
+      args.idempotencyKey,
+      args.clientId,
+      args.namespace,
+      args.shimVersionId,
+      args.taskName,
+      args.aiPolicy,
+      JSON.stringify(args.inputRecord),
+    ],
+  );
+
+  let pyResult: Awaited<ReturnType<typeof runPythonShimInVenv>>;
+  try {
+    pyResult = await runPythonShimInVenv({
+      shimVersionId: args.shimVersionId,
+      sourceCode: args.sourceCode,
+      entrypoint: args.entrypoint,
+      manifest: args.manifest as Record<string, unknown>,
+      task: args.taskName,
+      params,
+      aiMode: args.aiMode ?? "api",
+      aiAnswers: args.aiAnswers,
+      aiRunId: args.aiRunId ?? args.jobId,
+      routing: args.routing,
+    });
+  } catch (err) {
+    if (isShimAiTicketYield(err)) {
+      const ticketResult = {
+        summary: "Waiting for the connected chat model to complete this AI step.",
+        ai_mode: "custom_ai",
+        status: "NEEDS_AI",
+        ticket: err.ticket,
+        duration_ms: Math.max(0, Date.now() - startedAt),
+      };
+      await pool.query(
+        `UPDATE public.jobs SET state = 'running', result_json = $2::jsonb, updated_at = now() WHERE job_id = $1`,
+        [args.jobId, JSON.stringify(ticketResult)],
+      );
+      return {
+        httpStatus: 200,
+        jobResult: ticketResult,
+        responseBody: {
+          status: "ok",
+          request_id: args.requestId,
+          operation,
+          job: { job_id: args.jobId, state: "running", runtime: "python_venv", ...ticketResult },
+        },
+      };
+    }
+    const errMsg = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
+    const failResult = {
+      summary: errMsg.slice(0, 240),
+      error_message: errMsg,
+      error_code: "PYTHON_SHIM_ERROR",
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    };
+    await pool.query(
+      `UPDATE public.jobs SET state = 'failed', result_json = $2::jsonb, updated_at = now() WHERE job_id = $1`,
+      [args.jobId, JSON.stringify(failResult)],
+    );
+    return {
+      httpStatus: 500,
+      jobResult: failResult,
+      responseBody: {
+        status: "error",
+        request_id: args.requestId,
+        operation,
+        error: errMsg,
+        error_code: "PYTHON_SHIM_ERROR",
+        job: { job_id: args.jobId, state: "failed", runtime: "python_venv", ...failResult },
+      },
+    };
+  }
+
+  const emittedOutputs: PersistedArtifact[] = [];
+  for (const out of pyResult.outputs) {
+    const bytes = out.data_base64
+      ? Buffer.from(out.data_base64, "base64")
+      : Buffer.from(
+          typeof out.inline_value === "string"
+            ? out.inline_value
+            : JSON.stringify(out.inline_value ?? {}, null, 2),
+          "utf-8",
+        );
+    emittedOutputs.push(
+      await persistShimArtifact({
+        tenantId: args.tenantId,
+        namespace: args.namespace,
+        jobId: args.jobId,
+        shimVersionId: args.shimVersionId,
+        taskName: args.taskName,
+        name: out.name || "result.json",
+        contentType: out.mime_type || "application/json",
+        bytes,
+        attestation: "bridge_verified",
+      }),
+    );
+  }
+
+  const finalState = pyResult.status === "succeeded" ? "succeeded" : "failed";
+  const jobResult = {
+    summary: pyResult.summary,
+    outputs: pyResult.outputs,
+    artifacts: emittedOutputs,
+    metrics: pyResult.metrics ?? {},
+    logs: pyResult.logs,
+    duration_ms: pyResult.duration_ms,
+  };
+  await pool.query(
+    `UPDATE public.jobs SET state = $2, result_json = $3::jsonb, updated_at = now() WHERE job_id = $1`,
+    [args.jobId, finalState, JSON.stringify(jobResult)],
+  );
+  return {
+    httpStatus: finalState === "succeeded" ? 200 : 500,
+    jobResult,
+    responseBody: {
+      status: finalState === "succeeded" ? "ok" : "error",
+      request_id: args.requestId,
+      operation,
+      job: {
+        job_id: args.jobId,
+        state: finalState,
+        runtime: "python_venv",
+        attestation: "bridge_verified",
+        ...jobResult,
+      },
+    },
   };
 }

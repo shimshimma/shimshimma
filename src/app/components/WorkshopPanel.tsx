@@ -187,7 +187,7 @@ export default function WorkshopPanel({
   const groupedShims = useMemo(() => {
     const q = query.trim().toLowerCase();
     const filtered = scopedShims.filter((s) => {
-      const cat = classifyShimCategory(s.shim_name);
+      const cat = s.category ?? classifyShimCategory(s.shim_name, { description: s.description, ai_policy: s.ai_policy, runtime: s.runtime, tasks: s.tasks });
       if (categoryFilter !== "all" && cat !== categoryFilter) return false;
       if (q) {
         const hay = `${friendlyShimName(s.shim_name)} ${s.shim_name} ${friendlyShimDescription(
@@ -201,14 +201,14 @@ export default function WorkshopPanel({
 
     return SHIM_CATEGORIES.map((cat) => ({
       ...cat,
-      items: filtered.filter((s) => classifyShimCategory(s.shim_name) === cat.id),
+      items: filtered.filter((s) => (s.category ?? classifyShimCategory(s.shim_name, { description: s.description, ai_policy: s.ai_policy, runtime: s.runtime, tasks: s.tasks })) === cat.id),
     })).filter((g) => g.items.length > 0);
   }, [categoryFilter, query, scopedShims]);
 
   const countsByCategory = useMemo(() => {
     const map: Record<string, number> = { all: scopedShims.length };
     for (const s of scopedShims) {
-      const cat = classifyShimCategory(s.shim_name);
+      const cat = s.category ?? classifyShimCategory(s.shim_name, { description: s.description, ai_policy: s.ai_policy, runtime: s.runtime, tasks: s.tasks });
       map[cat] = (map[cat] ?? 0) + 1;
     }
     return map;
@@ -253,7 +253,7 @@ export default function WorkshopPanel({
     setShimScope(nextScope);
     if (categoryFilter !== "all") {
       const nextList = nextScope === "active" ? activeShims : shims;
-      const hasCategory = nextList.some((s) => classifyShimCategory(s.shim_name) === categoryFilter);
+      const hasCategory = nextList.some((s) => (s.category ?? classifyShimCategory(s.shim_name, { description: s.description, ai_policy: s.ai_policy, runtime: s.runtime, tasks: s.tasks })) === categoryFilter);
       if (!hasCategory) setCategoryFilter("all");
     }
   };

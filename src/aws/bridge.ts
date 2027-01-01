@@ -1,3 +1,5 @@
+import { withSmartRetry } from "@/core/retry";
+import { getResolvedSecretSync } from "@/core/secrets-store";
 // lib/aws-bridge.ts
 // AWS Polly bridge (async S3 for 5,000+ words + sync synthesis & voice listing).
 // Uses explicit narrow bridge keys if set in Amplify env secrets; otherwise
@@ -74,14 +76,14 @@ export function isBedrockConfigured(): boolean {
   return Boolean(
     isMock() ||
       process.env.BEDROCK_REGION?.trim() ||
-      (process.env.BEDROCK_BRIDGE_ACCESS_KEY_ID?.trim() &&
-        process.env.BEDROCK_BRIDGE_SECRET_ACCESS_KEY?.trim()),
+      (getResolvedSecretSync("BEDROCK_BRIDGE_ACCESS_KEY_ID") &&
+        getResolvedSecretSync("BEDROCK_BRIDGE_SECRET_ACCESS_KEY")),
   );
 }
 
 function creds(idKey: string, secretKey: string) {
-  const accessKeyId = process.env[idKey]?.trim();
-  const secretAccessKey = process.env[secretKey]?.trim();
+  const accessKeyId = getResolvedSecretSync(idKey);
+  const secretAccessKey = getResolvedSecretSync(secretKey);
   return accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {};
 }
 
@@ -89,8 +91,8 @@ export function isPollyBridgeConfigured(): boolean {
   return Boolean(
     isMock() ||
       process.env.POLLY_USE_IAM_ROLE?.trim().toLowerCase() === "true" ||
-      (process.env.POLLY_BRIDGE_ACCESS_KEY_ID?.trim() &&
-        process.env.POLLY_BRIDGE_SECRET_ACCESS_KEY?.trim()),
+      (getResolvedSecretSync("POLLY_BRIDGE_ACCESS_KEY_ID") &&
+        getResolvedSecretSync("POLLY_BRIDGE_SECRET_ACCESS_KEY")),
   );
 }
 
@@ -162,14 +164,14 @@ export async function synthesizePollySync(args: {
   try {
     if (requestedEngine === "standard") {
       usedEngine = "standard";
-      res = await client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "standard" }));
+      res = await withSmartRetry(() => client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "standard" })), { maxAttempts: 3, baseDelayMs: 300, label: "polly.synthesize.standard" });
     } else if (requestedEngine === "neural") {
       usedEngine = "neural";
-      res = await client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "neural" }));
+      res = await withSmartRetry(() => client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "neural" })), { maxAttempts: 3, baseDelayMs: 300, label: "polly.synthesize.neural" });
     } else {
       usedEngine = "neural";
       try {
-        res = await client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "neural" }));
+        res = await withSmartRetry(() => client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "neural" })), { maxAttempts: 3, baseDelayMs: 300, label: "polly.synthesize.neural" });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const name = err instanceof Error ? err.name : "";
@@ -178,7 +180,7 @@ export async function synthesizePollySync(args: {
           (msg.toLowerCase().includes("neural") || msg.toLowerCase().includes("engine"))
         ) {
           usedEngine = "standard";
-          res = await client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "standard" }));
+          res = await withSmartRetry(() => client.send(new SynthesizeSpeechCommand({ ...baseInput, Engine: "standard" })), { maxAttempts: 3, baseDelayMs: 300, label: "polly.synthesize.standard" });
         } else {
           throw err;
         }
@@ -415,8 +417,10 @@ export async function converseBedrockModel(args: {
       region: getBedrockRegion(),
       ...creds("BEDROCK_BRIDGE_ACCESS_KEY_ID", "BEDROCK_BRIDGE_SECRET_ACCESS_KEY"),
     });
-    const res = await client.send(
-      new ConverseCommand({
+    const res = await withSmartRetry(
+      () =>
+        client.send(
+          new ConverseCommand({
         modelId,
         messages: [{ role: "user", content: [{ text: args.prompt }] }],
         ...(args.system ? { system: [{ text: args.system }] } : {}),
@@ -425,6 +429,8 @@ export async function converseBedrockModel(args: {
           ...(temperature !== undefined ? { temperature } : {}),
         },
       }),
+        }),
+      { maxAttempts: 3, baseDelayMs: 400, maxDelayMs: 8_000, label: "bedrock.converse" },
     );
 
     const blocks = res.output?.message?.content ?? [];

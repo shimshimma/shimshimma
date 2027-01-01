@@ -1,3 +1,5 @@
+import { fetchWithSmartRetry } from "@/core/retry";
+import { getResolvedSecretSync } from "@/core/secrets-store";
 // lib/openrouter.ts
 // Server-side OpenRouter API bridge using Amplify Gen 3 secrets
 // (OPENROUTER_API_KEY, optional OPENROUTER_BASE_URL / OPENROUTER_DEFAULT_MODEL /
@@ -77,7 +79,7 @@ export interface OpenRouterKeyStatus {
 const isMock = () => process.env.MOCK_AWS_BRIDGE === "true";
 
 function getApiKey(): string {
-  return (process.env.OPENROUTER_API_KEY ?? "").trim();
+  return getResolvedSecretSync("OPENROUTER_API_KEY");
 }
 
 export function getOpenRouterBaseUrl(): string {
@@ -185,14 +187,14 @@ export async function listOpenRouterModels(opts?: {
 
   try {
     const apiKey = getApiKey();
-    const resp = await pinnedFetch(
+    const resp = await fetchWithSmartRetry(() => pinnedFetch(
       `${getOpenRouterBaseUrl()}/models`,
       {
         method: "GET",
         headers: openRouterHeaders(apiKey || undefined),
       },
       { timeoutMs: REQUEST_TIMEOUT_MS },
-    );
+    ), { maxAttempts: 3, baseDelayMs: 350, maxDelayMs: 8_000, label: "openrouter.1" });
 
     if (!resp.ok) {
       throw new Error(`OpenRouter GET /models failed (${resp.status}): ${(await resp.text()).slice(0, 300)}`);
@@ -398,7 +400,7 @@ export async function callOpenRouterChat(args: {
   };
 
   try {
-    const resp = await pinnedFetch(
+    const resp = await fetchWithSmartRetry(() => pinnedFetch(
       `${getOpenRouterBaseUrl()}/chat/completions`,
       {
         method: "POST",
@@ -409,7 +411,7 @@ export async function callOpenRouterChat(args: {
         body: JSON.stringify(payload),
       },
       { timeoutMs: REQUEST_TIMEOUT_MS },
-    );
+    ), { maxAttempts: 3, baseDelayMs: 350, maxDelayMs: 8_000, label: "openrouter.2" });
 
     const rawText = await resp.text();
     let parsed: Record<string, unknown> | null = null;
@@ -582,14 +584,14 @@ export async function getOpenRouterKeyStatus(): Promise<OpenRouterKeyStatus> {
   }
 
   try {
-    const resp = await pinnedFetch(
+    const resp = await fetchWithSmartRetry(() => pinnedFetch(
       `${getOpenRouterBaseUrl()}/key`,
       {
         method: "GET",
         headers: openRouterHeaders(apiKey),
       },
       { timeoutMs: REQUEST_TIMEOUT_MS },
-    );
+    ), { maxAttempts: 3, baseDelayMs: 350, maxDelayMs: 8_000, label: "openrouter.3" });
 
     if (!resp.ok) {
       return {

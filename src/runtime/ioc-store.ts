@@ -112,7 +112,7 @@ export async function updateIocRun(args: {
 export async function appendIocDelta(
   runId: string,
   stepToken: string | null,
-  eventType: "run_started" | "ticket_issued" | "ai_submit" | "complete" | "failed",
+  eventType: "run_started" | "ticket_issued" | "ai_submit" | "validation_fail" | "complete" | "failed",
   payload: Record<string, unknown>,
 ): Promise<void> {
   await pool.query(

@@ -254,13 +254,11 @@ describe("ui formatting, canonical companions, MCP templates & anti-slop CSS gua
     );
     const privacySrc = fs.readFileSync(path.join(process.cwd(), "src", "app", "privacy", "page.tsx"), "utf-8");
     const boundarySrc = fs.readFileSync(
-      path.join(process.cwd(), "src", "aistudio", "FirebaseErrorBoundary.tsx"),
       "utf-8",
     );
 
     assert.ok(pageSrc.includes("session.canEdit ? permissions.shimPermissions : []"));
     assert.ok(entryPageSrc.includes("isShimLabMode()"));
-    assert.ok(entryPageSrc.includes('import("@/aistudio/LabPage")'));
     assert.ok(entryPageSrc.includes('import("@/app/StudioPage")'));
     assert.ok(!entryPageSrc.includes("StudioShell"));
     assert.ok(!mediaPreviewSrc.includes("style={{"), "MediaPreview.tsx must not contain inline style={{...}}");
@@ -346,7 +344,6 @@ describe("ui formatting, canonical companions, MCP templates & anti-slop CSS gua
     assert.ok(!connLoginSrc.includes("style={{"), "ConnectorLoginClient.tsx must not contain inline style={{...}}");
     assert.ok(!privacySrc.includes("style={{"), "app/privacy/page.tsx must not contain inline styles");
     assert.ok(!privacySrc.includes("(`/mcp`)"), "app/privacy/page.tsx must use <code> instead of raw backticks");
-    assert.ok(!boundarySrc.includes("style={{"), "FirebaseErrorBoundary must not contain inline styles");
 
     const combinedUi = [pageSrc, shellSrc, deskSrc, workshopSrc, settingsSrc].join("\n");
     for (const stale of [

@@ -1,10 +1,9 @@
-// lib/app-config.ts
-// Zero-dependency runtime configuration helpers for AWS Amplify Gen 3 and Google AI Studio modes.
-// Defaults to "amplify" unless SHIMSHIMMA_MODE (or NEXT_PUBLIC_SHIMSHIMMA_MODE) is set to "aistudio".
-// Automatically reads AMPLIFY_APP_NAME / AMPLIFY_ENVIRONMENT_NAME injected by Amplify Gen 3,
-// plus optional SHIMSHIMMA_APP_NAME / SHIMSHIMMA_ENV / SHIMSHIMMA_BRAND_NAME overrides.
+// src/core/app-config.ts
+// Zero-dependency runtime configuration helpers for AWS Amplify Gen 3 and local development.
+// Automatically reads SHIMSHIMMA_APP_PREFIX / SHIMSHIMMA_APP_NAME / AMPLIFY_APP_NAME
+// injected by setup.sh or AWS Amplify Gen 3.
 
-export type RuntimeMode = "amplify" | "aistudio";
+export type RuntimeMode = "amplify" | "local";
 
 const APP_NAME_RE = /^[a-z0-9][a-z0-9-]{1,62}$/;
 const HOST_LABEL_RE =
@@ -19,69 +18,43 @@ function hasControlChars(value: string): boolean {
   return false;
 }
 
-function isAiStudioHostUrl(raw: string | undefined): boolean {
-  const trimmed = raw?.trim();
-  if (!trimmed) return false;
-  try {
-    const host = new URL(trimmed).hostname.toLowerCase();
-    return (
-      host.endsWith(".run.app") ||
-      host.endsWith(".usercontent.goog") ||
-      host.endsWith(".aistudio.google.com") ||
-      host.endsWith(".cloudshell.dev")
-    );
-  } catch {
-    return false;
-  }
-}
-
 export function getRuntimeMode(): RuntimeMode {
   const raw = (
     process.env.SHIMSHIMMA_MODE?.trim() ||
     process.env.NEXT_PUBLIC_SHIMSHIMMA_MODE?.trim() ||
     ""
   ).toLowerCase();
-  if (raw === "aistudio" || raw === "ai-studio" || raw === "ai_studio") {
-    return "aistudio";
+  if (raw === "local" || raw === "dev" || raw === "memory") {
+    return "local";
   }
-  if (raw === "amplify") {
+  if (raw === "amplify" || raw === "production") {
     return "amplify";
   }
-  const onAiStudioRuntime =
-    Boolean(process.env.K_SERVICE?.trim()) ||
-    isAiStudioHostUrl(process.env.APP_URL);
-  const hasAmplifyApp = Boolean(process.env.AMPLIFY_APP_NAME?.trim());
-  if (onAiStudioRuntime && !hasPostgresEnvConfig() && !hasAmplifyApp) {
-    return "aistudio";
+  if (!hasPostgresEnvConfig() && process.env.NODE_ENV !== "production") {
+    return "local";
   }
   return "amplify";
 }
 
-export function isAiStudioMode(): boolean {
-  return getRuntimeMode() === "aistudio";
+export function isLocalMode(): boolean {
+  return getRuntimeMode() === "local";
 }
 
 export function isAmplifyMode(): boolean {
   return getRuntimeMode() === "amplify";
 }
 
-export function isShimLabMode(): boolean {
-  const raw = process.env.SHIMSHIMMA_LAB_MODE?.trim().toLowerCase() ?? "";
-  if (raw === "true" || raw === "1" || raw === "yes" || raw === "on") {
-    return true;
-  }
-  if (raw === "false" || raw === "0" || raw === "no" || raw === "off") {
-    return false;
-  }
-  return isAiStudioMode();
-}
-
-export function getAppName(): string {
+export function getAppPrefix(): string {
   const raw =
+    process.env.SHIMSHIMMA_APP_PREFIX?.trim() ||
     process.env.SHIMSHIMMA_APP_NAME?.trim() ||
     process.env.AMPLIFY_APP_NAME?.trim() ||
     "";
   return raw || "shim";
+}
+
+export function getAppName(): string {
+  return getAppPrefix();
 }
 
 export function getAppEnvironment(): string {
@@ -89,7 +62,7 @@ export function getAppEnvironment(): string {
     process.env.SHIMSHIMMA_ENV?.trim() ||
     process.env.AMPLIFY_ENVIRONMENT_NAME?.trim() ||
     "";
-  return raw || (isAiStudioMode() ? "aistudio" : "production");
+  return raw || (isLocalMode() ? "local" : "production");
 }
 
 export function getAppRegion(): string {
@@ -164,12 +137,8 @@ export function getConfiguredAppOrigin(): string | null {
   const explicit = normalizeOrigin(process.env.AMPLIFY_APP_ORIGIN);
   if (explicit) return explicit;
 
-  if (isAiStudioMode()) {
-    const aiStudioOrigin = normalizeOrigin(process.env.APP_URL);
-    if (aiStudioOrigin) return aiStudioOrigin;
-  }
-
   const appName = (
+    process.env.SHIMSHIMMA_APP_PREFIX?.trim() ||
     process.env.SHIMSHIMMA_APP_NAME?.trim() ||
     process.env.AMPLIFY_APP_NAME?.trim() ||
     ""
@@ -204,9 +173,9 @@ export function hasPostgresEnvConfig(): boolean {
   );
 }
 
-export function getStorageBackendLabel(): "firestore_aistudio" | "postgres" {
-  if (isAiStudioMode() && !hasPostgresEnvConfig()) {
-    return "firestore_aistudio";
+export function getStorageBackendLabel(): "memory" | "postgres" {
+  if (isLocalMode() && !hasPostgresEnvConfig()) {
+    return "memory";
   }
   return "postgres";
 }
@@ -249,7 +218,7 @@ export function getCognitoCallbackUrl(origin: string): string {
 
 export function getAppUserAgent(suffix?: string): string {
   const brand = getAppBrandName();
-  const origin = getConfiguredAppOrigin() ?? "https://shim.amplify.app";
+  const origin = getConfiguredAppOrigin() ?? `https://${getAppPrefix()}.amplify.app`;
   return `${brand}${suffix ? `-${suffix}` : ""}/1.0 (+${origin})`;
 }
 
@@ -260,7 +229,9 @@ export function buildAmplifyVarCommand(
   const appName = getAppName();
   const env = opts?.env ?? getAppEnvironment();
   const appFlag =
-    process.env.SHIMSHIMMA_APP_NAME?.trim() || process.env.AMPLIFY_APP_NAME?.trim()
+    process.env.SHIMSHIMMA_APP_PREFIX?.trim() ||
+    process.env.SHIMSHIMMA_APP_NAME?.trim() ||
+    process.env.AMPLIFY_APP_NAME?.trim()
       ? ` --app ${appName}`
       : "";
   const valPart = opts?.secret

@@ -5,7 +5,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Shim Shimma",
   description:
-    "Self-contained MCP-first studio and runtime supporting AWS Amplify Gen 3 (Postgres + S3) and Google AI Studio (Firestore) modes with optional OAuth.",
+    "Self-contained MCP-first studio and runtime on AWS Amplify Gen 3 (PostgreSQL 17, Amazon S3, Amazon Cognito OAuth) with JS & Python virtualenv shims and Shim Inversion of Control (IoC).",
   icons: {
     icon: [
       { url: "/favicon.svg", type: "image/svg+xml" },
@@ -16,7 +16,7 @@ export const metadata: Metadata = {
     title: "Shim Shimma",
     siteName: "Shim Shimma",
     description:
-      "Self-contained MCP-first studio and runtime supporting AWS Amplify Gen 3 (Postgres + S3) and Google AI Studio (Firestore) modes with optional OAuth.",
+      "Self-contained MCP-first studio and runtime on AWS Amplify Gen 3 (PostgreSQL 17, Amazon S3, Amazon Cognito OAuth) with JS & Python virtualenv shims and Shim Inversion of Control (IoC).",
   },
 };
 

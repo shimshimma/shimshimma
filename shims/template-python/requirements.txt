@@ -1,0 +1,4 @@
+# Add CPU-friendly PyPI packages here, e.g.:
+# pillow
+# duckdb
+# sympy

@@ -7,7 +7,27 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+PREFIX_FILE="${ROOT_DIR}/.shimshimma.prefix"
+
+read_saved_prefix() {
+  if [[ -f "${PREFIX_FILE}" ]]; then
+    local saved
+    saved="$(tr -d '[:space:]' < "${PREFIX_FILE}" | tr '[:upper:]' '[:lower:]')"
+    if [[ -n "${saved}" ]]; then
+      printf '%s' "${saved}"
+      return
+    fi
+  fi
+  printf ''
+}
+
 read_default_app_name() {
+  local saved
+  saved="$(read_saved_prefix)"
+  if [[ -n "${saved}" ]]; then
+    printf '%s' "${saved}"
+    return
+  fi
   local cfg="${ROOT_DIR}/amplify.jsonc"
   if [[ -f "${cfg}" ]]; then
     local found
@@ -18,6 +38,16 @@ read_default_app_name() {
     fi
   fi
   printf '%s' "shim"
+}
+
+save_app_prefix() {
+  local prefix="$1"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    printf '  [dry-run] Save app prefix "%s" to %s
+' "${prefix}" "${PREFIX_FILE}"
+    return
+  fi
+  printf '%s\n' "${prefix}" > "${PREFIX_FILE}"
 }
 
 usage() {
@@ -43,7 +73,8 @@ Subcommands:
   status         Inspect live Amplify vars and report readiness for Core + every aws_bridge shim
 
 Global options:
-  --app <name>          Amplify app name (default: from amplify.jsonc)
+  --prefix <prefix>     App prefix for Amplify app, S3, Cognito, Bedrock, Polly (saved in .shimshimma.prefix)
+  --app <name>          Amplify app name (default: APP_PREFIX or amplify.jsonc)
   --env <env>           Amplify environment (default: production)
   --region <region>     AWS region (default: us-east-1)
   --origin <https://..> Public app origin with no trailing slash (default: https://<app>.amplify.app)
@@ -64,7 +95,8 @@ Subcommand options:
   --replace-groups      Remove user from any other Cognito groups so only --group remains
 
 Described environment / setup.local.env variables:
-  APP_NAME                 Amplify Gen 3 app name
+  APP_PREFIX               Prefix applied to all AWS resources & Amplify app (saved in .shimshimma.prefix)
+  APP_NAME                 Amplify Gen 3 app name (defaults to APP_PREFIX)
   AMPLIFY_ENV              Amplify environment (default: production)
   AWS_REGION               AWS region (default: us-east-1)
   APP_ORIGIN               Public HTTPS origin (no trailing slash)
@@ -107,6 +139,7 @@ NON_INTERACTIVE=0
 IAM_ROLE_MODE=1
 REPLACE_GROUPS=0
 
+CLI_APP_PREFIX=""
 CLI_APP_NAME=""
 CLI_AMPLIFY_ENV=""
 CLI_AWS_REGION=""
@@ -132,6 +165,8 @@ while [[ $# -gt 0 ]]; do
       fi
       shift
       ;;
+    --prefix) CLI_APP_PREFIX="${2:?Missing value for --prefix}"; shift 2 ;;
+    --prefix=*) CLI_APP_PREFIX="${1#*=}"; shift ;;
     --app) CLI_APP_NAME="${2:?Missing value for --app}"; shift 2 ;;
     --app=*) CLI_APP_NAME="${1#*=}"; shift ;;
     --env|-e) CLI_AMPLIFY_ENV="${2:?Missing value for --env}"; shift 2 ;;
@@ -184,7 +219,22 @@ if [[ -n "${CONFIG_FILE}" ]]; then
   source "${CONFIG_FILE}"
 fi
 
-APP_NAME="${CLI_APP_NAME:-${APP_NAME:-$(read_default_app_name)}}"
+SAVED_PREFIX="$(read_saved_prefix)"
+APP_PREFIX="${CLI_APP_PREFIX:-${APP_PREFIX:-${SAVED_PREFIX:-}}}"
+if [[ -z "${APP_PREFIX}" && "${NON_INTERACTIVE}" -eq 0 && "${COMMAND}" != "status" ]]; then
+  default_prefix="$(read_default_app_name)"
+  read -r -p "App prefix for AWS resources & Amplify app [${default_prefix}]: " prompted_prefix || true
+  APP_PREFIX="${prompted_prefix:-${default_prefix}}"
+fi
+APP_PREFIX="$(printf '%s' "${APP_PREFIX:-$(read_default_app_name)}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]//g')"
+if [[ -z "${APP_PREFIX}" ]]; then
+  echo "Error: APP_PREFIX must contain at least one lowercase letter or digit." >&2
+  exit 1
+fi
+if [[ "${APP_PREFIX}" != "${SAVED_PREFIX}" && "${COMMAND}" != "status" ]]; then
+  save_app_prefix "${APP_PREFIX}"
+fi
+APP_NAME="${CLI_APP_NAME:-${APP_NAME:-${APP_PREFIX}}}"
 AMPLIFY_ENV="${CLI_AMPLIFY_ENV:-${AMPLIFY_ENV:-production}}"
 AWS_REGION="${CLI_AWS_REGION:-${AWS_REGION:-us-east-1}}"
 APP_ORIGIN="${CLI_APP_ORIGIN:-${APP_ORIGIN:-https://${APP_NAME}.amplify.app}}"
@@ -547,7 +597,8 @@ setup_cognito() {
     done
     add_cognito_user_to_pool "${pool_id}" "${ADMIN_EMAIL}" "${ADMIN_PASSWORD}" "shim-admin"
     set_amplify_var AMPLIFY_APP_ORIGIN "${APP_ORIGIN}"
-    set_amplify_var COGNITO_USER_POOL_ID "${pool_id}"
+    set_amplify_var SHIMSHIMMA_APP_PREFIX "${APP_PREFIX}"
+  set_amplify_var COGNITO_USER_POOL_ID "${pool_id}"
     set_amplify_var COGNITO_CLIENT_ID "${client_id}"
     set_amplify_var COGNITO_DOMAIN "${domain}"
     set_amplify_secret COGNITO_CLIENT_SECRET "${client_secret}"
@@ -636,6 +687,7 @@ setup_cognito() {
 
   # 6. Wire minimal Amplify env vars (COGNITO_REGION is inferred automatically from COGNITO_USER_POOL_ID)
   set_amplify_var AMPLIFY_APP_ORIGIN "${APP_ORIGIN}"
+  set_amplify_var SHIMSHIMMA_APP_PREFIX "${APP_PREFIX}"
   set_amplify_var COGNITO_USER_POOL_ID "${pool_id}"
   set_amplify_var COGNITO_CLIENT_ID "${client_id}"
   set_amplify_var COGNITO_DOMAIN "${domain}"

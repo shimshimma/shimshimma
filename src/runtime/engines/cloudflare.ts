@@ -5,6 +5,8 @@
 import crypto from "node:crypto";
 import { createLogger } from "@/core/logger";
 import { pinnedFetch } from "@/core/net-guard";
+import { fetchWithSmartRetry } from "@/core/retry";
+import { getResolvedSecretSync } from "@/core/secrets-store";
 
 const DEFAULT_API_BASE_URL = "https://api.cloudflare.com/client/v4";
 const DEFAULT_MODEL = "@cf/meta/llama-3.1-8b-instruct-fast";
@@ -131,11 +133,11 @@ export interface CloudflareKeyStatus {
 const isMock = () => process.env.MOCK_AWS_BRIDGE === "true";
 
 function apiToken(): string {
-  return (process.env.CLOUDFLARE_API_TOKEN ?? "").trim();
+  return getResolvedSecretSync("CLOUDFLARE_API_TOKEN");
 }
 
 function accountId(): string {
-  return (process.env.CLOUDFLARE_ACCOUNT_ID ?? "").trim();
+  return getResolvedSecretSync("CLOUDFLARE_ACCOUNT_ID");
 }
 
 export function getCloudflareApiBaseUrl(): string {
@@ -288,11 +290,11 @@ export async function listCloudflareModels(opts?: {
   log.debug("cloudflare.list_models.start", { task: taskFilter || undefined, limit });
 
   try {
-    const resp = await pinnedFetch(
+    const resp = await fetchWithSmartRetry(() => pinnedFetch(
       url,
       { method: "GET", headers: authHeaders({ Accept: "application/json" }) },
       { allowedHosts: allowedHostForBase(base), timeoutMs: 20_000 },
-    );
+    ), { maxAttempts: 3, baseDelayMs: 350, maxDelayMs: 8_000, label: "cloudflare.1" });
     const parsed = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
     if (!resp.ok || parsed?.success === false) {
       const errMsg = extractCfError(parsed, `HTTP ${resp.status}`);
@@ -495,7 +497,7 @@ export async function callCloudflareChat(args: {
   log.debug("cloudflare.chat.start", { model: modelRequested, max_tokens: maxTokens });
 
   try {
-    const resp = await pinnedFetch(
+    const resp = await fetchWithSmartRetry(() => pinnedFetch(
       url,
       {
         method: "POST",
@@ -503,7 +505,7 @@ export async function callCloudflareChat(args: {
         body: JSON.stringify(body),
       },
       { allowedHosts: allowedHostForBase(base), timeoutMs: REQUEST_TIMEOUT_MS },
-    );
+    ), { maxAttempts: 3, baseDelayMs: 350, maxDelayMs: 8_000, label: "cloudflare.2" });
 
     const parsed = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
     if (!resp.ok) {
@@ -732,7 +734,7 @@ export async function runCloudflareAiModel(args: {
   log.debug("cloudflare.run_model.start", { model });
 
   try {
-    const resp = await pinnedFetch(
+    const resp = await fetchWithSmartRetry(() => pinnedFetch(
       url,
       {
         method: "POST",
@@ -740,7 +742,7 @@ export async function runCloudflareAiModel(args: {
         body: JSON.stringify(args.payload),
       },
       { allowedHosts: allowedHostForBase(base), timeoutMs: REQUEST_TIMEOUT_MS },
-    );
+    ), { maxAttempts: 3, baseDelayMs: 350, maxDelayMs: 8_000, label: "cloudflare.3" });
 
     const contentType = (resp.headers.get("content-type") ?? "application/json").toLowerCase();
     const latency_ms = Date.now() - started;
@@ -853,11 +855,11 @@ export async function getCloudflareKeyStatus(): Promise<CloudflareKeyStatus> {
   const url = `${base}/user/tokens/verify`;
   const started = Date.now();
   try {
-    const resp = await pinnedFetch(
+    const resp = await fetchWithSmartRetry(() => pinnedFetch(
       url,
       { method: "GET", headers: authHeaders({ Accept: "application/json" }) },
       { allowedHosts: allowedHostForBase(base), timeoutMs: 15_000 },
-    );
+    ), { maxAttempts: 3, baseDelayMs: 350, maxDelayMs: 8_000, label: "cloudflare.4" });
     const parsed = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
     if (!resp.ok || parsed?.success === false) {
       const errMsg = extractCfError(parsed, `HTTP ${resp.status}`);

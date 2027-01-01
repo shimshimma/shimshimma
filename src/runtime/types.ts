@@ -25,7 +25,8 @@ export type ShimErrorCode =
   | "NETWORK_ERROR"
   | "INTERNAL_ERROR"
   | "SHIM_ERROR"
-  | "JS_SHIM_ERROR";
+  | "JS_SHIM_ERROR"
+  | "PYTHON_SHIM_ERROR";
 
 export interface ShimQuarantineInfo {
   quarantined_at: string;
@@ -321,6 +322,7 @@ export interface PersistedArtifact {
 export interface ShimManifestTask {
   name: string;
   ai_modes?: Array<"api" | "custom_ai">;
+  category?: string;
   description?: string;
   when_to_use?: string;
   example_inputs?: Array<{ name: string; mode: string; value?: unknown }>;
@@ -329,13 +331,14 @@ export interface ShimManifestTask {
 }
 
 export interface ShimManifestShape {
-  runtime?: "amplify_js" | "aws_bridge" | "client_shim";
+  runtime?: "amplify_js" | "python_venv" | "aws_bridge" | "client_shim";
   ai_policy?: "none" | "hosted_api" | "local_model";
   cost_class?: CostClass;
   approval_rule?: EffectiveApproval;
   description?: string;
   client_protocol?: Record<string, unknown>;
   aws_bridge?: { service?: string };
+  packages?: string[];
   secrets?: string[];
   network?: string[];
   tasks?: ShimManifestTask[];

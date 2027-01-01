@@ -25,17 +25,10 @@ import type {
   HealthCheckItem,
   RuntimeSystemInfo,
 } from "@/core/workspace-status";
-import { useFirebaseWorkspace } from "@/aistudio/firebase-context";
 import { BrandEmblem, ThemeToggleButton } from "./BrandMarks";
 import HomeDesk from "./HomeDesk";
 import { notifyStudioRefresh, useStudioSync } from "./useStudioSync";
 
-const FirebaseErrorBoundary = dynamic(() => import("@/aistudio/FirebaseErrorBoundary"), {
-  ssr: false,
-});
-const FirebaseProvider = dynamic(() => import("@/aistudio/FirebaseProvider"), {
-  ssr: false,
-});
 const WorkshopPanel = dynamic(() => import("./WorkshopPanel"));
 const SettingsWorkspace = dynamic(() => import("./SettingsWorkspace"));
 const SignInModal = dynamic(() => import("./SignInModal"));
@@ -46,6 +39,7 @@ export type SettingsSectionId =
   | "connections"
   | "oauth"
   | "access"
+  | "keys"
   | "health"
   | "general";
 export type ShimWorkbenchMode = "try" | "access";
@@ -53,7 +47,7 @@ export type ShimWorkbenchMode = "try" | "access";
 interface StudioShellProps {
   session: OperatorSessionState;
   runtimeMode: RuntimeMode;
-  storageBackend: "firestore_aistudio" | "postgres";
+  storageBackend: "memory" | "postgres";
   oauthEnabled: boolean;
   oauthOpenAccess: boolean;
   shareLinks: ControlPanelShareLinks;
@@ -137,7 +131,6 @@ function StudioShellInner(
   } = props;
 
   const router = useRouter();
-  const firebase = useFirebaseWorkspace();
   const [tab, setTab] = useState<WorkspaceTab>(initialTab);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(initialSettingsSection);
   const [selectedShimId, setSelectedShimId] = useState<string | null>(initialShimId);
@@ -255,7 +248,6 @@ function StudioShellInner(
 
   const handleChangeTheme = (next: "light" | "dark") => {
     onChangeTheme(next);
-    void firebase.persistTheme(next);
   };
 
   const handleSignOut = () => {
@@ -274,25 +266,6 @@ function StudioShellInner(
       setTimeout(() => setCopiedMcp(false), 2000);
     } catch {
       setCopiedMcp(false);
-    }
-  };
-
-  const handleSyncFirestore = async () => {
-    await firebase.syncSnapshot({
-      theme,
-      shims,
-      runs: runsData?.runs ?? [],
-      permissions: shimPermissions,
-      clients: runsData?.clients ?? [],
-      assets,
-    });
-  };
-
-  const handleRestoreFirestore = async () => {
-    const res = await firebase.restoreSnapshot();
-    if (res.ok) {
-      notifyStudioRefresh();
-      router.refresh();
     }
   };
 
@@ -454,18 +427,6 @@ function StudioShellInner(
                   <span>{copiedMcp ? "Copied" : "Connector URL"}</span>
                 </button>
               )}
-              {runtimeMode === "aistudio" && firebase.configured && !firebase.user && (
-                <button
-                  type="button"
-                  className="cs-btn cs-btn-quiet"
-                  onClick={() => void firebase.signInWithGoogle()}
-                  title="Sync with Google"
-                >
-                  <span>
-                    Sync<span className="cs-hide-mobile"> with Google</span>
-                  </span>
-                </button>
-              )}
               <ThemeToggleButton
                 theme={theme}
                 onToggle={() => handleChangeTheme(theme === "light" ? "dark" : "light")}
@@ -607,8 +568,6 @@ function StudioShellInner(
           oauthSettings={oauthSettings}
           activeSection={settingsSection}
           onChangeSection={handleChangeSettingsSection}
-          onSyncFirestore={handleSyncFirestore}
-          onRestoreFirestore={handleRestoreFirestore}
           onRequestSignIn={canSignIn ? () => setSignInOpen(true) : undefined}
         />
       )}
@@ -619,7 +578,7 @@ function StudioShellInner(
             <BrandEmblem size={18} />
             <span>
               ShimShimma · Cloud connector ·{" "}
-              {runtimeMode === "aistudio" ? "AI Studio (Firestore)" : "AWS Amplify Gen 3"}
+              {runtimeMode === "local" ? "Local Dev" : "AWS Amplify Gen 3"}
             </span>
           </span>
           <Link href="/privacy">Privacy</Link>
@@ -643,46 +602,5 @@ function StudioShellInner(
 }
 
 export default function StudioShell(props: StudioShellProps) {
-  const [theme, setTheme] = useState<"light" | "dark">("light");
-
-  useEffect(() => {
-    const saved = document.documentElement.dataset.theme;
-    if (saved === "dark" || saved === "light") {
-      setTheme(saved);
-    }
-  }, []);
-
-  const changeTheme = (next: "light" | "dark") => {
-    setTheme(next);
-    document.documentElement.dataset.theme = next;
-    try {
-      localStorage.setItem("shimshimma-theme", next);
-    } catch {
-      // ignore storage failure
-    }
-  };
-
-  if (props.runtimeMode !== "aistudio") {
-    return <StudioShellInner {...props} theme={theme} onChangeTheme={changeTheme} />;
-  }
-
-  return (
-    <FirebaseErrorBoundary>
-      <FirebaseProvider
-        enabled
-        theme={theme}
-        onThemeHydrated={(remote: "light" | "dark") => {
-          setTheme(remote);
-          document.documentElement.dataset.theme = remote;
-          try {
-            localStorage.setItem("shimshimma-theme", remote);
-          } catch {
-            // ignore storage failure
-          }
-        }}
-      >
-        <StudioShellInner {...props} theme={theme} onChangeTheme={changeTheme} />
-      </FirebaseProvider>
-    </FirebaseErrorBoundary>
-  );
+  return <StudioShellInner {...props} />;
 }

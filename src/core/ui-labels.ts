@@ -105,13 +105,106 @@ const SHIM_CATEGORY_MAP: Record<string, ShimCategoryId> = {
   "bedrock-model-tester": "ai_routing",
 };
 
-export function classifyShimCategory(shimNameOrId: string): ShimCategoryId {
-  const baseName = shimNameOrId.split("@")[0]?.trim().toLowerCase() ?? "";
-  return SHIM_CATEGORY_MAP[baseName] ?? "custom";
+export interface ShimCategoryHints {
+  category?: string | null;
+  description?: string | null;
+  ai_policy?: string | null;
+  runtime?: string | null;
+  tasks?: Array<{
+    name?: string;
+    description?: string;
+    when_to_use?: string;
+    ai_modes?: string[];
+  }>;
+  packages?: string[];
 }
 
-export function friendlyShimCategoryLabel(shimNameOrId: string): string {
-  const id = classifyShimCategory(shimNameOrId);
+const CATEGORY_ALIASES: Record<string, ShimCategoryId> = {
+  ai_routing: "ai_routing",
+  "ai-routing": "ai_routing",
+  ai: "ai_routing",
+  routing: "ai_routing",
+  llm: "ai_routing",
+  models: "ai_routing",
+  agents: "ai_routing",
+  documents_media: "documents_media",
+  "documents-media": "documents_media",
+  documents: "documents_media",
+  document: "documents_media",
+  docs: "documents_media",
+  media: "documents_media",
+  audio: "documents_media",
+  video: "documents_media",
+  image: "documents_media",
+  images: "documents_media",
+  "3d": "documents_media",
+  web_research: "web_research",
+  "web-research": "web_research",
+  web: "web_research",
+  research: "web_research",
+  browser: "web_research",
+  search: "web_research",
+  knowledge: "web_research",
+  custom: "custom",
+  "custom-tools": "custom",
+  custom_tools: "custom",
+  utility: "custom",
+  utilities: "custom",
+  tools: "custom",
+  python: "custom",
+};
+
+export function normalizeShimCategoryId(raw: string | null | undefined): ShimCategoryId | null {
+  if (!raw) return null;
+  const key = raw.trim().toLowerCase().replace(/[\s&/]+/g, "_").replace(/_+/g, "_");
+  return CATEGORY_ALIASES[key] ?? CATEGORY_ALIASES[raw.trim().toLowerCase()] ?? null;
+}
+
+const AI_KEYWORD_RE =
+  /\b(llm|ai|model|models|prompt|optimi[sz]e|adk|dspy|strands|agent|eval|router|routing|embed|embedding|chat|inference|delegate|bedrock|openrouter|cloudflare)\b/i;
+const MEDIA_KEYWORD_RE =
+  /\b(pdf|docx?|image|images|png|jpg|jpeg|webp|svg|gif|video|mp4|webm|audio|mp3|wav|tts|speech|voice|youtube|3d|stl|glb|clay|render|comic|pillow|ffmpeg|media|chart|plot|matplotlib|graphviz|diagram|markdown|report)\b/i;
+const WEB_KEYWORD_RE =
+  /\b(web|http|https|scrape|scraper|crawl|crawler|browser|playwright|search|knowledge|kb|rss|feed|fetch|url|link|research|wiki|github|webhook)\b/i;
+
+export function classifyShimCategory(
+  shimNameOrId: string,
+  hints?: ShimCategoryHints | null,
+): ShimCategoryId {
+  // 1. Explicit manifest category wins if valid
+  const explicit = normalizeShimCategoryId(hints?.category);
+  if (explicit) return explicit;
+
+  // 2. Exact built-in slug match
+  const baseName = shimNameOrId.split("@")[0]?.trim().toLowerCase() ?? "";
+  const mapped = SHIM_CATEGORY_MAP[baseName];
+  if (mapped) return mapped;
+
+  // 3. Heuristic classification from manifest metadata (ai_policy, tasks, packages, description, slug)
+  if (hints?.ai_policy === "hosted_api" || hints?.ai_policy === "local_model") {
+    return "ai_routing";
+  }
+  const hasCustomAiTask = Boolean(
+    hints?.tasks?.some((t) => Array.isArray(t.ai_modes) && t.ai_modes.includes("custom_ai")),
+  );
+  const taskText = (hints?.tasks ?? [])
+    .map((t) => `${t.name ?? ""} ${t.description ?? ""} ${t.when_to_use ?? ""}`)
+    .join(" ");
+  const pkgText = (hints?.packages ?? []).join(" ");
+  const corpus = `${baseName.replace(/[-_]+/g, " ")} ${hints?.description ?? ""} ${taskText} ${pkgText}`;
+
+  if (MEDIA_KEYWORD_RE.test(corpus)) return "documents_media";
+  if (WEB_KEYWORD_RE.test(corpus)) return "web_research";
+  if (hasCustomAiTask || AI_KEYWORD_RE.test(corpus)) return "ai_routing";
+
+  return "custom";
+}
+
+export function friendlyShimCategoryLabel(
+  shimNameOrId: string,
+  hints?: ShimCategoryHints | null,
+): string {
+  const id = classifyShimCategory(shimNameOrId, hints);
   return SHIM_CATEGORIES.find((c) => c.id === id)?.label ?? "Custom Tools";
 }
 
@@ -125,6 +218,8 @@ export const FRIENDLY_SHIM_NAMES: Record<string, string> = {
   claymation: "Claymation 3D",
   delegate: "Delegate",
   "example-mjs-shim": "Starter Template",
+  "example-python-shim": "Python Starter Template",
+  "hello-python": "Hello Python",
   template: "Starter Template",
   openrouter: "OpenRouter",
   playwright: "Playwright",

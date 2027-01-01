@@ -1,0 +1,62 @@
+{
+  "schema_version": "2.0",
+  "name": "example-python-shim",
+  "version": "1.0.0",
+  "runtime": "python_venv",
+  "ai_policy": "none",
+  "cost_class": "free",
+  "approval_rule": "auto",
+  "description": "Starter template for a custom Python virtualenv shim exporting ready(ctx) and run(input_data, ctx).",
+  "readiness": {
+    "strategy": "python_ready_hook",
+    "smoke_task": "analyze",
+    "smoke_params": {
+      "text": "hello python shim"
+    },
+    "notes": "Runs ready(ctx) inside an isolated cached virtualenv (uv or python3 -m venv)."
+  },
+  "packages": [],
+  "network": [],
+  "secrets": [],
+  "tasks": [
+    {
+      "name": "analyze",
+      "ai_modes": [
+        "api",
+        "custom_ai"
+      ],
+      "description": "Analyze input text using Python and return structured statistics.",
+      "when_to_use": "Use as a starter smoke test for custom python_venv shims.",
+      "example_inputs": [
+        {
+          "name": "text",
+          "mode": "inline",
+          "value": "hello python shim"
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000,
+            "description": "Text to analyze in Python."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "word_count",
+          "char_count",
+          "upper"
+        ]
+      }
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import { getResolvedSecretSync } from "@/core/secrets-store";
 // lib/js-shim-runner.ts
 // Sandboxed in-process JavaScript shim runner & policy validator for AWS Amplify Gen 3.
 // Executes uploaded `.js`/`.mjs` shim bundles via node:vm with no process/fs/require
@@ -112,7 +113,6 @@ const DENIED_SECRET_PATTERNS = [
   /^AWS_/,
   /^AMPLIFY_/,
   /^BEDROCK_/i,
-  /^FIREBASE_/i,
   /^POLLY_BRIDGE_/,
   /^BEDROCK_BRIDGE_/,
   /WEBHOOK/i,
@@ -211,7 +211,7 @@ function buildFilteredSecrets(declared: unknown): Record<string, string> {
     if (typeof rawName !== "string") continue;
     const name = rawName.trim();
     if (!isAllowedSecretName(name)) continue;
-    const val = process.env[name];
+    const val = getResolvedSecretSync(name);
     if (typeof val === "string" && val.length > 0) {
       out[name] = val;
     }

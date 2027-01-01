@@ -11,7 +11,9 @@ import {
   validateShimNetworkPolicy,
   validateShimSecretsPolicy,
 } from "@/runtime/js-runner";
+import { hydrateAppSecretsCache } from "@/core/secrets-store";
 import { buildSecretsAudit, type ShimManifestLike } from "@/runtime/hash";
+import { isPythonShimEntrypoint, runPythonShimReadyHook, validatePythonPackages } from "@/runtime/python-runner";
 import { getBuiltInShim, listBuiltInShimNames } from "@/runtime/registry";
 import type { ShimQuarantineInfo } from "@/runtime/types";
 
@@ -52,6 +54,7 @@ interface ReadinessManifest extends ShimManifestLike {
 }
 
 export async function evaluateShimReadiness(args: {
+  await hydrateAppSecretsCache(args.tenantId ?? 'default');
   shimVersionId: string;
   shimName: string;
   manifest: Record<string, unknown> & ReadinessManifest;
@@ -179,16 +182,74 @@ export async function evaluateShimReadiness(args: {
       : finalize("failed", "Missing client_protocol metadata on client_shim.");
   }
 
-  // 3. Dynamic shims (amplify_js / legacy worker)
+  // 3. Dynamic Python virtualenv shims (python_venv / .py)
+  if (runtime === "python_venv" || isPythonShimEntrypoint(args.entrypoint)) {
+    if (!isPythonShimEntrypoint(args.entrypoint)) {
+      checks.push({
+        name: "runtime_entrypoint",
+        ok: false,
+        detail: `Python shim entrypoint '${args.entrypoint ?? "unknown"}' must be a plain .py filename.`,
+      });
+      return finalize("failed", `Invalid Python entrypoint '${args.entrypoint ?? "none"}'.`);
+    }
+    checks.push({
+      name: "runtime_entrypoint",
+      ok: true,
+      detail: `Valid Python entrypoint '${args.entrypoint}'.`,
+    });
+    if (!args.sourceCode || !args.sourceCode.trim()) {
+      checks.push({ name: "source_code", ok: false, detail: "Bundle source_code is empty." });
+      return finalize("failed", "Python shim bundle has empty source_code.");
+    }
+    const pkgCheck = validatePythonPackages((args.manifest as Record<string, unknown>).packages);
+    checks.push({
+      name: "python_packages",
+      ok: pkgCheck.valid,
+      detail: pkgCheck.valid
+        ? `${pkgCheck.packages.length} package(s) validated.`
+        : `Disallowed package specifier(s): ${pkgCheck.invalid.join(", ")}`,
+    });
+    if (!pkgCheck.valid) {
+      return finalize("failed", "Python shim declares disallowed package specifiers.");
+    }
+    const secPolicyPy = validateShimSecretsPolicy(args.manifest.secrets);
+    if (!secPolicyPy.valid) {
+      return finalize("failed", "Shim manifest declares disallowed or invalid secret names.");
+    }
+    if (audit.missing_in_amplify.length > 0) {
+      checks.push({
+        name: "secrets",
+        ok: false,
+        detail: `Missing secret(s): ${audit.missing_in_amplify.join(", ")}`,
+      });
+      return finalize("needs_secrets", `Missing secret(s): ${audit.missing_in_amplify.join(", ")}`);
+    }
+    try {
+      const pyReady = await runPythonShimReadyHook({
+        shimVersionId: args.shimVersionId,
+        sourceCode: args.sourceCode,
+        entrypoint: args.entrypoint ?? "main.py",
+        manifest: args.manifest as Record<string, unknown>,
+      });
+      for (const c of pyReady.checks) checks.push(c);
+      return finalize(pyReady.ready ? "ready" : "failed", pyReady.summary);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      checks.push({ name: "python_ready_hook", ok: false, detail: msg });
+      return finalize("failed", `Python ready() failed: ${msg}`);
+    }
+  }
+
+  // 4. Dynamic JS shims (amplify_js)
   if (!isJsShimEntrypoint(args.entrypoint)) {
     checks.push({
       name: "runtime_entrypoint",
       ok: false,
-      detail: `Entrypoint '${args.entrypoint ?? "unknown"}' is not .js/.mjs. ShimShimma has no external Python runner.`,
+      detail: `Entrypoint '${args.entrypoint ?? "unknown"}' must be .js, .mjs, or .py.`,
     });
     return finalize(
       "unsupported_runtime",
-      `Unsupported entrypoint '${args.entrypoint ?? "none"}' — Amplify executes .js/.mjs shims only.`,
+      `Unsupported entrypoint '${args.entrypoint ?? "none"}' — use .js/.mjs for amplify_js or .py for python_venv.`,
     );
   }
   checks.push({
@@ -360,7 +421,7 @@ export async function persistShimReadiness(
 
   const bundleProvisionStatus =
     finalReport.state === "unsupported_runtime"
-      ? "unsupported_python"
+      ? "unsupported_runtime"
       : finalReport.state === "ready"
         ? "ready"
         : finalReport.state;

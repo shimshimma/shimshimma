@@ -1,9 +1,8 @@
-// lib/aistudio-store.ts
-// Self-contained in-process SQL-compatible store used ONLY in AI Studio mode
-// (`SHIMSHIMMA_MODE=aistudio`) when Managed Postgres is not configured.
-// Paired with client-side Cloud Firestore sync (lib/firebase/*) so the studio,
+// lib/local-store.ts
+// Self-contained in-process SQL-compatible store used ONLY in local memory mode
+// (`SHIMSHIMMA_MODE=local`) when Managed Postgres is not configured.
 // playgrounds, delegation queue, and Remote MCP endpoint work out of the box
-// in Google AI Studio while keeping AWS Amplify Gen 3 Postgres untouched.
+// in Google local memory while keeping AWS Amplify Gen 3 Postgres untouched.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -218,7 +217,7 @@ interface KbDocumentRow {
   updated_at: string;
 }
 
-interface AiStudioState {
+interface MemoryStoreState {
   shimVersions: Map<string, ShimVersionRow>;
   shimBundles: Map<string, ShimBundleRow>;
   shimRevisions: ShimRevisionRow[];
@@ -237,7 +236,7 @@ interface AiStudioState {
 }
 
 declare global {
-  var __shimshimmaAiStudioState: AiStudioState | undefined;
+  var __shimshimmaMemoryStoreState: MemoryStoreState | undefined;
 }
 
 const OPEN_ANON_SHIMS = new Set<string>();
@@ -266,7 +265,7 @@ function asStringArray(val: unknown): string[] {
   return val.filter((v): v is string => typeof v === "string");
 }
 
-function seedBuiltinShims(state: AiStudioState): void {
+function seedBuiltinShims(state: MemoryStoreState): void {
   const shimsDir = path.join(process.cwd(), "shims");
   if (!fs.existsSync(shimsDir)) return;
   const nowIso = new Date().toISOString();
@@ -312,7 +311,7 @@ function seedBuiltinShims(state: AiStudioState): void {
         unpublished_at: null,
         readiness_status: isReadyOnBoot ? "ready" : "needs_secrets",
         readiness_report_json: isReadyOnBoot
-          ? { state: "ready", ready: true, summary: "Ready in AI Studio mode" }
+          ? { state: "ready", ready: true, summary: "Ready in local memory mode" }
           : { state: "needs_secrets", ready: false, summary: "Requires environment key before running" },
         readiness_checked_at: nowIso,
       });
@@ -354,9 +353,9 @@ function seedBuiltinShims(state: AiStudioState): void {
   }
 }
 
-function seedDefaultState(): AiStudioState {
+function seedDefaultState(): MemoryStoreState {
   const nowIso = new Date().toISOString();
-  const state: AiStudioState = {
+  const state: MemoryStoreState = {
     shimVersions: new Map(),
     shimBundles: new Map(),
     shimRevisions: [],
@@ -371,6 +370,7 @@ function seedDefaultState(): AiStudioState {
     oauthSettings: new Map(),
     kbDocuments: new Map(),
     iocRuns: new Map(),
+    appSecrets: new Map(),
     iocDeltas: new Map(),
   };
 
@@ -462,15 +462,15 @@ function seedDefaultState(): AiStudioState {
   return state;
 }
 
-export function getAiStudioState(): AiStudioState {
-  if (!globalThis.__shimshimmaAiStudioState) {
-    globalThis.__shimshimmaAiStudioState = seedDefaultState();
+export function getMemoryStoreState(): MemoryStoreState {
+  if (!globalThis.__shimshimmaMemoryStoreState) {
+    globalThis.__shimshimmaMemoryStoreState = seedDefaultState();
   }
-  return globalThis.__shimshimmaAiStudioState;
+  return globalThis.__shimshimmaMemoryStoreState;
 }
 
-export function resetAiStudioStateForTests(): void {
-  globalThis.__shimshimmaAiStudioState = seedDefaultState();
+export function resetMemoryStoreStateForTests(): void {
+  globalThis.__shimshimmaMemoryStoreState = seedDefaultState();
 }
 
 function makeResult<T extends QueryResultRow>(rows: T[], rowCount?: number): QueryResult<T> {
@@ -488,13 +488,13 @@ function withinInterval(iso: string, ms: number): boolean {
   return Number.isFinite(ts) && Date.now() - ts <= ms;
 }
 
-export async function executeAiStudioQuery<T extends QueryResultRow = QueryResultRow>(
+export async function executeMemoryQuery<T extends QueryResultRow = QueryResultRow>(
   rawSql: string,
   params: unknown[] = [],
 ): Promise<QueryResult<T>> {
   const sql = rawSql.replace(/\s+/g, " ").trim();
   const upper = sql.toUpperCase();
-  const state = getAiStudioState();
+  const state = getMemoryStoreState();
   const nowIso = new Date().toISOString();
 
   // Transaction & health / lock no-ops
@@ -561,6 +561,46 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
       .filter((sv) => sv.tenant_id === tenantId && sv.shim_name === shimName && sv.status === "published")
       .sort((a, b) => (b.published_at ?? "").localeCompare(a.published_at ?? "") || b.version.localeCompare(a.version));
     return makeResult(matches.slice(0, 1) as unknown as T[]);
+  }
+
+  if (upper.includes("AS MAX_REV") && upper.includes("PUBLIC.SHIM_VERSIONS")) {
+    const tenantId = String(params[0] ?? "default");
+    const shimName = String(params[1] ?? "");
+    let maxRev = 0;
+    for (const sv of state.shimVersions.values()) {
+      if (sv.tenant_id === tenantId && sv.shim_name === shimName) {
+        maxRev = Math.max(maxRev, sv.revision ?? 0);
+        const revs = state.shimRevisions.get(sv.shim_version_id) ?? [];
+        for (const r of revs) {
+          maxRev = Math.max(maxRev, r.revision ?? 0);
+        }
+      }
+    }
+    return makeResult([{ max_rev: maxRev } as unknown as T]);
+  }
+
+  if (upper.includes("FROM PUBLIC.SHIM_VERSIONS SV") && upper.includes("WHERE SV.SHIM_NAME = $1 AND SV.TENANT_ID = $2")) {
+    const shimName = String(params[0] ?? "");
+    const tenantId = String(params[1] ?? "default");
+    const matches = Array.from(state.shimVersions.values())
+      .filter((sv) => sv.tenant_id === tenantId && sv.shim_name === shimName)
+      .sort((a, b) => {
+        const pubA = a.status === "published" ? 0 : 1;
+        const pubB = b.status === "published" ? 0 : 1;
+        if (pubA !== pubB) return pubA - pubB;
+        return (b.revision ?? 0) - (a.revision ?? 0);
+      });
+    const top = matches[0];
+    if (!top) return makeResult([]);
+    const b = state.shimBundles.get(top.shim_version_id);
+    return makeResult([
+      {
+        ...top,
+        entrypoint: b?.entrypoint ?? null,
+        source_code: b?.source_code ?? null,
+        uploaded_by: b?.uploaded_by ?? null,
+      } as unknown as T,
+    ]);
   }
 
   if (upper.includes("FROM PUBLIC.SHIM_VERSIONS") && upper.includes("WHERE SHIM_VERSION_ID = $1 AND TENANT_ID = $2")) {
@@ -657,6 +697,26 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
         sv.readiness_checked_at = nowIso;
       }
       return makeResult([], sv ? 1 : 0);
+    }
+    if (upper.includes("WHERE TENANT_ID = $1 AND SHIM_NAME = $2 AND SHIM_VERSION_ID <> $3")) {
+      const tenantId = String(params[0] ?? "default");
+      const shimName = String(params[1] ?? "");
+      const keepId = String(params[2] ?? "");
+      let count = 0;
+      for (const sv of state.shimVersions.values()) {
+        if (
+          sv.tenant_id === tenantId &&
+          sv.shim_name === shimName &&
+          sv.shim_version_id !== keepId &&
+          sv.status === "published"
+        ) {
+          sv.status = "unpublished";
+          sv.unpublished_at = nowIso;
+          sv.modified_at = nowIso;
+          count += 1;
+        }
+      }
+      return makeResult([], count);
     }
     if (upper.includes("SET STATUS = 'UNPUBLISHED'")) {
       const shimVersionId = String(params[0] ?? "");
@@ -1579,6 +1639,40 @@ export async function executeAiStudioQuery<T extends QueryResultRow = QueryResul
     return makeResult([{ cnt: String(state.kbDocuments.size) } as unknown as T]);
   }
 
+
+  // ---- WRITE-ONLY ENCRYPTED APP SECRETS ----
+  if (upper.startsWith("INSERT INTO PUBLIC.APP_SECRETS")) {
+    const tenantId = String(params[0] ?? "default");
+    const secretName = String(params[1] ?? "");
+    const key = `${tenantId}:${secretName}`;
+    const existing = state.appSecrets.get(key);
+    state.appSecrets.set(key, {
+      tenant_id: tenantId,
+      secret_name: secretName,
+      ciphertext: String(params[2] ?? ""),
+      iv: String(params[3] ?? ""),
+      auth_tag: String(params[4] ?? ""),
+      key_version: existing ? existing.key_version + 1 : 1,
+      updated_by: String(params[5] ?? "operator"),
+      created_at: existing?.created_at ?? nowIso,
+      updated_at: nowIso,
+    });
+    return makeResult([], 1);
+  }
+
+  if (upper.includes("FROM PUBLIC.APP_SECRETS")) {
+    const tenantId = String(params[0] ?? "default");
+    if (upper.startsWith("DELETE FROM PUBLIC.APP_SECRETS")) {
+      const secretName = String(params[1] ?? "");
+      const existed = state.appSecrets.delete(`${tenantId}:${secretName}`);
+      return makeResult([], existed ? 1 : 0);
+    }
+    const rows = Array.from(state.appSecrets.values())
+      .filter((r) => r.tenant_id === tenantId)
+      .sort((a, b) => a.secret_name.localeCompare(b.secret_name));
+    return makeResult(rows as unknown as T[]);
+  }
+
   // ---- DURABLE IoC RUNS ----
   if (upper.startsWith("INSERT INTO PUBLIC.IOC_RUNS")) {
     const runId = String(params[0] ?? "");
@@ -1685,222 +1779,13 @@ function parseNullableJsonParam(value: unknown): Record<string, unknown> | null 
   return parseJsonParam(value);
 }
 
-export interface FirestoreRestorePayload {
-  clients?: Array<{
-    clientId: string;
-    displayName: string;
-    role: "consumer" | "provider" | "both";
-  }>;
-  permissions?: Array<{
-    shimName: string;
-    accessClass: "open" | "protected" | "disabled";
-    minRole: string;
-    allowAnonymous: boolean;
-  }>;
-  shims?: Array<{
-    shimVersionId: string;
-    shimName: string;
-    version: string;
-    status: "published" | "unpublished" | "revoked";
-    runtime: "amplify_js" | "aws_bridge" | "client_shim";
-    description?: string;
-    sourceCode?: string;
-  }>;
-  runs?: Array<{
-    jobId: string;
-    shimVersionId: string;
-    taskName: string;
-    clientId: string;
-    targetClientId?: string;
-    state: string;
-    summary?: string;
-  }>;
-}
-
-export function restoreFirestoreSnapshotToAiStudioStore(payload: FirestoreRestorePayload): {
-  clients: number;
-  permissions: number;
-  shims: number;
-  runs: number;
-} {
-  const state = getAiStudioState();
-  const nowIso = new Date().toISOString();
-  let clientsRestored = 0;
-  let permissionsRestored = 0;
-  let shimsRestored = 0;
-  let runsRestored = 0;
-
-  for (const c of payload.clients ?? []) {
-    const key = `default:${c.clientId}`;
-    const existing = state.clientProfiles.get(key);
-    const probePatch = {
-      display_name: c.displayName,
-      role: c.role,
-      accepts_delegations: c.role === "both" || c.role === "provider",
-      can_request: c.role === "both" || c.role === "consumer",
-      status: "online",
-    };
-    if (existing) {
-      existing.probe_results_json = { ...existing.probe_results_json, ...probePatch };
-      existing.last_probed_at = nowIso;
-    } else {
-      state.clientProfiles.set(key, {
-        tenant_id: "default",
-        client_id: c.clientId,
-        verified_capabilities: ["prompt", "skill", "mcp"],
-        probe_results_json: {
-          accepted_action_types: ["prompt", "skill", "flow"],
-          ...probePatch,
-        },
-        last_probed_at: nowIso,
-      });
-    }
-    clientsRestored += 1;
-  }
-
-  for (const p of payload.permissions ?? []) {
-    const key = `default:${p.shimName}`;
-    const existing = state.shimPermissions.get(key);
-    state.shimPermissions.set(key, {
-      tenant_id: "default",
-      shim_name: p.shimName,
-      access_class: p.accessClass,
-      min_role: p.minRole,
-      allow_anonymous: p.allowAnonymous,
-      required_scopes: existing?.required_scopes ?? ["mcp:tools"],
-      notes: existing?.notes ?? "Restored from Cloud Firestore",
-      updated_by: "firestore",
-      updated_at: nowIso,
-    });
-    permissionsRestored += 1;
-  }
-
-  for (const s of payload.shims ?? []) {
-    const existing = state.shimVersions.get(s.shimVersionId);
-    if (existing) {
-      existing.status = s.status;
-      existing.is_customized = true;
-      existing.modified_at = nowIso;
-      if (s.description) {
-        existing.manifest_json = { ...existing.manifest_json, description: s.description };
-      }
-      if (s.sourceCode) {
-        const existingBundle = state.shimBundles.get(s.shimVersionId);
-        state.shimBundles.set(s.shimVersionId, {
-          shim_version_id: s.shimVersionId,
-          tenant_id: "default",
-          entrypoint: existingBundle?.entrypoint ?? "index.mjs",
-          source_code: s.sourceCode,
-          uploaded_by: "firestore",
-          s3_backup_key: existingBundle?.s3_backup_key ?? null,
-          provisioning_status: "ready",
-          updated_at: nowIso,
-        });
-      }
-    } else if (s.runtime === "amplify_js" && s.sourceCode) {
-      const manifest: Record<string, unknown> = {
-        schema_version: "2.0",
-        name: s.shimName,
-        version: s.version,
-        description: s.description || "Restored custom tool from Cloud Firestore",
-        runtime: "amplify_js",
-        ai_policy: "none",
-        cost_class: "free",
-        entrypoint: "index.mjs",
-        tasks: [
-          {
-            name: "run",
-            description: "Run custom tool",
-            pace: "fast",
-            input_schema: { type: "object", properties: {} },
-          },
-        ],
-      };
-      const sha = crypto
-        .createHash("sha256")
-        .update(`${JSON.stringify(manifest)}\n${s.sourceCode}`)
-        .digest("hex");
-      state.shimVersions.set(s.shimVersionId, {
-        shim_version_id: s.shimVersionId,
-        tenant_id: "default",
-        shim_name: s.shimName,
-        version: s.version,
-        zip_sha256: sha,
-        ai_policy: "none",
-        status: s.status,
-        manifest_json: manifest,
-        permission_diff_json: {},
-        s3_bundle_key: null,
-        published_at: nowIso,
-        origin: "custom",
-        is_customized: true,
-        baseline_sha256: sha,
-        revision: 1,
-        last_modified_by: "firestore",
-        last_diff_json: { summary: "Restored from Cloud Firestore" },
-        modified_at: nowIso,
-        unpublished_at: s.status === "published" ? null : nowIso,
-        readiness_status: "ready",
-        readiness_report_json: { state: "ready", ready: true, summary: "Restored from Cloud Firestore" },
-        readiness_checked_at: nowIso,
-      });
-      state.shimBundles.set(s.shimVersionId, {
-        shim_version_id: s.shimVersionId,
-        tenant_id: "default",
-        entrypoint: "index.mjs",
-        source_code: s.sourceCode,
-        uploaded_by: "firestore",
-        s3_backup_key: null,
-        provisioning_status: "ready",
-        updated_at: nowIso,
-      });
-    }
-    shimsRestored += 1;
-  }
-
-  for (const r of payload.runs ?? []) {
-    if (state.jobs.has(r.jobId)) continue;
-    state.jobs.set(r.jobId, {
-      job_id: r.jobId,
-      tenant_id: "default",
-      parent_job_id: null,
-      request_id: `restored_${r.jobId}`,
-      idempotency_key: `restored_${r.jobId}`,
-      client_id: r.clientId,
-      target_client_id: r.targetClientId ?? null,
-      namespace: "default",
-      shim_version_id: r.shimVersionId,
-      task_name: r.taskName,
-      runtime: r.shimVersionId.startsWith("delegate@") ? "client_shim" : "aws_bridge",
-      ai_policy: "none",
-      attestation: "bridge_verified",
-      state: r.state,
-      attempt_count: 1,
-      delegation_token: null,
-      s3_backup_key: null,
-      input_json: {},
-      result_json: r.summary ? { summary: r.summary } : {},
-      created_at: nowIso,
-      updated_at: nowIso,
-    });
-    runsRestored += 1;
-  }
-
-  return {
-    clients: clientsRestored,
-    permissions: permissionsRestored,
-    shims: shimsRestored,
-    runs: runsRestored,
-  };
-}
-
-export function createAiStudioPoolClient(): PoolClient {
+export function createMemoryPoolClient(): PoolClient {
   const client = {
     query: (sql: string | { text: string; values?: unknown[] }, values?: unknown[]) => {
       if (typeof sql === "string") {
-        return executeAiStudioQuery(sql, values ?? []);
+        return executeMemoryQuery(sql, values ?? []);
       }
-      return executeAiStudioQuery(sql.text, sql.values ?? []);
+      return executeMemoryQuery(sql.text, sql.values ?? []);
     },
     release: () => undefined,
   };

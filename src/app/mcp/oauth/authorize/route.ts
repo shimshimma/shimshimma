@@ -6,7 +6,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { pool } from "@/aws/db";
-import { isAiStudioMode } from "@/core/app-config";
 import { buildAliasedClientId } from "@/core/client-alias";
 import { friendlyClientName } from "@/core/ui-labels";
 import {
@@ -532,13 +531,12 @@ export async function POST(request: Request) {
         { status: 503 },
       );
     }
-    const aiStudio = isAiStudioMode();
     const res = NextResponse.redirect(authorizeUrl, 302);
     res.headers.set("Cache-Control", "no-store");
     res.cookies.set(MCP_COGNITO_STATE_COOKIE, bundle.cookieToken, {
       httpOnly: true,
       sameSite: "lax",
-      secure: aiStudio || process.env.NODE_ENV === "production",
+      secure: process.env.NODE_ENV === "production",
       path: "/mcp/oauth/cognito/callback",
       maxAge: 600,
     });

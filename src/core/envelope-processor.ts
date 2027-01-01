@@ -10,7 +10,10 @@ import {
   resolveClientRolePolicy,
 } from "@/core/client-roles";
 import { pool } from "@/aws/db";
+import { hydrateAppSecretsCache } from "@/core/secrets-store";
 import { isJsShimEntrypoint } from "@/runtime/js-runner";
+import { isPythonShimEntrypoint } from "@/runtime/python-runner";
+import type { IocRoutingConfig } from "@/runtime/ioc-mailbox-proxy";
 import {
   handleClientShimSubmit,
   handleCompleteDelegation,
@@ -25,6 +28,7 @@ import { listBuiltInShimNames } from "@/runtime/registry";
 import {
   executeBuiltInShim,
   executeDynamicJsShim,
+  executeDynamicPythonShim,
 } from "@/runtime/runtime";
 import type { ShimManifestShape } from "@/runtime/types";
 import {
@@ -58,6 +62,7 @@ const NextResponse = {
 };
 
 export async function processEnvelope(args: {
+  await hydrateAppSecretsCache(args.tenantId ?? 'default');
   tenantId?: string;
   clientId: string;
   envelope: unknown;
@@ -65,6 +70,7 @@ export async function processEnvelope(args: {
   aiMode?: "api" | "custom_ai";
   aiAnswers?: string[];
   aiRunId?: string;
+  routing?: IocRoutingConfig;
 }): Promise<{ httpStatus: number; responseBody: Record<string, unknown> }> {
   const principal = { tenantId: args.tenantId ?? "default" };
   const clientId = args.clientId || "gemini";
@@ -317,7 +323,32 @@ export async function processEnvelope(args: {
         );
         const bundle = bundleRes.rows[0];
 
-        if (bundle && isJsShimEntrypoint(bundle.entrypoint)) {
+        if (bundle && (runtime === "python_venv" || isPythonShimEntrypoint(bundle.entrypoint))) {
+          const execRes = await executeDynamicPythonShim({
+            tenantId: principal.tenantId,
+            clientId,
+            namespace: env.namespace,
+            requestId: env.request_id,
+            idempotencyKey: env.idempotency_key,
+            operation: env.operation,
+            jobId,
+            shimVersionId: shim.shim_version_id,
+            taskName: p.data.task,
+            aiPolicy,
+            manifest,
+            readinessStatus: shim.readiness_status,
+            entrypoint: bundle.entrypoint,
+            sourceCode: bundle.source_code,
+            rawInputs: p.data.inputs,
+            inputRecord: p.data as Record<string, unknown>,
+            aiMode: args.aiMode,
+            aiAnswers: args.aiAnswers,
+            aiRunId: args.aiRunId,
+            routing: args.routing,
+          });
+          httpStatus = execRes.httpStatus;
+          responseBody = execRes.responseBody;
+        } else if (bundle && isJsShimEntrypoint(bundle.entrypoint)) {
           const execRes = await executeDynamicJsShim({
             tenantId: principal.tenantId,
             clientId,

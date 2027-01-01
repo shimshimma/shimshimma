@@ -3,6 +3,8 @@
 // (YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN).
 import crypto from "node:crypto";
 import { logInfo } from "@/core/logger";
+import { fetchWithSmartRetry } from "@/core/retry";
+import { getResolvedSecretSync } from "@/core/secrets-store";
 
 const YT_API = "https://www.googleapis.com/youtube/v3";
 const YT_UPLOAD_API = "https://www.googleapis.com/upload/youtube/v3";
@@ -15,10 +17,14 @@ interface CachedToken {
 
 let cachedYouTubeToken: CachedToken | null = null;
 
+export function invalidateYouTubeTokenCache(): void {
+  cachedYouTubeToken = null;
+}
+
 function youtubeCreds() {
-  const clientId = process.env.YOUTUBE_CLIENT_ID?.trim() || "";
-  const clientSecret = process.env.YOUTUBE_CLIENT_SECRET?.trim() || "";
-  const refreshToken = process.env.YOUTUBE_REFRESH_TOKEN?.trim() || "";
+  const clientId = getResolvedSecretSync("YOUTUBE_CLIENT_ID");
+  const clientSecret = getResolvedSecretSync("YOUTUBE_CLIENT_SECRET");
+  const refreshToken = getResolvedSecretSync("YOUTUBE_REFRESH_TOKEN");
   return { clientId, clientSecret, refreshToken };
 }
 
@@ -52,11 +58,11 @@ export async function getYouTubeAccessToken(): Promise<string> {
     grant_type: "refresh_token",
   });
 
-  const resp = await fetch(GOOGLE_TOKEN_URL, {
+  const resp = await fetchWithSmartRetry(() => fetch(GOOGLE_TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: body.toString(),
-  });
+  }), { maxAttempts: 3, baseDelayMs: 300, label: "youtube.oauth_token" });
   if (!resp.ok) {
     throw new Error(`YouTube OAuth token exchange failed (${resp.status}): ${(await resp.text()).slice(0, 300)}`);
   }

@@ -229,7 +229,7 @@ export async function POST(request: Request) {
       principal: auth.principal,
     };
   } else if (openAccess) {
-    // Optional OAuth mode (MCP_REQUIRE_AUTH=false or AI Studio mode without OAuth secrets).
+    // Optional OAuth mode (MCP_REQUIRE_AUTH=false or local dev mode without OAuth secrets).
     const headerCid = request.headers.get("x-shimshimma-client-id")?.trim();
     const clientId = headerCid
       ? normalizeClientIdAlias(headerCid).toLowerCase()

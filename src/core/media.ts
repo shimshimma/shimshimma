@@ -1,6 +1,6 @@
 // src/core/media.ts
 // Pure, client-safe MIME classification, formatting, and HTML/Three.js sandbox preparation helpers.
-// ZERO Node.js, database, AWS, or Firebase imports so both Studio and Shim Lab can share this safely.
+// ZERO Node.js, database, or AWS imports so client components can import this safely.
 
 export type AssetCategory = "video" | "audio" | "document" | "image" | "note" | "file";
 

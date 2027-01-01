@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { S3Client } from "@aws-sdk/client-s3";
-import { executeAiStudioQuery, resetAiStudioStateForTests } from "@/aistudio/store";
+import { executeMemoryQuery, resetMemoryStoreForTests } from "@/aws/memory-store";
 import { normalizeClientIdAlias } from "@/core/envelope-normalizer";
 import { validateShimSecretsPolicy } from "@/runtime/js-runner";
 import {
@@ -1432,12 +1432,12 @@ describe("client aliases & exclusive single-worker task claiming", () => {
 
   it("assigns unclaimed family-targeted tasks exclusively to a single aliased worker on down and get_task", async () => {
     const prevMode = process.env.SHIMSHIMMA_MODE;
-    process.env.SHIMSHIMMA_MODE = "aistudio";
-    resetAiStudioStateForTests();
+    process.env.SHIMSHIMMA_MODE = "local";
+    resetMemoryStoreForTests();
     resetPermissionsCacheForTests();
 
     try {
-      await executeAiStudioQuery(
+      await executeMemoryQuery(
         `INSERT INTO public.jobs
            (job_id, tenant_id, request_id, idempotency_key, client_id, target_client_id, namespace, shim_version_id, task_name, runtime, ai_policy, attestation, state, delegation_token, input_json, result_json)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'client_shim', 'hosted_api', 'client_delegated', 'delegated', $10, $11::jsonb, $12::jsonb)`,
@@ -1506,7 +1506,7 @@ describe("client aliases & exclusive single-worker task claiming", () => {
       );
 
       // Second unclaimed family job claimed directly via get_task by Worker B
-      await executeAiStudioQuery(
+      await executeMemoryQuery(
         `INSERT INTO public.jobs
            (job_id, tenant_id, request_id, idempotency_key, client_id, target_client_id, namespace, shim_version_id, task_name, runtime, ai_policy, attestation, state, delegation_token, input_json, result_json)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'client_shim', 'hosted_api', 'client_delegated', 'delegated', $10, $11::jsonb, $12::jsonb)`,
@@ -1549,7 +1549,7 @@ describe("client aliases & exclusive single-worker task claiming", () => {
     } finally {
       if (prevMode === undefined) delete process.env.SHIMSHIMMA_MODE;
       else process.env.SHIMSHIMMA_MODE = prevMode;
-      resetAiStudioStateForTests();
+      resetMemoryStoreForTests();
       resetPermissionsCacheForTests();
     }
   });

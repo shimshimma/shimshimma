@@ -4,6 +4,8 @@
 // revision metadata for Server Components.
 import { isBedrockConfigured, isPollyBridgeConfigured } from "@/aws/bridge";
 import { pool } from "@/aws/db";
+import { getResolvedSecretSync, hydrateAppSecretsCache } from "@/core/secrets-store";
+import { classifyShimCategory, friendlyShimCategoryLabel, type ShimCategoryId } from "@/core/ui-labels";
 import { getMissingCloudflareEnvVars } from "@/runtime/engines/cloudflare";
 import { isOpenRouterConfigured } from "@/runtime/engines/openrouter";
 import { getMissingYouTubeEnvVars } from "@/runtime/engines/youtube";
@@ -12,7 +14,7 @@ export function detectMissingShimEnvVars(shimName: string, declaredSecrets: stri
   const missing = new Set<string>();
   for (const key of declaredSecrets) {
     const trimmed = key.trim();
-    if (trimmed && !process.env[trimmed]?.trim()) {
+    if (trimmed && !getResolvedSecretSync(trimmed)) {
       missing.add(trimmed);
     }
   }
@@ -63,6 +65,8 @@ export interface InstalledShim {
   ai_policy: string;
   cost_class: string;
   approval_rule: string;
+  category: ShimCategoryId;
+  category_label: string;
   description: string | null;
   secrets: string[];
   sha256: string;
@@ -86,6 +90,8 @@ interface ShimManifest {
   ai_policy?: string;
   cost_class?: string;
   approval_rule?: string;
+  category?: string;
+  packages?: string[];
   description?: string;
   secrets?: string[];
   tasks?: Array<{ name: string; description?: string }>;
@@ -181,6 +187,18 @@ export async function loadInstalledShims(options?: {
 
   return rows.map((r) => {
     const m = (r.manifest_json ?? {}) as ShimManifest;
+    const categoryHints = {
+      category: m.category ?? null,
+      category: resolvedCategory,
+      category_label: resolvedCategoryLabel,
+      description: m.description ?? null,
+      ai_policy: m.ai_policy ?? r.ai_policy,
+      runtime: m.runtime ?? "amplify_js",
+      tasks: m.tasks ?? [],
+      packages: Array.isArray(m.packages) ? m.packages : [],
+    };
+    const resolvedCategory = classifyShimCategory(r.shim_name, categoryHints);
+    const resolvedCategoryLabel = friendlyShimCategoryLabel(r.shim_name, categoryHints);
     const secrets = Array.isArray(m.secrets) ? m.secrets : [];
     const missingEnv = detectMissingShimEnvVars(r.shim_name, secrets);
     const rawStatus = r.readiness_status ?? "unverified";

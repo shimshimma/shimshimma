@@ -1,7 +1,7 @@
 // app/health/route.ts
 import { NextResponse } from "next/server";
-import { getRuntimeMode, isAiStudioMode, isShimLabMode } from "@/core/app-config";
-import { isUsingAiStudioStore, pool } from "@/aws/db";
+import { getRuntimeMode, isLocalMode } from "@/core/app-config";
+import { isUsingMemoryStore, pool } from "@/aws/db";
 import { getRecentErrors } from "@/core/error-log";
 import { maybeRunHousekeeping } from "@/core/housekeeping";
 import { isMcpOAuthEnabled, isMcpOpenAccessEnabled } from "@/mcp/auth";
@@ -14,9 +14,8 @@ export async function GET(request: Request) {
   const started = Date.now();
   const authorized = isRequestOperatorAuthorized(request);
   const runtimeMode = getRuntimeMode();
-  const labMode = isShimLabMode();
-  const modeLabel = isAiStudioMode() ? "aistudio" : "amplify_self_contained";
-  const storage = isUsingAiStudioStore() ? "firestore_aistudio" : "postgres";
+  const modeLabel = isLocalMode() ? "local" : "amplify_self_contained";
+  const storage = isUsingMemoryStore() ? "memory" : "postgres";
   const oauthEnabled = isMcpOAuthEnabled();
   const oauthOpenAccess = isMcpOpenAccessEnabled();
   try {
@@ -29,7 +28,6 @@ export async function GET(request: Request) {
           status: "ok",
           mode: modeLabel,
           runtime_mode: runtimeMode,
-          lab_mode: labMode,
           storage,
           oauth_enabled: oauthEnabled,
           oauth_open_access: oauthOpenAccess,
@@ -75,7 +73,6 @@ export async function GET(request: Request) {
         status: "ok",
         mode: modeLabel,
         runtime_mode: runtimeMode,
-        lab_mode: labMode,
         storage,
         oauth_enabled: oauthEnabled,
         oauth_open_access: oauthOpenAccess,

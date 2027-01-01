@@ -5,15 +5,83 @@
 //   2. Direct DATABASE_URL / AMPLIFY_DATABASE_URL / PGHOST for local dev/CI.
 // Eagerly constructing Pool at module-import time crashes `next build`.
 import { Pool, type PoolClient, type PoolConfig } from "pg";
-import { createAiStudioPoolClient, executeAiStudioQuery } from "@/aistudio/store";
+import { createMemoryPoolClient, executeMemoryQuery } from "@/aws/memory-store";
 import {
   hasPostgresEnvConfig,
-  isAiStudioMode,
+  isLocalMode,
   isAmplifyRelayConfigured,
 } from "@/core/app-config";
 import { logError, logInfo, logTrace, logWarn } from "@/core/logger";
 
 const SLOW_QUERY_WARN_MS = 500;
+
+const MAX_COLD_WAKE_RETRIES = 3;
+
+export function parseRetryAfterMs(err: unknown): number | null {
+  if (!err || typeof err !== "object") return null;
+  const obj = err as Record<string, unknown>;
+  const headers = (obj.headers ?? (obj.response as Record<string, unknown> | undefined)?.headers) as
+    | Record<string, unknown>
+    | { get?: (k: string) => string | null }
+    | undefined;
+  let raw: unknown = obj.retryAfter ?? obj.retry_after;
+  if (!raw && headers) {
+    if (typeof (headers as { get?: unknown }).get === "function") {
+      raw = (headers as { get: (k: string) => string | null }).get("retry-after");
+    } else {
+      const rec = headers as Record<string, unknown>;
+      raw = rec["retry-after"] ?? rec["Retry-After"];
+    }
+  }
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
+    return Math.min(raw * 1000, 10_000);
+  }
+  if (typeof raw === "string") {
+    const secs = Number(raw.trim());
+    if (Number.isFinite(secs) && secs >= 0) {
+      return Math.min(secs * 1000, 10_000);
+    }
+  }
+  return null;
+}
+
+export function isColdWakeRetryableError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const obj = err as Record<string, unknown>;
+  const code = String(obj.code ?? "");
+  const status = Number(obj.status ?? obj.statusCode ?? (obj.response as Record<string, unknown> | undefined)?.status ?? 0);
+  const msg = String(obj.message ?? "").toLowerCase();
+  if (status === 503) return true;
+  if (code === "57P03" || code === "57P01" || code === "ECONNRESET" || code === "ETIMEDOUT") return true;
+  if (
+    msg.includes("database system is starting up") ||
+    msg.includes("503") ||
+    msg.includes("service unavailable") ||
+    msg.includes("connection terminated unexpectedly")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export async function withColdWakeRetry<T>(fn: () => Promise<T>, maxRetries = MAX_COLD_WAKE_RETRIES): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (attempt >= maxRetries || !isColdWakeRetryableError(err)) {
+        throw err;
+      }
+      const retryAfterMs = parseRetryAfterMs(err);
+      const delayMs = retryAfterMs ?? Math.min(500 * Math.pow(2, attempt), 5_000);
+      attempt += 1;
+      logWarn("db.cold_wake.retry", { component: "db", attempt, delay_ms: delayMs });
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
 
 function extractSqlVerb(firstArg: unknown): string {
   const raw =
@@ -38,8 +106,8 @@ export function isPostgresConfigured(): boolean {
   return hasPostgresEnvConfig();
 }
 
-export function isUsingAiStudioStore(): boolean {
-  return isAiStudioMode() && !isPostgresConfigured();
+export function isUsingMemoryStore(): boolean {
+  return isLocalMode() && !isPostgresConfigured();
 }
 
 function buildDirectPoolConfig(): PoolConfig {
@@ -172,22 +240,24 @@ export const pool: Pool = new Proxy({} as Pool, {
       return async (...args: unknown[]) => {
         const startedAt = Date.now();
         const verb = extractSqlVerb(args[0]);
-        const backend = isUsingAiStudioStore() ? "aistudio" : "postgres";
+        const backend = isUsingMemoryStore() ? "memory" : "postgres";
         try {
           let result: unknown;
-          if (backend === "aistudio") {
+          if (backend === "memory") {
             const first = args[0];
             if (typeof first === "string") {
-              result = await executeAiStudioQuery(first, Array.isArray(args[1]) ? args[1] : []);
+              result = await executeMemoryQuery(first, Array.isArray(args[1]) ? args[1] : []);
             } else if (first && typeof first === "object" && "text" in first) {
               const cfg = first as { text: string; values?: unknown[] };
-              result = await executeAiStudioQuery(cfg.text, cfg.values ?? []);
+              result = await executeMemoryQuery(cfg.text, cfg.values ?? []);
             } else {
-              result = await executeAiStudioQuery("");
+              result = await executeMemoryQuery("");
             }
           } else {
-            const instance = await getPoolAsync();
-            result = await (instance.query as (...a: unknown[]) => Promise<unknown>)(...args);
+            result = await withColdWakeRetry(async () => {
+              const instance = await getPoolAsync();
+              return await (instance.query as (...a: unknown[]) => Promise<unknown>)(...args);
+            });
           }
           const duration_ms = Math.max(0, Date.now() - startedAt);
           if (duration_ms >= SLOW_QUERY_WARN_MS) {
@@ -209,11 +279,13 @@ export const pool: Pool = new Proxy({} as Pool, {
     }
     if (prop === "connect") {
       return async (...args: unknown[]) => {
-        if (isUsingAiStudioStore()) {
-          return createAiStudioPoolClient();
+        if (isUsingMemoryStore()) {
+          return createMemoryPoolClient();
         }
-        const instance = await getPoolAsync();
-        return (instance.connect as (...a: unknown[]) => unknown)(...args);
+        return withColdWakeRetry(async () => {
+          const instance = await getPoolAsync();
+          return await (instance.connect as (...a: unknown[]) => Promise<unknown>)(...args);
+        });
       };
     }
     if (prop === "end") {
@@ -245,8 +317,8 @@ export const pool: Pool = new Proxy({} as Pool, {
 });
 
 export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
-  if (isUsingAiStudioStore()) {
-    const client = createAiStudioPoolClient();
+  if (isUsingMemoryStore()) {
+    const client = createMemoryPoolClient();
     return fn(client);
   }
   const client = await (await getPoolAsync()).connect();

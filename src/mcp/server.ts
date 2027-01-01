@@ -279,14 +279,22 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
           type: "object",
           additionalProperties: false,
           properties: {
-            shim: { type: "string" },
+            shim: { type: "string", description: "Shim name (or use plugin alias)." },
+            plugin: { type: "string", description: "Alias for shim name (e.g. 'adk_optimize', 'dspy_compile')." },
             version: { type: "string" },
-            task: { type: "string" },
-            inputs: { type: "object" },
+            task: { type: "string", description: "Task name (defaults to 'run_script' when plugin is used)." },
+            inputs: { type: "object", description: "Task input object." },
+            payload: { type: "object", description: "Alias for inputs." },
             ai_mode: { type: "string", enum: ["api", "custom_ai"], default: "custom_ai", description: "Defaults to custom_ai when supported. Choose api only when the user requests the shim's native provider." },
             namespace: { type: "string" },
+            routing: {
+              type: "object",
+              description: "Optional hybrid routing: forward bulk/rollout calls to external_rollout_model while bouncing chat_bot calls to MCP.",
+              properties: {
+                external_rollout_model: { type: "string" },
+              },
+            },
           },
-          required: ["shim", "task", "inputs"],
         },
       },
     },
@@ -1371,12 +1379,30 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
     const config = args.config && typeof args.config === "object" && !Array.isArray(args.config)
       ? args.config as Record<string, unknown>
       : {};
-    const shimName = typeof config.shim === "string" ? config.shim.trim() : "";
-    const taskName = typeof config.task === "string" ? config.task.trim() : "";
+    const shimName =
+      typeof config.shim === "string" && config.shim.trim()
+        ? config.shim.trim()
+        : typeof config.plugin === "string"
+          ? config.plugin.trim()
+          : "";
+    const taskName =
+      typeof config.task === "string" && config.task.trim()
+        ? config.task.trim()
+        : typeof config.plugin === "string"
+          ? "run_script"
+          : "";
     const requestedAiMode = config.ai_mode === "custom_ai" ? "custom_ai" : config.ai_mode === "api" ? "api" : null;
-    const inputs = config.inputs && typeof config.inputs === "object" && !Array.isArray(config.inputs)
-      ? config.inputs as Record<string, unknown>
-      : {};
+    const rawInputsObj =
+      config.inputs && typeof config.inputs === "object" && !Array.isArray(config.inputs)
+        ? (config.inputs as Record<string, unknown>)
+        : config.payload && typeof config.payload === "object" && !Array.isArray(config.payload)
+          ? (config.payload as Record<string, unknown>)
+          : {};
+    const inputs = rawInputsObj;
+    const routing =
+      config.routing && typeof config.routing === "object" && !Array.isArray(config.routing)
+        ? (config.routing as { external_rollout_model?: string })
+        : undefined;
     if (!shimName || !taskName) {
       return toolErr("config.shim and config.task are required.", "INVALID_INPUT");
     }
@@ -1443,18 +1469,48 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
     const namespace = typeof config.namespace === "string" && config.namespace.trim() ? config.namespace.trim() : "demo";
     const requestId = `req_${ulid()}`;
     const inputItems = asInlineInputs(inputs);
-    const processed = await processEnvelope({
+    const STEP_RUN_BUDGET_MS = 42_000;
+    const execPromise = processEnvelope({
       tenantId,
       clientId: ctx.clientId,
       jobIdOverride: jobId,
       aiMode: "custom_ai",
       aiRunId: newRunId,
+      routing,
       envelope: {
         protocol_version: "1.0", message_type: "request", request_id: requestId,
         idempotency_key: crypto.randomUUID(), operation: "submit_job", namespace,
         payload: { shim: shimName, version: shim.version, task: taskName, inputs: inputItems },
       },
     });
+    const budgetMarker = Symbol("step_run_budget");
+    let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+    const winner = await Promise.race([
+      execPromise,
+      new Promise<typeof budgetMarker>((resolve) => {
+        budgetTimer = setTimeout(() => resolve(budgetMarker), STEP_RUN_BUDGET_MS);
+        budgetTimer.unref?.();
+      }),
+    ]);
+    if (budgetTimer) clearTimeout(budgetTimer);
+    if (winner === budgetMarker) {
+      await createIocRun({
+        runId: newRunId, tenantId, clientId: ctx.clientId, jobId, shimName,
+        shimVersionId: shim.shim_version_id, taskName, namespace, aiMode: "custom_ai",
+        input: { version: shim.version, inputs, routing }, status: "RUNNING",
+        stepToken: null, ticket: null, response: { run_id: newRunId, job_id: jobId, status: "RUNNING" },
+      });
+      void execPromise.then(async (doneProcessed) => {
+        const dJob = doneProcessed.responseBody.job && typeof doneProcessed.responseBody.job === "object" ? doneProcessed.responseBody.job as Record<string, unknown> : {};
+        const dTicket = dJob.ticket && typeof dJob.ticket === "object" ? dJob.ticket as Record<string, unknown> : null;
+        const dToken = dTicket ? `tok_${ulid()}` : null;
+        const dResp = iocResponseFromEnvelope({ runId: newRunId, jobId, processed: doneProcessed, stepToken: dToken });
+        const dStatus = dTicket ? "WAITING_AI" : doneProcessed.httpStatus >= 400 || dJob.state === "failed" ? "FAILED" : "DONE";
+        await updateIocRun({ runId: newRunId, tenantId, status: dStatus, stepToken: dToken, ticket: dTicket, response: dResp });
+      }).catch(() => {});
+      return toolOk({ run_id: newRunId, job_id: jobId, status: "RUNNING", poll_after_sec: 5 });
+    }
+    const processed = winner;
     const rawJob = processed.responseBody.job && typeof processed.responseBody.job === "object" ? processed.responseBody.job as Record<string, unknown> : {};
     if (typeof rawJob.job_id !== "string") {
       const message = typeof processed.responseBody.error === "string"
@@ -1468,7 +1524,7 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
     await createIocRun({
       runId: newRunId, tenantId, clientId: ctx.clientId, jobId, shimName,
       shimVersionId: shim.shim_version_id, taskName, namespace, aiMode: "custom_ai",
-      input: { version: shim.version, inputs }, status: ticket ? "WAITING_AI" : processed.httpStatus >= 400 ? "FAILED" : "DONE",
+      input: { version: shim.version, inputs, routing }, status: ticket ? "WAITING_AI" : processed.httpStatus >= 400 ? "FAILED" : "DONE",
       stepToken, ticket, response,
     });
     if (ticket) await appendIocDelta(newRunId, stepToken, "ticket_issued", { ticket_id: ticket.ticket_id, model_hint: ticket.model_hint });
@@ -1477,12 +1533,35 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
   }
 
   const stepToken = typeof args.step_token === "string" ? args.step_token.trim() : "";
-  const output = typeof args.output === "string" ? args.output : "";
-  if (!stepToken || typeof args.output !== "string") return toolErr("run_id, step_token, and string output are required to resume a custom_ai run.", "INVALID_INPUT");
-  if (output.length > 100_000) return toolErr("AI completion exceeds the 100,000 character limit.", "INVALID_INPUT");
+  const hasOutput = typeof args.output === "string";
+  const output = hasOutput ? (args.output as string) : "";
   const loaded = await getIocRun(runId, tenantId);
   if (!loaded) return toolErr(`Unknown IoC run '${runId}'.`, "NOT_FOUND");
   if (loaded.client_id !== ctx.clientId) return toolErr(`IoC run '${runId}' belongs to another client.`, "FORBIDDEN");
+
+  // Support RUNNING status polling via step_run({ run_id }) without step_token/output
+  if (!stepToken && !hasOutput) {
+    if (loaded.status === "RUNNING") {
+      return toolOk({ run_id: runId, job_id: loaded.job_id, status: "RUNNING", poll_after_sec: 5 });
+    }
+    if (loaded.status === "WAITING_AI" && loaded.response_json) {
+      return await toolOkWithPayloadMedia(loaded.response_json, tenantId, ctx.origin);
+    }
+    return await toolOkWithPayloadMedia(
+      loaded.response_json ?? { run_id: runId, job_id: loaded.job_id, status: loaded.status },
+      tenantId,
+      ctx.origin,
+    );
+  }
+
+  if (!stepToken || !hasOutput) {
+    await appendIocDelta(runId, stepToken || null, "validation_fail", { reason: "missing_step_token_or_output" }).catch(() => {});
+    return toolErr("run_id, step_token, and string output are required to resume a custom_ai run.", "INVALID_INPUT");
+  }
+  if (output.length > 100_000) {
+    await appendIocDelta(runId, stepToken, "validation_fail", { reason: "output_too_large", chars: output.length }).catch(() => {});
+    return toolErr("AI completion exceeds the 100,000 character limit.", "INVALID_INPUT");
+  }
   const meta = await resolveShimMetaForPace(tenantId, loaded.shim_name);
   const authzCtx = await resolveRequestAuthz(ctx);
   const authz = authorizeMcpShimCall({
@@ -1508,6 +1587,26 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
     return toolErr("step_token is stale or does not match the active ticket.", "STALE_STEP_TOKEN");
   }
 
+  let normalizedOutput = output;
+  if (!resumeAfterInterruptedStep && loaded.ticket_json?.required_format === "json") {
+    const trimmed = output.trim();
+    const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    const candidate = fenceMatch ? (fenceMatch[1] ?? "").trim() : trimmed;
+    try {
+      JSON.parse(candidate);
+      normalizedOutput = candidate;
+    } catch {
+      await appendIocDelta(runId, stepToken, "validation_fail", {
+        reason: "invalid_json_output",
+        chars: output.length,
+      }).catch(() => {});
+      return toolErr(
+        `Active ticket requires valid JSON. Re-call step_run with run_id '${runId}', the same step_token '${stepToken}', and a valid JSON string in output.`,
+        "VALIDATION_FAILED",
+      );
+    }
+  }
+
   let accepted;
   try {
     if (resumeAfterInterruptedStep) {
@@ -1515,7 +1614,7 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
       if (!claim.claimed) return toolOk({ run_id: runId, job_id: loaded.job_id, status: "RUNNING", poll_after_sec: 2 });
       accepted = { run: loaded, answers: loaded.answers_json, processedTokens: loaded.processed_tokens, replay: false };
     } else {
-      accepted = await submitIocAnswer({ runId, tenantId, clientId: ctx.clientId, stepToken, output });
+      accepted = await submitIocAnswer({ runId, tenantId, clientId: ctx.clientId, stepToken, output: normalizedOutput });
     }
   } catch (error) {
     const code = error instanceof Error ? error.message : "IOC_STEP_ERROR";
@@ -1526,9 +1625,11 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
   }
 
   const requestId = `req_${ulid()}`;
-  const processed = await processEnvelope({
+  const RESUME_BUDGET_MS = 42_000;
+  const resumePromise = processEnvelope({
     tenantId, clientId: ctx.clientId, jobIdOverride: loaded.job_id,
     aiMode: "custom_ai", aiAnswers: accepted.answers, aiRunId: runId,
+    routing: (loaded.input_json.routing as { external_rollout_model?: string } | undefined),
     envelope: {
       protocol_version: "1.0", message_type: "request", request_id: requestId,
       idempotency_key: crypto.randomUUID(), operation: "submit_job", namespace: loaded.namespace,
@@ -1540,6 +1641,31 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
       },
     },
   });
+  const resumeBudgetMarker = Symbol("resume_budget");
+  let resumeTimer: ReturnType<typeof setTimeout> | undefined;
+  const resumeWinner = await Promise.race([
+    resumePromise,
+    new Promise<typeof resumeBudgetMarker>((resolve) => {
+      resumeTimer = setTimeout(() => resolve(resumeBudgetMarker), RESUME_BUDGET_MS);
+      resumeTimer.unref?.();
+    }),
+  ]);
+  if (resumeTimer) clearTimeout(resumeTimer);
+  if (resumeWinner === resumeBudgetMarker) {
+    void resumePromise.then(async (doneProcessed) => {
+      const dJob = doneProcessed.responseBody.job && typeof doneProcessed.responseBody.job === "object" ? doneProcessed.responseBody.job as Record<string, unknown> : {};
+      const dTicket = dJob.ticket && typeof dJob.ticket === "object" ? dJob.ticket as Record<string, unknown> : null;
+      const dToken = dTicket ? `tok_${ulid()}` : null;
+      const dResp = iocResponseFromEnvelope({ runId, jobId: loaded.job_id, processed: doneProcessed, stepToken: dToken });
+      const dStatus = dTicket ? "WAITING_AI" : doneProcessed.httpStatus >= 400 || dJob.state === "failed" ? "FAILED" : "DONE";
+      await updateIocRun({
+        runId, tenantId, status: dStatus, stepToken: dToken, answers: accepted.answers,
+        processedTokens: accepted.processedTokens, ticket: dTicket, response: dResp,
+      });
+    }).catch(() => {});
+    return toolOk({ run_id: runId, job_id: loaded.job_id, status: "RUNNING", poll_after_sec: 5 });
+  }
+  const processed = resumeWinner;
   const rawJob = processed.responseBody.job && typeof processed.responseBody.job === "object" ? processed.responseBody.job as Record<string, unknown> : {};
   const ticket = rawJob.ticket && typeof rawJob.ticket === "object" ? rawJob.ticket as Record<string, unknown> : null;
   const nextToken = ticket ? `tok_${ulid()}` : null;
@@ -2326,13 +2452,14 @@ async function handleTryShimDraft(
   });
   if (!admin.ok) return admin.err;
   const sourceCode = typeof args.source_code === "string" ? args.source_code : "";
-  const entrypoint = typeof args.entrypoint === "string" && args.entrypoint.trim() ? args.entrypoint.trim() : "index.mjs";
+  const defaultEntry = manifestObj.runtime === "python_venv" ? "main.py" : "index.mjs";
+  const entrypoint = typeof args.entrypoint === "string" && args.entrypoint.trim() ? args.entrypoint.trim() : defaultEntry;
   if (!manifestObj) {
     return toolErr("Argument 'manifest' (object) is required.", "INVALID_INPUT");
   }
   if (!isValidEntrypointFilename(entrypoint)) {
     return toolErr(
-      "Argument 'entrypoint' must be a plain .mjs or .js filename (e.g. 'index.mjs').",
+      "Argument 'entrypoint' must be a plain .mjs, .js, or .py filename (e.g. 'index.mjs' or 'main.py').",
       "INVALID_INPUT",
     );
   }
@@ -2557,14 +2684,15 @@ async function handlePublishShim(
   }
 
   const shimVersionId = `${String(parsed.data.manifest.name)}@${String(parsed.data.manifest.version)}`;
-  const existing = (await loadInstalledShims({ includeUnpublished: true })).find(
-    (s) => s.shim_version_id === shimVersionId,
-  );
+  const installedShims = await loadInstalledShims({ includeUnpublished: true });
+  const existing =
+    installedShims.find((s) => s.shim_version_id === shimVersionId) ??
+    installedShims.find((s) => s.shim_name === String(parsed.data.manifest.name));
 
   if (existing) {
     const updated = await updateShimVersion({
       tenantId,
-      shimVersionId,
+      shimVersionId: existing.shim_version_id,
       manifest: parsed.data.manifest as Record<string, unknown>,
       entrypoint: parsed.data.entrypoint,
       sourceCode: parsed.data.source_code || undefined,
@@ -2576,7 +2704,10 @@ async function handlePublishShim(
       ok: true,
       mode: "updated",
       shim_version_id: updated.shim_version_id,
+      version: updated.version,
       revision: updated.revision,
+      category: updated.category,
+      category_label: updated.category_label,
       change_detected: updated.change_detected,
       diff_summary: updated.diff.summary,
       readiness: updated.readiness,
@@ -2599,7 +2730,10 @@ async function handlePublishShim(
     ok: true,
     mode: "created",
     shim_version_id: saved.shim_version_id,
+    version: saved.version,
     revision: saved.revision,
+    category: saved.category,
+    category_label: saved.category_label,
     change_detected: saved.change_detected,
     diff_summary: saved.diff.summary,
     readiness: saved.readiness,

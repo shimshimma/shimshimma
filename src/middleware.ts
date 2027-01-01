@@ -1,5 +1,4 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { isAiStudioMode } from "@/core/app-config";
 
 const AMPLIFY_CSP_HEADER = [
   "default-src 'self'",
@@ -15,26 +14,11 @@ const AMPLIFY_CSP_HEADER = [
   "frame-ancestors 'self'",
 ].join("; ");
 
-const AISTUDIO_CSP_HEADER = [
-  "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.gstatic.com",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https://*.googleusercontent.com https://*.s3.amazonaws.com https://*.s3.*.amazonaws.com",
-  "media-src 'self' blob: https://*.s3.amazonaws.com https://*.s3.*.amazonaws.com",
-  "font-src 'self' data:",
-  "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com",
-  "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com",
-].join("; ");
-
 function applySecurityHeaders(response: NextResponse, request: NextRequest): NextResponse {
   const pathname = request.nextUrl.pathname;
-  const aiStudio = isAiStudioMode();
   response.headers.set(
     "Content-Security-Policy",
-    aiStudio ? AISTUDIO_CSP_HEADER : AMPLIFY_CSP_HEADER,
+    AMPLIFY_CSP_HEADER,
   );
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -43,7 +27,7 @@ function applySecurityHeaders(response: NextResponse, request: NextRequest): Nex
   if (request.nextUrl.protocol === "https:" || forwardedProto === "https") {
     response.headers.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains");
   }
-  if (!aiStudio) {
+  if (true) {
     response.headers.set("X-Frame-Options", "SAMEORIGIN");
   }
   if (pathname.startsWith("/vendor/three/")) {

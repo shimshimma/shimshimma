@@ -1,8 +1,0 @@
-{
-  "name": "shim shimma",
-  "description": "Minimal Shim Lab preview for building, running, and downloading v2.0 amplify_js shims (shims/<slug>/shim.json + index.mjs) with AI Studio Build. Set SHIMSHIMMA_LAB_MODE=false to run the full Studio server.",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
-}

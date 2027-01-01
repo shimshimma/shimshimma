@@ -1,12 +1,15 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   deleteOAuthClientAction,
   deleteOAuthPrincipalAction,
   updateClientRoleAction,
   updateOAuthClientAction,
+  deleteAppSecretAction,
+  listAppSecretsAction,
+  setAppSecretAction,
   updateOAuthSettingsAction,
   upsertOAuthPrincipalAction,
   type ActionResult,
@@ -28,6 +31,7 @@ import {
 } from "@/mcp/policy";
 import type { ClientSummary } from "@/core/runs-summary";
 import type { InstalledShim } from "@/runtime/store";
+import { MANAGED_SECRET_DEFINITIONS, type AppSecretStatus } from "@/core/secrets-catalog";
 import {
   INITIAL_CONNECTION_ORIGINS,
   formatFriendlyTime,
@@ -40,7 +44,6 @@ import type {
   HealthCheckItem,
   RuntimeSystemInfo,
 } from "@/core/workspace-status";
-import { useFirebaseWorkspace } from "@/aistudio/firebase-context";
 import type { SettingsSectionId } from "./StudioShell";
 import { notifyStudioRefresh } from "./useStudioSync";
 
@@ -85,14 +88,12 @@ export default function SettingsWorkspace({
   oauthSettings,
   activeSection,
   onChangeSection,
-  onSyncFirestore,
-  onRestoreFirestore,
   onRequestSignIn,
 }: {
   canEdit: boolean;
   canSignIn: boolean;
   runtimeMode: RuntimeMode;
-  storageBackend: "firestore_aistudio" | "postgres";
+  storageBackend: "memory" | "postgres";
   oauthEnabled: boolean;
   oauthOpenAccess: boolean;
   authProtected: boolean;
@@ -112,12 +113,9 @@ export default function SettingsWorkspace({
   oauthSettings: OAuthSettingsRule | null;
   activeSection: SettingsSectionId;
   onChangeSection: (next: SettingsSectionId) => void;
-  onSyncFirestore: () => Promise<void>;
-  onRestoreFirestore: () => Promise<void>;
   onRequestSignIn?: () => void;
 }) {
   const router = useRouter();
-  const firebase = useFirebaseWorkspace();
   const [banner, setBanner] = useState<ActionResult | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [logLevelFilter, setLogLevelFilter] = useState<"all" | LogLevel>("all");
@@ -151,6 +149,7 @@ export default function SettingsWorkspace({
     if (canEdit) {
       items.push({ id: "oauth", label: "OAuth" });
       items.push({ id: "access", label: "Access" });
+      items.push({ id: "keys", label: "Keys" });
     }
     items.push({ id: "health", label: "Health" });
     items.push({ id: "general", label: "General" });
@@ -160,6 +159,25 @@ export default function SettingsWorkspace({
   const effectiveSection: SettingsSectionId = sections.some((s) => s.id === activeSection)
     ? activeSection
     : (sections[0]?.id ?? "connections");
+
+  const [secretStatuses, setSecretStatuses] = useState<AppSecretStatus[]>([]);
+  const [secretDrafts, setSecretDrafts] = useState<Record<string, string>>({});
+  const [customSecretName, setCustomSecretName] = useState("");
+  const [customSecretValue, setCustomSecretValue] = useState("");
+
+  useEffect(() => {
+    if (!canEdit || effectiveSection !== "keys") return;
+    let cancelled = false;
+    void listAppSecretsAction().then((res) => {
+      if (!cancelled && res.ok && res.statuses) {
+        setSecretStatuses(res.statuses);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [canEdit, effectiveSection]);
+
 
   const runAction = (fn: () => Promise<ActionResult>) => {
     setBanner(null);
@@ -283,6 +301,214 @@ export default function SettingsWorkspace({
         >
           {banner.message}
         </div>
+      )}
+
+      
+      {effectiveSection === "keys" && canEdit && (
+        <section className="cs-composer cs-stack-md" aria-label="Write-only encrypted API keys">
+          <div className="cs-settings-row">
+            <div>
+              <h2 className="cs-heading">Secure Keys (Write-Only)</h2>
+              <p className="cs-meta">
+                Admin-only encrypted database storage (AES-256-GCM). Saved values can be replaced or cleared, never viewed.
+              </p>
+            </div>
+          </div>
+
+          <div className="cs-stack-sm">
+            {MANAGED_SECRET_DEFINITIONS.map((def) => {
+              const st = secretStatuses.find((s) => s.name === def.name);
+              const draft = secretDrafts[def.name] ?? "";
+              return (
+                <div key={def.name} className="cs-settings-row">
+                  <div className="cs-stack-xs" style={{ flex: 1 }}>
+                    <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                      <strong>{def.label}</strong>
+                      <code>{def.name}</code>
+                      <span className="cs-badge">
+                        {st?.source === "database"
+                          ? "Saved in DB (write-only)"
+                          : st?.source === "env"
+                            ? "Set in Env"
+                            : "Not set"}
+                      </span>
+                    </div>
+                    <span className="cs-meta">{def.description}</span>
+                    <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                      <input
+                        type="password"
+                        autoComplete="new-password"
+                        className="cs-input"
+                        placeholder={st?.configured ? "Enter new value to rotate..." : "Paste secret value..."}
+                        value={draft}
+                        onChange={(e) =>
+                          setSecretDrafts((prev) => ({ ...prev, [def.name]: e.target.value }))
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="cs-btn cs-btn-primary"
+                        disabled={isPending || !draft.trim()}
+                        onClick={() =>
+                          runAction(async () => {
+                            const res = await setAppSecretAction({ name: def.name, value: draft });
+                            if (res.ok) {
+                              if (res.statuses) setSecretStatuses(res.statuses);
+                              setSecretDrafts((prev) => ({ ...prev, [def.name]: "" }));
+                            }
+                            return res;
+                          })
+                        }
+                      >
+                        {st?.source === "database" ? "Replace" : "Save"}
+                      </button>
+                      {st?.source === "database" && (
+                        <button
+                          type="button"
+                          className="cs-btn"
+                          disabled={isPending}
+                          onClick={() =>
+                            runAction(async () => {
+                              const res = await deleteAppSecretAction({ name: def.name });
+                              if (res.ok && res.statuses) setSecretStatuses(res.statuses);
+                              return res;
+                            })
+                          }
+                        >
+                          Clear DB Key
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {secretStatuses.filter(
+            (st) => !MANAGED_SECRET_DEFINITIONS.some((def) => def.name === st.name),
+          ).length > 0 && (
+            <div className="cs-stack-sm">
+              <strong>Custom Saved Keys</strong>
+              {secretStatuses
+                .filter((st) => !MANAGED_SECRET_DEFINITIONS.some((def) => def.name === st.name))
+                .map((st) => {
+                  const draft = secretDrafts[st.name] ?? "";
+                  return (
+                    <div key={st.name} className="cs-settings-row">
+                      <div className="cs-stack-xs" style={{ flex: 1 }}>
+                        <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                          <code>{st.name}</code>
+                          <span className="cs-badge">
+                            {st.source === "database"
+                              ? "Saved in DB (write-only)"
+                              : st.source === "env"
+                                ? "Set in Env"
+                                : "Not set"}
+                          </span>
+                          {st.updated_at && (
+                            <span className="cs-meta">Updated {formatFriendlyTime(st.updated_at)}</span>
+                          )}
+                        </div>
+                        <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            className="cs-input"
+                            placeholder="Enter new value to rotate..."
+                            value={draft}
+                            onChange={(e) =>
+                              setSecretDrafts((prev) => ({ ...prev, [st.name]: e.target.value }))
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="cs-btn cs-btn-primary"
+                            disabled={isPending || !draft.trim()}
+                            onClick={() =>
+                              runAction(async () => {
+                                const res = await setAppSecretAction({ name: st.name, value: draft });
+                                if (res.ok) {
+                                  if (res.statuses) setSecretStatuses(res.statuses);
+                                  setSecretDrafts((prev) => ({ ...prev, [st.name]: "" }));
+                                }
+                                return res;
+                              })
+                            }
+                          >
+                            Replace
+                          </button>
+                          {st.source === "database" && (
+                            <button
+                              type="button"
+                              className="cs-btn"
+                              disabled={isPending}
+                              onClick={() =>
+                                runAction(async () => {
+                                  const res = await deleteAppSecretAction({ name: st.name });
+                                  if (res.ok && res.statuses) setSecretStatuses(res.statuses);
+                                  return res;
+                                })
+                              }
+                            >
+                              Clear DB Key
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          )}
+
+          <div className="cs-settings-row">
+            <div className="cs-stack-xs" style={{ flex: 1 }}>
+              <strong>Add Custom Shim Key</strong>
+              <span className="cs-meta">
+                Store any UPPER_SNAKE_CASE key declared in a custom JS or Python shim manifest.
+              </span>
+              <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                <input
+                  type="text"
+                  className="cs-input"
+                  placeholder="MY_CUSTOM_API_KEY"
+                  value={customSecretName}
+                  onChange={(e) => setCustomSecretName(e.target.value.toUpperCase())}
+                />
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  className="cs-input"
+                  placeholder="Secret value (write-only)"
+                  value={customSecretValue}
+                  onChange={(e) => setCustomSecretValue(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="cs-btn cs-btn-primary"
+                  disabled={isPending || !customSecretName.trim() || !customSecretValue.trim()}
+                  onClick={() =>
+                    runAction(async () => {
+                      const res = await setAppSecretAction({
+                        name: customSecretName,
+                        value: customSecretValue,
+                      });
+                      if (res.ok) {
+                        if (res.statuses) setSecretStatuses(res.statuses);
+                        setCustomSecretName("");
+                        setCustomSecretValue("");
+                      }
+                      return res;
+                    })
+                  }
+                >
+                  Save Key
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
       )}
 
       {effectiveSection === "amplify" && canEdit && adminCloudConsole && (
@@ -868,7 +1094,7 @@ export default function SettingsWorkspace({
               <div className="cs-settings-title">Runtime</div>
               <div className="cs-meta">
                 <code>{runtimeMode}</code> ·{" "}
-                <code>{storageBackend === "firestore_aistudio" ? "Firestore" : "Postgres"}</code>
+                <code>{storageBackend === "memory" ? "Memory (local)" : "Postgres"}</code>
               </div>
             </div>
             <span className="cs-pill cs-pill-soft">
@@ -887,48 +1113,6 @@ export default function SettingsWorkspace({
             </div>
           )}
 
-          {runtimeMode === "aistudio" && firebase.configured && (
-            <div className="cs-settings-row">
-              <div>
-                <div className="cs-settings-title">Cloud sync</div>
-                <div className="cs-meta">
-                  {firebase.user
-                    ? firebase.user.email ?? "Signed in"
-                    : "Not signed in"}
-                </div>
-              </div>
-              <div className="cs-inline-actions">
-                {firebase.user ? (
-                  <>
-                    <button
-                      type="button"
-                      className="cs-btn"
-                      disabled={isPending}
-                      onClick={() => void onSyncFirestore()}
-                    >
-                      Save
-                    </button>
-                    <button
-                      type="button"
-                      className="cs-btn"
-                      disabled={isPending}
-                      onClick={() => void onRestoreFirestore()}
-                    >
-                      Restore
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="cs-btn cs-btn-primary"
-                    onClick={() => void firebase.signInWithGoogle()}
-                  >
-                    Sync with Google
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
         </section>
       )}
     </div>

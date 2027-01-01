@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { executeAiStudioQuery, resetAiStudioStateForTests } from "@/aistudio/store";
+import { executeMemoryQuery, resetMemoryStoreForTests } from "@/aws/memory-store";
 import { extensionForContentType } from "@/aws/s3";
 import { precheckJsShimSource } from "@/runtime/js-runner";
 import { handleMcpJsonRpcMessage } from "@/mcp/server";
@@ -73,16 +73,16 @@ describe("claymation shim manifest, sandbox, and metadata", () => {
   });
 });
 
-describe("claymation shim end-to-end via MCP in AI Studio mode", () => {
+describe("claymation shim end-to-end via MCP in local mode", () => {
   let prevMode: string | undefined;
   let prevOpenRouterKey: string | undefined;
 
   beforeEach(() => {
     prevMode = process.env.SHIMSHIMMA_MODE;
     prevOpenRouterKey = process.env.OPENROUTER_API_KEY;
-    process.env.SHIMSHIMMA_MODE = "aistudio";
+    process.env.SHIMSHIMMA_MODE = "local";
     delete process.env.OPENROUTER_API_KEY;
-    resetAiStudioStateForTests();
+    resetMemoryStoreForTests();
   });
 
   afterEach(() => {
@@ -90,7 +90,7 @@ describe("claymation shim end-to-end via MCP in AI Studio mode", () => {
     else process.env.SHIMSHIMMA_MODE = prevMode;
     if (prevOpenRouterKey === undefined) delete process.env.OPENROUTER_API_KEY;
     else process.env.OPENROUTER_API_KEY = prevOpenRouterKey;
-    resetAiStudioStateForTests();
+    resetMemoryStoreForTests();
   });
 
   it("completes get_shim_format -> try_shim_draft -> publish_shim -> upload_file -> submit_task -> get_result", async () => {
@@ -312,7 +312,7 @@ describe("claymation shim end-to-end via MCP in AI Studio mode", () => {
     // Verify XSS-safe escaping in persisted HTML viewer
     const htmlArt = artifacts.find((a) => a.mime_type === "text/html");
     assert.ok(htmlArt?.artifact_id);
-    const blobRes = await executeAiStudioQuery<{ data_base64: string | null }>(
+    const blobRes = await executeMemoryQuery<{ data_base64: string | null }>(
       `SELECT a.artifact_id, a.mime_type, a.s3_backup_key, b.content_type, b.data_base64
        FROM public.artifacts a
        LEFT JOIN public.artifact_blobs b ON b.artifact_id = a.artifact_id

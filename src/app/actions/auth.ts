@@ -2,7 +2,6 @@
 
 import { revalidatePath } from "next/cache";
 import { cookies, headers } from "next/headers";
-import { isAiStudioMode } from "@/core/app-config";
 import { logInfo, logWarn } from "@/core/logger";
 import {
   checkLoginRateLimit,
@@ -26,12 +25,11 @@ export interface SignInActionResult extends ActionResult {
 }
 
 async function setOperatorSessionCookie(token: string): Promise<void> {
-  const aiStudio = isAiStudioMode();
   const cookieStore = await cookies();
   cookieStore.set(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
-    sameSite: aiStudio ? "none" : "lax",
-    secure: aiStudio || process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
     path: "/",
     maxAge: SESSION_TTL_SEC,
   });

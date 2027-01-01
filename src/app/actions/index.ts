@@ -33,6 +33,8 @@ export {
   type PlaywrightActionResult,
 } from "./playgrounds";
 export {
-  restoreFromFirestoreSnapshotAction,
-  type RestoreSnapshotInput,
-} from "./firestore";
+  deleteAppSecretAction,
+  listAppSecretsAction,
+  setAppSecretAction,
+  type SecretsActionResult,
+} from "./secrets";

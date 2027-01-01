@@ -2,7 +2,7 @@
 // Authoritative v2.0 shim format helpers, starter blueprints, and entrypoint validation
 // shared by the Remote MCP authoring tools and ZIP import/export.
 
-export const ENTRYPOINT_FILENAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\.(?:mjs|js)$/;
+export const ENTRYPOINT_FILENAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\.(?:mjs|js|py)$/;
 
 export function isValidEntrypointFilename(filename: string): boolean {
   const trimmed = filename.trim();
@@ -106,6 +106,73 @@ export async function run(input, ctx) {
 }
 `,
   },
+  {
+    id: "hello-python",
+    category: "python",
+    title: "Hello Python Venv",
+    tagline: "Isolated Python 3 virtualenv shim with optional PyPI packages and automatic IoC OpenAI proxy.",
+    entrypoint: "main.py",
+    manifest: {
+      schema_version: "2.0",
+      name: "hello-python",
+      version: "1.0.0",
+      runtime: "python_venv",
+      ai_policy: "none",
+      cost_class: "free",
+      approval_rule: "auto",
+      description: "Analyzes text inside an isolated Python virtualenv.",
+      readiness: {
+        strategy: "python_ready_hook",
+        notes: "Runs ready(ctx) inside a cached uv or python3 -m venv environment.",
+      },
+      packages: [],
+      network: [],
+      secrets: [],
+      tasks: [
+        {
+          name: "analyze",
+          ai_modes: ["api", "custom_ai"],
+          description: "Returns word/character statistics using Python.",
+          when_to_use: "Use as a starter smoke test for custom python_venv shims.",
+          example_inputs: [{ name: "text", mode: "inline", value: "hello python" }],
+          input_schema: {
+            type: "object",
+            properties: { text: { type: "string", description: "Text to analyze." } },
+            required: ["text"],
+          },
+          output_schema: { type: "object" },
+        },
+      ],
+    },
+    sourceCode: `import platform
+
+def ready(ctx):
+    ctx["logger"].info("Checking Python shim runtime", {"python": platform.python_version()})
+    return {
+        "ready": True,
+        "summary": f"hello-python ready on Python {platform.python_version()}",
+        "checks": [{"name": "python_runtime", "ok": True, "detail": platform.python_version()}],
+    }
+
+def run(input_data, ctx):
+    params = input_data.get("params", {}) if isinstance(input_data, dict) else {}
+    text = str(params.get("text", "")).strip()
+    if not text:
+        return {"status": "failed", "summary": "Missing required 'text' parameter.", "outputs": []}
+    words = text.split()
+    return {
+        "status": "succeeded",
+        "summary": f"Analyzed {len(words)} word(s) in Python",
+        "outputs": [
+            {
+                "name": "result.json",
+                "mime_type": "application/json",
+                "inline_value": {"upper": text.upper(), "word_count": len(words), "char_count": len(text)},
+            }
+        ],
+    }
+`,
+  },
 ];
 
 export const SHIM_FORMAT_SPEC = {
@@ -117,7 +184,7 @@ export const SHIM_FORMAT_SPEC = {
     default: "index.mjs",
     exports: ["ready(ctx)", "run(input, ctx)"],
   },
-  runtimes: ["amplify_js", "aws_bridge", "client_shim"] as const,
+  runtimes: ["amplify_js", "python_venv", "aws_bridge", "client_shim"] as const,
   ai_policies: ["none", "hosted_api", "local_model"] as const,
   ai_modes: ["api", "custom_ai"] as const,
   cost_classes: ["free", "low", "medium", "high"] as const,

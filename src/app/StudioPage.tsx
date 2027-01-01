@@ -44,6 +44,7 @@ function parseSettingsSection(raw: string): SettingsSectionId {
     raw === "connections" ||
     raw === "oauth" ||
     raw === "access" ||
+    raw === "keys" ||
     raw === "health" ||
     raw === "general"
   ) {

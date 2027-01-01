@@ -47,7 +47,7 @@ export const CompleteDelegationPayload = z
 export const ShimReadinessSpecSchema = z
   .object({
     strategy: z
-      .enum(["js_ready_hook", "smoke_task", "secrets_check", "bridge_probe", "client_registry"])
+      .enum(["js_ready_hook", "python_ready_hook", "smoke_task", "secrets_check", "bridge_probe", "client_registry"])
       .optional(),
     smoke_task: z.string().min(1).max(80).optional(),
     smoke_params: z.record(z.unknown()).optional(),
@@ -60,14 +60,16 @@ export const UploadShimManifestSchema = z
     schema_version: z.string().min(1).max(20).optional(),
     name: z.string().min(1).max(80).regex(/^[a-z0-9][a-z0-9_/-]*$/i, "Invalid shim name"),
     version: z.string().min(1).max(40).regex(/^[0-9A-Za-z._-]+$/, "Invalid version"),
-    runtime: z.enum(["amplify_js", "aws_bridge", "client_shim"]).default("amplify_js"),
+    runtime: z.enum(["amplify_js", "python_venv", "aws_bridge", "client_shim"]).default("amplify_js"),
     ai_policy: z.enum(["none", "hosted_api", "local_model"]).default("none"),
     cost_class: z.enum(["free", "low", "medium", "high"]).default("free"),
     approval_rule: z.enum(["auto", "operator_required"]).default("auto"),
+    category: z.string().min(1).max(64).optional(),
     description: z.string().max(500).optional(),
     readiness: ShimReadinessSpecSchema.optional(),
     aws_bridge: z.record(z.unknown()).optional(),
     client_protocol: z.record(z.unknown()).optional(),
+    packages: z.array(z.string().min(1).max(120)).max(32).optional(),
     network: z.array(z.string().min(1).max(255)).max(32).default([]),
     secrets: z.array(z.string().min(1).max(64)).max(32).default([]),
     tasks: z
@@ -96,7 +98,7 @@ export const UploadShimPayload = z
       .string()
       .min(1)
       .max(68)
-      .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\.(?:mjs|js)$/, "Entrypoint must be a plain .mjs or .js filename")
+      .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\.(?:mjs|js|py)$/, "Entrypoint must be a plain .mjs, .js, or .py filename")
       .refine((v) => !v.includes(".."), "Entrypoint must not contain '..'")
       .default("index.mjs"),
     source_code: z.string().min(1).max(200_000),

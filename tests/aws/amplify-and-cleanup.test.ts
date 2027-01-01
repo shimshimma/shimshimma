@@ -11,7 +11,7 @@ import {
   getRuntimeMode,
   getStorageBackendLabel,
   hasPostgresEnvConfig,
-  isAiStudioMode,
+  isLocalMode,
   isAmplifyMode,
   isAmplifyRelayConfigured,
 } from "@/core/app-config";
@@ -62,7 +62,7 @@ describe("Amplify Gen 3 configuration & runtime parity", () => {
     assert.ok(nextConfigSrc.includes('output: "standalone"'));
     assert.ok(middlewareSrc.includes("AMPLIFY_CSP_HEADER"));
     assert.ok(middlewareSrc.includes("AISTUDIO_CSP_HEADER"));
-    assert.ok(middlewareSrc.includes("isAiStudioMode"));
+    assert.ok(middlewareSrc.includes("isLocalMode"));
   });
 
   it("defaults to Amplify mode with fail-closed auth and Managed Postgres storage", () => {
@@ -85,7 +85,7 @@ describe("Amplify Gen 3 configuration & runtime parity", () => {
       () => {
         assert.equal(getRuntimeMode(), "amplify");
         assert.equal(isAmplifyMode(), true);
-        assert.equal(isAiStudioMode(), false);
+        assert.equal(isLocalMode(), false);
         assert.equal(isAmplifyRelayConfigured(), true);
         assert.equal(hasPostgresEnvConfig(), true);
         assert.equal(isPostgresConfigured(), true);
@@ -104,10 +104,10 @@ describe("Amplify Gen 3 configuration & runtime parity", () => {
     );
   });
 
-  it("supports DB_CONNECTION_STRING and switches cleanly between AI Studio store and Postgres", () => {
+  it("supports DB_CONNECTION_STRING and switches cleanly between local memory store and Postgres", () => {
     withEnv(
       {
-        SHIMSHIMMA_MODE: "aistudio",
+        SHIMSHIMMA_MODE: "local",
         NEXT_PUBLIC_SHIMSHIMMA_MODE: undefined,
         AMPLIFY_BACKEND_BRANCH_ARN: undefined,
         AMPLIFY_DATABASE_HOST: undefined,
@@ -121,17 +121,17 @@ describe("Amplify Gen 3 configuration & runtime parity", () => {
         COGNITO_USER_POOL_ID: undefined,
       },
       () => {
-        assert.equal(getRuntimeMode(), "aistudio");
+        assert.equal(getRuntimeMode(), "local");
         assert.equal(hasPostgresEnvConfig(), false);
         assert.equal(isUsingAiStudioStore(), true);
-        assert.equal(getStorageBackendLabel(), "firestore_aistudio");
+        assert.equal(getStorageBackendLabel(), "memory");
         assert.equal(isMcpOpenAccessEnabled(), true);
       },
     );
 
     withEnv(
       {
-        SHIMSHIMMA_MODE: "aistudio",
+        SHIMSHIMMA_MODE: "local",
         AMPLIFY_BACKEND_BRANCH_ARN: undefined,
         AMPLIFY_DATABASE_HOST: undefined,
         DATABASE_URL: undefined,
@@ -237,7 +237,7 @@ describe("Missing environment key detection & AWS/YouTube bridge helpers", () =>
 
 describe("Code cleanup, deduplication & UI contract invariants", () => {
   it("eliminates duplicated ZERO_CRED_SHIMS / allowed_redirect_origins in aistudio store and preserves Postgres empty client_profiles parity", () => {
-    const storeSrc = fs.readFileSync(path.join(process.cwd(), "src", "aistudio", "store.ts"), "utf-8");
+    const storeSrc = fs.readFileSync(path.join(process.cwd(), "src", "local", "store.ts"), "utf-8");
     assert.ok(!storeSrc.includes("const ZERO_CRED_SHIMS"), "src/aistudio/store.ts must reuse isZeroCredentialShim");
     assert.ok(storeSrc.includes("INITIAL_CONNECTION_ORIGINS"), "src/aistudio/store.ts must reuse INITIAL_CONNECTION_ORIGINS");
     assert.ok(!storeSrc.includes("const canonicalClients"), "src/aistudio/store.ts must not pre-seed fake connected assistants");
