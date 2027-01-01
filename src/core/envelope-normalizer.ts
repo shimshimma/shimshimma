@@ -69,7 +69,7 @@ function deterministicUuid(seed: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-export function buildEnvelopeRepairExample(operation = "submit_job"): Record<string, unknown> {
+export function buildEnvelopeRepairExample(_operation = "submit_job"): Record<string, unknown> {
   return {
     protocol_version: "1.0",
     message_type: "request",
@@ -78,18 +78,10 @@ export function buildEnvelopeRepairExample(operation = "submit_job"): Record<str
     operation: "submit_job",
     namespace: "demo",
     payload: {
-      shim: "delegate",
+      shim: "polly",
       version: "1.0.0",
-      task: "delegate_task",
-      inputs: [
-        { name: "target_client_id", mode: "inline", value: "muse" },
-        { name: "capability", mode: "inline", value: "skill" },
-        { name: "action_type", mode: "inline", value: "skill" },
-        { name: "target_action", mode: "inline", value: "research-brief" },
-        { name: "action_inputs", mode: "inline", value: { topic: "Example" } },
-        { name: "execution_mode", mode: "inline", value: "passthrough" },
-        { name: "prompt", mode: "inline", value: "Run your native skill 'research-brief' with topic: 'Example'." },
-      ],
+      task: "synthesize",
+      inputs: [{ name: "script", mode: "inline", value: "Example narration." }],
     },
   };
 }

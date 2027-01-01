@@ -12,7 +12,7 @@ import { POST as uploadShimPost } from "@/app/api/shims/upload/route";
 import { executeMemoryQuery, resetMemoryStoreForTests } from "@/aws/memory-store";
 
 describe("OAuth-off read-only preview, local-AI Try disable, and 3-day run cleanup", () => {
-  it("enforces read-only web UI, blocks HTTP uploads, allows artifact preview, and keeps MCP runs open", async () => {
+  it("enforces read-only web UI, blocks HTTP uploads, allows artifact preview, and requires MCP authentication", async () => {
     const prevOAuth = process.env.MCP_OAUTH_ENABLED;
     const prevReq = process.env.MCP_REQUIRE_AUTH;
     const prevBearer = process.env.MCP_BEARER_TOKEN;
@@ -28,8 +28,8 @@ describe("OAuth-off read-only preview, local-AI Try disable, and 3-day run clean
 
     try {
       // 1. MCP runs open as 'member' (not admin), 3-day demo retention active by default
-      assert.equal(isMcpAuthRequired(), false);
-      assert.equal(isMcpOpenAccessEnabled(), true);
+      assert.equal(isMcpAuthRequired(), true);
+      assert.equal(isMcpOpenAccessEnabled(), false);
       assert.equal(getUnauthenticatedMcpRole(), "member");
       assert.equal(getConfiguredRunRetentionDays(), 3);
 

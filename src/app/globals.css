@@ -3416,3 +3416,10 @@ html[data-theme="dark"] .cs-media-checker {
   font-size: 13px;
   color: var(--ink);
 }
+
+.cs-markdown-quote { margin: 0; padding-left: 12px; border-left: 3px solid var(--cs-border); color: var(--cs-muted); }
+.cs-markdown-list { margin: 0; padding-left: 20px; }
+.cs-markdown-paragraph { margin: 0; line-height: 1.55; }
+.cs-markdown-content { padding: 14px 16px; overflow: auto; max-height: 520px; }
+.cs-preview-table-wrap { overflow: auto; max-height: 480px; padding: 8px 12px; }
+.cs-preview-table { width: 100%; font-size: 0.85rem; }

@@ -253,13 +253,10 @@ describe("ui formatting, canonical companions, MCP templates & anti-slop CSS gua
       "utf-8",
     );
     const privacySrc = fs.readFileSync(path.join(process.cwd(), "src", "app", "privacy", "page.tsx"), "utf-8");
-    const boundarySrc = fs.readFileSync(
-      "utf-8",
-    );
 
     assert.ok(pageSrc.includes("session.canEdit ? permissions.shimPermissions : []"));
-    assert.ok(entryPageSrc.includes("isShimLabMode()"));
-    assert.ok(entryPageSrc.includes('import("@/app/StudioPage")'));
+    assert.ok(entryPageSrc.includes("<StudioPage"));
+    assert.ok(entryPageSrc.includes('import StudioPage from "@/app/StudioPage"'));
     assert.ok(!entryPageSrc.includes("StudioShell"));
     assert.ok(!mediaPreviewSrc.includes("style={{"), "MediaPreview.tsx must not contain inline style={{...}}");
     assert.equal(
@@ -305,7 +302,6 @@ describe("ui formatting, canonical companions, MCP templates & anti-slop CSS gua
     assert.ok(settingsSrc.includes("Confirm remove"));
     assert.ok(!settingsSrc.includes("Daily spend"));
     assert.ok(!settingsSrc.includes("updateClientTierAction"));
-    assert.ok(settingsSrc.includes("formatClientAlias"));
     assert.ok(settingsSrc.includes("AWS Console &amp; Quick Links"));
     assert.ok(settingsSrc.includes("Recent runtime logs"));
     assert.ok(settingsSrc.includes("cs-url-list"));

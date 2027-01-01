@@ -195,8 +195,6 @@ export async function loadInstalledShims(options?: {
     const m = (r.manifest_json ?? {}) as ShimManifest;
     const categoryHints = {
       category: m.category ?? null,
-      category: resolvedCategory,
-      category_label: resolvedCategoryLabel,
       description: m.description ?? null,
       ai_policy: m.ai_policy ?? r.ai_policy,
       runtime: m.runtime ?? "amplify_js",
@@ -233,6 +231,8 @@ export async function loadInstalledShims(options?: {
       last_diff: r.last_diff_json ?? {},
       modified_at: r.modified_at ? new Date(r.modified_at).toISOString() : null,
       unpublished_at: r.unpublished_at ? new Date(r.unpublished_at).toISOString() : null,
+      category: resolvedCategory,
+      category_label: resolvedCategoryLabel,
       runtime: m.runtime ?? "amplify_js",
       ai_policy: m.ai_policy ?? r.ai_policy,
       cost_class: m.cost_class ?? "free",

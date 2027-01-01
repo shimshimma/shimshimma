@@ -231,6 +231,7 @@ interface MemoryStoreState {
   oauthClients: Map<string, OAuthClientRow>;
   oauthSettings: Map<string, OAuthSettingsRow>;
   kbDocuments: Map<string, KbDocumentRow>;
+  appSecrets: Map<string, { tenant_id: string; secret_name: string; ciphertext: string; iv: string; auth_tag: string; key_version: number; updated_by: string; created_at: string; updated_at: string }>;
   iocRuns: Map<string, IocRunLocalRow>;
   iocDeltas: Map<string, Array<Record<string, unknown>>>;
 }
@@ -561,7 +562,7 @@ export async function executeMemoryQuery<T extends QueryResultRow = QueryResultR
     for (const sv of state.shimVersions.values()) {
       if (sv.tenant_id === tenantId && sv.shim_name === shimName) {
         maxRev = Math.max(maxRev, sv.revision ?? 0);
-        const revs = state.shimRevisions.get(sv.shim_version_id) ?? [];
+        const revs = state.shimRevisions.filter((r) => r.shim_version_id === sv.shim_version_id && r.tenant_id === tenantId);
         for (const r of revs) {
           maxRev = Math.max(maxRev, r.revision ?? 0);
         }
@@ -1167,6 +1168,28 @@ export async function executeMemoryQuery<T extends QueryResultRow = QueryResultR
     return makeResult([job as unknown as T], 1);
   }
 
+  if (upper.startsWith("SELECT JOB_ID, S3_BACKUP_KEY FROM PUBLIC.JOBS") && upper.includes("CREATED_AT < $2")) {
+    const tenantId = String(params[0] ?? "default");
+    const cutoffMs = new Date(String(params[1] ?? "")).getTime();
+    const rows = Array.from(state.jobs.values())
+      .filter((j) => j.tenant_id === tenantId && new Date(j.created_at).getTime() < cutoffMs)
+      .map((j) => ({ job_id: j.job_id, s3_backup_key: j.s3_backup_key }));
+    return makeResult(rows as unknown as T[]);
+  }
+
+  if (upper.startsWith("DELETE FROM PUBLIC.JOBS") && upper.includes("JOB_ID = ANY($2")) {
+    const tenantId = String(params[0] ?? "default");
+    const ids = new Set(asStringArray(params[1]));
+    let removed = 0;
+    for (const [k, j] of state.jobs.entries()) {
+      if (j.tenant_id === tenantId && ids.has(j.job_id)) {
+        state.jobs.delete(k);
+        removed += 1;
+      }
+    }
+    return makeResult([], removed);
+  }
+
   if (upper.includes("FROM PUBLIC.JOBS")) {
     if (upper.includes("WHERE PARENT_JOB_ID = $1")) {
       const parentId = String(params[0] ?? "");
@@ -1359,15 +1382,6 @@ export async function executeMemoryQuery<T extends QueryResultRow = QueryResultR
   }
 
   // ---- SCHEDULED RUN & ARTIFACT CLEANUP ----
-  if (upper.startsWith("SELECT JOB_ID, S3_BACKUP_KEY FROM PUBLIC.JOBS") && upper.includes("CREATED_AT < $2")) {
-    const tenantId = String(params[0] ?? "default");
-    const cutoffMs = new Date(String(params[1] ?? "")).getTime();
-    const rows = Array.from(state.jobs.values())
-      .filter((j) => j.tenant_id === tenantId && new Date(j.created_at).getTime() < cutoffMs)
-      .map((j) => ({ job_id: j.job_id, s3_backup_key: j.s3_backup_key }));
-    return makeResult(rows as unknown as T[]);
-  }
-
   if (upper.startsWith("SELECT ARTIFACT_ID, S3_KEY, S3_BACKUP_KEY FROM PUBLIC.ARTIFACTS") && upper.includes("SOURCE_JOB_ID = ANY($2")) {
     const tenantId = String(params[0] ?? "default");
     const jobIds = new Set(asStringArray(params[1]));
@@ -1402,19 +1416,6 @@ export async function executeMemoryQuery<T extends QueryResultRow = QueryResultR
     for (const [k, a] of state.artifacts.entries()) {
       if (a.tenant_id === tenantId && ids.has(a.artifact_id)) {
         state.artifacts.delete(k);
-        removed += 1;
-      }
-    }
-    return makeResult([], removed);
-  }
-
-  if (upper.startsWith("DELETE FROM PUBLIC.JOBS") && upper.includes("JOB_ID = ANY($2")) {
-    const tenantId = String(params[0] ?? "default");
-    const ids = new Set(asStringArray(params[1]));
-    let removed = 0;
-    for (const [k, j] of state.jobs.entries()) {
-      if (j.tenant_id === tenantId && ids.has(j.job_id)) {
-        state.jobs.delete(k);
         removed += 1;
       }
     }
@@ -1864,3 +1865,5 @@ export function createMemoryPoolClient(): PoolClient {
   };
   return client as unknown as PoolClient;
 }
+
+export const resetMemoryStoreForTests = resetMemoryStoreStateForTests;

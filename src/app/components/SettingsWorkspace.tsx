@@ -65,9 +65,7 @@ export default function SettingsWorkspace({
   adminCloudConsole,
   recentLogs = [],
   recentErrors,
-  clients,
   oauthPrincipals,
-  oauthClients,
   oauthSettings,
   activeSection,
   onChangeSection,
@@ -120,6 +118,7 @@ export default function SettingsWorkspace({
   const [newMatchValue, setNewMatchValue] = useState("");
   const [newRole, setNewRole] = useState<McpRole>("member");
   const [newCanUpload, setNewCanUpload] = useState(false);
+  const [newCanDelegate, setNewCanDelegate] = useState(false);
 
   const sections = useMemo(() => {
     const items: Array<{ id: SettingsSectionId; label: string }> = [];
@@ -812,7 +811,7 @@ export default function SettingsWorkspace({
                       matchValue: val,
                       role: newRole,
                       canUpload: newCanUpload,
-                      canDelegate: false,
+                      canDelegate: newCanDelegate,
                     }),
                   );
                 }}

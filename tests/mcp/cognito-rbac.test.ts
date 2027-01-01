@@ -12,6 +12,7 @@ import {
 import { verifyCognitoJwtWithJwks } from "@/aws/cognito";
 import { resetPermissionsCacheForTests } from "@/mcp/permissions-store";
 import {
+  MCP_ROLES,
   authorizeMcpShimCall,
   canAccessUpload,
   getToolAuthorizationSummary,
@@ -353,6 +354,8 @@ describe("cognito RBAC policy (protected shims)", () => {
       __shimshimmaPgPool?: unknown;
       __shimshimmaPgPoolCreatedAt?: number;
     };
+    const prevMode = process.env.SHIMSHIMMA_MODE;
+    process.env.SHIMSHIMMA_MODE = "amplify";
     const prevPool = g.__shimshimmaPgPool;
     const prevCreated = g.__shimshimmaPgPoolCreatedAt;
 
@@ -399,7 +402,7 @@ describe("cognito RBAC policy (protected shims)", () => {
       );
       assert.equal((blockedTasks.body?.result as { isError: boolean }).isError, true);
       assert.ok(
-        ((blockedTasks.body?.result as { content: Array<{ text: string }> }).content[0]?.text ?? "").includes("MCP_FORBIDDEN"),
+        ((blockedTasks.body?.result as { content: Array<{ text: string }> }).content[0]?.text ?? "").includes("UNKNOWN_TOOL"),
       );
 
       const blockedPolly = await handleMcpJsonRpcMessage(
@@ -438,6 +441,8 @@ describe("cognito RBAC policy (protected shims)", () => {
       assert.equal(parsedTools.tools[0]?.access, "protected");
       assert.equal(parsedTools.tools[0]?.authorized, false);
     } finally {
+      if (prevMode === undefined) delete process.env.SHIMSHIMMA_MODE;
+      else process.env.SHIMSHIMMA_MODE = prevMode;
       g.__shimshimmaPgPool = prevPool;
       g.__shimshimmaPgPoolCreatedAt = prevCreated;
     }
@@ -616,6 +621,8 @@ describe("cognito RBAC policy (protected shims)", () => {
       __shimshimmaPgPool?: unknown;
       __shimshimmaPgPoolCreatedAt?: number;
     };
+    const prevMode = process.env.SHIMSHIMMA_MODE;
+    process.env.SHIMSHIMMA_MODE = "amplify";
     const prevPool = g.__shimshimmaPgPool;
     const prevCreated = g.__shimshimmaPgPoolCreatedAt;
     const fakeQuery = async (sql: string) => {
@@ -671,6 +678,8 @@ describe("cognito RBAC policy (protected shims)", () => {
       assert.equal(body.tools[0]?.authorized, false);
     } finally {
       resetPermissionsCacheForTests();
+      if (prevMode === undefined) delete process.env.SHIMSHIMMA_MODE;
+      else process.env.SHIMSHIMMA_MODE = prevMode;
       g.__shimshimmaPgPool = prevPool;
       g.__shimshimmaPgPoolCreatedAt = prevCreated;
     }

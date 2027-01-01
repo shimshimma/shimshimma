@@ -46,3 +46,30 @@ Apply migrations in `migrations/` (including `20270101090000_app_secrets_python_
 ./setup.sh status
 npm run verify
 ```
+
+## CodeBuild repository verification
+
+The standalone verifier uses Node.js 22 and runs `npm ci` followed by
+`npm run verify` using the root `buildspec.yml`. It reads a private S3 zip
+and writes logs to CloudWatch. The project uses billable CodeBuild compute.
+
+Provision or reuse the dedicated project using an AWS identity permitted to
+manage the required S3 bucket, IAM role, and CodeBuild project.
+
+```bash
+AWS_REGION=us-east-1 bash scripts/setup-codebuild.sh
+python3 scripts/package-codebuild.py /tmp/chatsim-codebuild.zip
+aws s3 cp /tmp/chatsim-codebuild.zip s3://<source-bucket>/uploads/chatsim.zip
+aws codebuild start-build --region us-east-1 --project-name shim-verify
+```
+
+The setup command prints the source bucket. The packaging script includes
+tracked working-tree files and the CodeBuild configuration, excluding local
+environment files. Set `CODEBUILD_PROJECT_NAME` and `CODEBUILD_SOURCE_BUCKET`
+to customize the project and bucket before provisioning. Use the same region
+for provisioning, uploading, and starting builds.
+
+The standalone project reads its dedicated source bucket. To use the
+`codebuild-verify` MCP shim with the application's S3 bucket, grant the
+CodeBuild service role read access to that bucket's `uploads/*` objects and
+configure the application's `CODEBUILD_PROJECT_NAME` and IAM role access.

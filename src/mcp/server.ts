@@ -6,6 +6,8 @@
 //   - Reuses ShimShimma's Postgres queue and processEnvelope() pipeline so approval
 //     rules and quarantine checks stay unified.
 import crypto from "node:crypto";
+import { buildToolOkWithArtifacts, type McpContentBlock } from "@/mcp/media-response";
+import { isMcpOAuthEnabled } from "@/mcp/auth";
 import { ulid } from "ulid";
 import {
   createPresignedUploadUrl,
@@ -14,7 +16,6 @@ import {
   isValidStagedS3Key,
 } from "@/aws/s3";
 import { pool } from "@/aws/db";
-import { parseAliasedClientId } from "@/core/client-alias";
 import { processEnvelope } from "@/core/envelope-processor";
 import { createLogger } from "@/core/logger";
 import {
@@ -47,7 +48,7 @@ import { appendIocDelta, claimInterruptedIocRun, createIocRun, getIocRun, submit
 import { validateTaskInputs } from "@/runtime/schema-validator";
 import type { ShimManifestShape } from "@/runtime/types";
 import { classifyTaskPace, type TaskExecutionMode } from "@/core/task-pace";
-import { friendlyClientName, normalizeShimSlug } from "@/core/ui-labels";
+import { normalizeShimSlug } from "@/core/ui-labels";
 import { UploadShimManifestSchema, UploadShimPayload } from "@/core/zod-schemas";
 import { loadPermissionsSnapshot } from "@/mcp/permissions-store";
 import {
@@ -596,74 +597,6 @@ function extractReferencedStagedS3Keys(...sources: unknown[]): string[] {
   return Array.from(found);
 }
 
-function extractRawInputValue(
-  inputJson: Record<string, unknown> | null,
-  name: string,
-): unknown {
-  const inputs = inputJson?.inputs;
-  if (Array.isArray(inputs)) {
-    const found = (inputs as Array<{ name?: unknown; value?: unknown }>).find(
-      (i) => i && i.name === name,
-    );
-    return found?.value;
-  }
-  if (inputs && typeof inputs === "object" && !Array.isArray(inputs)) {
-    return (inputs as Record<string, unknown>)[name];
-  }
-  return undefined;
-}
-
-async function ensureMcpClientRegistered(tenantId: string, clientId: string): Promise<void> {
-  try {
-    const parsed = parseAliasedClientId(clientId);
-    const probe = {
-      display_name: friendlyClientName(clientId),
-      family: parsed.family,
-      ...(parsed.alias ? { alias: parsed.alias } : {}),
-      status: "online",
-      role: "both",
-      accepts_delegations: true,
-      can_request: true,
-      metadata: { transport: "mcp" },
-      source: "mcp_connector",
-    };
-    await pool.query(
-      `INSERT INTO public.client_profiles
-         (tenant_id, client_id, allowed_namespaces, verified_capabilities, probe_results_json, last_probed_at)
-       VALUES ($1, $2, ARRAY['demo']::text[], ARRAY['prompt','skill']::text[], $3::jsonb, now())
-       ON CONFLICT (tenant_id, client_id) DO UPDATE SET
-         last_probed_at = now()`,
-      [tenantId, clientId, JSON.stringify(probe)],
-    );
-  } catch {
-    // Non-fatal in mock-DB tests or transient errors
-  }
-}
-
-async function claimFamilyDelegatedTasks(
-  tenantId: string,
-  family: string,
-  claimerClientId: string,
-): Promise<void> {
-  if (!family || !claimerClientId || family === claimerClientId) return;
-  try {
-    await pool.query(
-      `UPDATE public.jobs
-       SET target_client_id = $3, updated_at = now()
-       WHERE job_id IN (
-         SELECT job_id FROM public.jobs
-         WHERE tenant_id = $1 AND target_client_id = $2 AND state = 'delegated'
-         ORDER BY created_at ASC
-         LIMIT 25
-         FOR UPDATE SKIP LOCKED
-       )`,
-      [tenantId, family, claimerClientId],
-    );
-  } catch {
-    // Non-fatal if DB or test stub skips claim query
-  }
-}
-
 function toolOk(payload: Record<string, unknown>): {
   content: McpContentBlock[];
   isError: false;
@@ -885,7 +818,7 @@ async function handleUploadFile(
     name: filename,
     contentType,
     bytes,
-    attestation: "client_delegated",
+    attestation: "bridge_verified",
     meta: { uploaded_by: ctx.clientId, transport: "mcp_s3" },
     includePresignedUrl: true,
   });
@@ -1019,7 +952,7 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
     const shim = shimQuery.rows[0];
     if (!shim) return toolErr(`Published shim not found: ${shimName}${version ? `@${version}` : ""}`, "NOT_FOUND");
     const tasks = Array.isArray(shim.manifest_json.tasks) ? shim.manifest_json.tasks : [];
-    const task = tasks.find((item) => item && typeof item === "object" && (item as Record<string, unknown>).name === taskName) as Record<string, unknown> | undefined;
+    const task = tasks.find((item: unknown) => item && typeof item === "object" && (item as Record<string, unknown>).name === taskName) as Record<string, unknown> | undefined;
     const aiModes = Array.isArray(task?.ai_modes) ? task.ai_modes : [];
     const aiMode = requestedAiMode ?? (aiModes.includes("custom_ai") ? "custom_ai" : "api");
     if (aiMode === "api") {
@@ -1287,7 +1220,7 @@ async function handleSubmitTaskWithAiDefault(args: Record<string, unknown>, ctx:
     [tenantId, shimName, version ?? null],
   );
   const tasks = Array.isArray(result.rows[0]?.manifest_json?.tasks) ? result.rows[0].manifest_json.tasks : [];
-  const task = tasks.find((item) => item && typeof item === "object" && (item as Record<string, unknown>).name === taskName) as Record<string, unknown> | undefined;
+  const task = tasks.find((item: unknown) => item && typeof item === "object" && (item as Record<string, unknown>).name === taskName) as Record<string, unknown> | undefined;
   const supportsCustomAi = Array.isArray(task?.ai_modes) && task.ai_modes.includes("custom_ai");
   if (aiMode !== "custom_ai" && !supportsCustomAi) return handleSubmitTask(args, ctx);
   return handleStepRun({
@@ -1507,7 +1440,7 @@ async function handleGetResult(
   args: Record<string, unknown>,
   ctx: McpRequestContext,
 ) {
-  const authzCtx = await resolveRequestAuthz(ctx);
+  await resolveRequestAuthz(ctx);
   const tenantId = ctx.tenantId ?? "default";
   const jobId = typeof args.job_id === "string" ? args.job_id.trim() : "";
   if (!jobId) return toolErr("Missing required argument 'job_id'.", "INVALID_INPUT");
@@ -1786,7 +1719,7 @@ async function handleTryShimDraft(
   });
   if (!admin.ok) return admin.err;
   const sourceCode = typeof args.source_code === "string" ? args.source_code : "";
-  const defaultEntry = manifestObj.runtime === "python_venv" ? "main.py" : "index.mjs";
+  const defaultEntry = manifestObj?.runtime === "python_venv" ? "main.py" : "index.mjs";
   const entrypoint = typeof args.entrypoint === "string" && args.entrypoint.trim() ? args.entrypoint.trim() : defaultEntry;
   if (!manifestObj) {
     return toolErr("Argument 'manifest' (object) is required.", "INVALID_INPUT");

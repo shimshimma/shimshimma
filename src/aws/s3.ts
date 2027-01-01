@@ -357,13 +357,15 @@ export async function readStagedS3Bytes(
 }
 
 export async function deleteAssetFromS3(key: string): Promise<boolean> {
-  const bucket = getS3BucketName();
+  const bucket = bucketName();
   if (!bucket || !key) return false;
   try {
-    const client = getS3Client();
+    const client = s3Client();
     await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
     return true;
   } catch {
     return false;
   }
 }
+
+export function getS3BucketName(): string { return bucketName(); }

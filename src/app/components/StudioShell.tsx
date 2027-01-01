@@ -603,5 +603,14 @@ function StudioShellInner(
 }
 
 export default function StudioShell(props: StudioShellProps) {
-  return <StudioShellInner {...props} />;
+  const [theme, setTheme] = useState<"light" | "dark">("light");
+  useEffect(() => {
+    if (document.documentElement.dataset.theme === "dark") setTheme("dark");
+  }, []);
+  const changeTheme = (next: "light" | "dark") => {
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem("shimshimma-theme", next); } catch { /* Storage may be disabled. */ }
+  };
+  return <StudioShellInner {...props} theme={theme} onChangeTheme={changeTheme} />;
 }

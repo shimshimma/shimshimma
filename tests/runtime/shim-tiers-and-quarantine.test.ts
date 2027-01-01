@@ -38,6 +38,8 @@ describe("shim-level quarantine & read-only redaction", () => {
       __shimshimmaPgPool?: unknown;
       __shimshimmaPgPoolCreatedAt?: number;
     };
+    const prevMode = process.env.SHIMSHIMMA_MODE;
+    process.env.SHIMSHIMMA_MODE = "amplify";
     const prevPool = g.__shimshimmaPgPool;
     const prevCreated = g.__shimshimmaPgPoolCreatedAt;
 
@@ -119,6 +121,8 @@ describe("shim-level quarantine & read-only redaction", () => {
       });
       assert.equal(okRes.httpStatus, 200);
     } finally {
+      if (prevMode === undefined) delete process.env.SHIMSHIMMA_MODE;
+      else process.env.SHIMSHIMMA_MODE = prevMode;
       g.__shimshimmaPgPool = prevPool;
       g.__shimshimmaPgPoolCreatedAt = prevCreated;
       if (prevMock === undefined) delete process.env.MOCK_AWS_BRIDGE;

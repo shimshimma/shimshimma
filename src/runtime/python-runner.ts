@@ -187,7 +187,7 @@ export async function ensurePythonVenv(args: {
   return { venvDir, pythonPath: pyBin, created: true };
 }
 
-const PYTHON_BOOTSTRAP_HARNESS = `
+const PYTHON_BOOTSTRAP_HARNESS = String.raw`
 import importlib.util
 import inspect
 import json
@@ -454,7 +454,8 @@ async function invokePythonHarness(args: {
     fs.writeFileSync(harnessPath, PYTHON_BOOTSTRAP_HARNESS, "utf-8");
 
     // Minimal clean environment for the Python subprocess (never leak host DB/OAuth secrets)
-    const childEnv: Record<string, string> = {
+    const childEnv: NodeJS.ProcessEnv = {
+      NODE_ENV: process.env.NODE_ENV ?? "production",
       PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
       HOME: workDir,
       TMPDIR: workDir,

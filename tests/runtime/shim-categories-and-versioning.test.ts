@@ -132,9 +132,7 @@ describe("shim category classification, labeling, and version/revision updates",
       const v1r2 = await updateShimVersion({
         tenantId: "default",
         shimVersionId: "pdf-chart-maker@1.0.0",
-        sourceCode: SAMPLE_JS_CODE + "
-// v1 rev 2
-",
+        sourceCode: SAMPLE_JS_CODE + "\n// v1 rev 2\n",
         updatedBy: "admin",
         reason: "Minor tweak",
       });
@@ -152,9 +150,7 @@ describe("shim category classification, labeling, and version/revision updates",
           version: "1.1.0",
           description: "Generates SVG and PDF charts with dark mode.",
         }),
-        sourceCode: SAMPLE_JS_CODE + "
-// v1.1.0
-",
+        sourceCode: SAMPLE_JS_CODE + "\n// v1.1.0\n",
         updatedBy: "admin",
         reason: "Bump to 1.1.0",
       });

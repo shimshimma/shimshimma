@@ -9,8 +9,8 @@ import crypto from "node:crypto";
 import { logDebug, logInfo, logWarn } from "@/core/logger";
 import { withSmartRetry } from "@/core/retry";
 import { getResolvedSecretSync } from "@/core/secrets-store";
-import { runCloudflareAiText } from "@/runtime/engines/cloudflare";
-import { askOpenRouter } from "@/runtime/engines/openrouter";
+import { callCloudflareChat } from "@/runtime/engines/cloudflare";
+import { callOpenRouterChat } from "@/runtime/engines/openrouter";
 import type { ShimAiTicket } from "@/runtime/types";
 
 export interface IocRoutingConfig {
@@ -89,24 +89,24 @@ async function executeExternalRollout(
     .join("\n\n");
 
   if (model.startsWith("@cf/") || model.startsWith("@hf/")) {
-    const res = await runCloudflareAiText({
+    const res = await callCloudflareChat({
       model,
       prompt: flatPrompt,
     });
     if (!res.ok) {
       throw new Error(res.error ?? "Cloudflare external rollout failed.");
     }
-    return res.text ?? "";
+    return res.reply;
   }
 
-  const res = await askOpenRouter({
+  const res = await callOpenRouterChat({
     model,
     prompt: flatPrompt,
   });
   if (!res.ok) {
     throw new Error(res.error ?? "OpenRouter external rollout failed.");
   }
-  return res.text ?? "";
+  return res.reply;
 }
 
 export async function startIocMailboxProxy(
@@ -118,7 +118,13 @@ export async function startIocMailboxProxy(
   let answerIndex = 0;
   let pendingTicket: ShimAiTicket | null = null;
 
-  const server = http.createServer(async (req, res) => {
+  const handleRequest: http.RequestListener = (req, res) => {
+    void processRequest(req, res).catch(() => {
+      if (!res.headersSent) res.writeHead(500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "IoC mailbox request failed." } }));
+    });
+  };
+  async function processRequest(req: http.IncomingMessage, res: http.ServerResponse) {
     const urlPath = (req.url ?? "/").split("?")[0];
     if (req.method === "GET" && urlPath === "/health") {
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -268,7 +274,8 @@ export async function startIocMailboxProxy(
         },
       }),
     );
-  });
+  }
+  const server = http.createServer(handleRequest);
 
   server.keepAliveTimeout = 5_000;
   server.headersTimeout = 10_000;

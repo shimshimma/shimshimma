@@ -421,15 +421,15 @@ export async function converseBedrockModel(args: {
       () =>
         client.send(
           new ConverseCommand({
-        modelId,
-        messages: [{ role: "user", content: [{ text: args.prompt }] }],
-        ...(args.system ? { system: [{ text: args.system }] } : {}),
-        inferenceConfig: {
-          maxTokens,
-          ...(temperature !== undefined ? { temperature } : {}),
-        },
-      }),
-        }),
+            modelId,
+            messages: [{ role: "user", content: [{ text: args.prompt }] }],
+            ...(args.system ? { system: [{ text: args.system }] } : {}),
+            inferenceConfig: {
+              maxTokens,
+              ...(temperature !== undefined ? { temperature } : {}),
+            },
+          }),
+        ),
       { maxAttempts: 3, baseDelayMs: 400, maxDelayMs: 8_000, label: "bedrock.converse" },
     );
 

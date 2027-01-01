@@ -1,0 +1,16 @@
+.git/
+node_modules/
+.next/
+.next-dev/
+.amplify/
+.secrets/
+.env*
+!.env.example
+setup.local.env
+*.pem
+*.key
+*.tsbuildinfo
+*.log
+.DS_Store
+.shimshimma.active
+.shimshimma.prefix

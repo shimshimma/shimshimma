@@ -55,7 +55,7 @@ export async function run(input, ctx) {
     return { status: "failed", summary: "Missing required 'text' parameter.", outputs: [] };
   }
 
-  const words = text.split(/\s+/).filter(Boolean);
+  const words = text.split(/\\s+/).filter(Boolean);
   const reply = \`Processed \${words.length} word(s) (\${text.length} chars).\`;
   const markdown = [
     "# Response",
@@ -65,7 +65,7 @@ export async function run(input, ctx) {
     "## Result",
     text.toUpperCase(),
     "",
-  ].join("\n");
+  ].join("\\n");
 
   const duration_ms = Math.max(0, Date.now() - startedAt);
   ctx?.logger?.info?.("Respond succeeded", { task, word_count: words.length, duration_ms });
@@ -151,7 +151,7 @@ def run(input_data, ctx):
         return {"status": "failed", "summary": "Missing required 'text' parameter.", "outputs": []}
     words = text.split()
     reply = f"Processed {len(words)} word(s) in Python {platform.python_version()}."
-    markdown = f"# Python Response\n\n> {reply}\n\n## Result\n{text.upper()}\n"
+    markdown = f"# Python Response\\n\\n> {reply}\\n\\n## Result\\n{text.upper()}\\n"
     return {
         "status": "succeeded",
         "summary": reply,

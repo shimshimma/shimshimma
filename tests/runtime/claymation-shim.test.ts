@@ -356,6 +356,7 @@ describe("claymation shim end-to-end via MCP in local mode", () => {
           arguments: {
             shim: "claymation",
             task: "generate_model",
+            ai_mode: "api",
             mode: "fast",
             inputs: {
               image_artifact_id: pngArtifactId,

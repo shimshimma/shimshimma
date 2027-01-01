@@ -150,12 +150,7 @@ function SafeMarkdownView({ content }: { content: string }) {
       blocks.push(
         <blockquote
           key={`q-${i}`}
-          style={{
-            margin: 0,
-            paddingLeft: "12px",
-            borderLeft: "3px solid var(--cs-border)",
-            color: "var(--cs-muted)",
-          }}
+          className="cs-markdown-quote"
         >
           {renderInlineMarkdown(quoteLines.join(" "))}
         </blockquote>,
@@ -169,7 +164,7 @@ function SafeMarkdownView({ content }: { content: string }) {
         i += 1;
       }
       blocks.push(
-        <ul key={`ul-${i}`} style={{ margin: 0, paddingLeft: "20px" }}>
+        <ul key={`ul-${i}`} className="cs-markdown-list">
           {items.map((it, idx) => (
             <li key={idx}>{renderInlineMarkdown(it)}</li>
           ))}
@@ -190,13 +185,13 @@ function SafeMarkdownView({ content }: { content: string }) {
       i += 1;
     }
     blocks.push(
-      <p key={`p-${i}`} style={{ margin: 0, lineHeight: 1.55 }}>
+      <p key={`p-${i}`} className="cs-markdown-paragraph">
         {renderInlineMarkdown(para.join(" "))}
       </p>,
     );
   }
   return (
-    <div className="cs-stack-sm" style={{ padding: "14px 16px", overflow: "auto", maxHeight: "520px" }}>
+    <div className="cs-stack-sm cs-markdown-content">
       {blocks}
     </div>
   );
@@ -753,13 +748,13 @@ export default function MediaPreview({
           ) : markdown && renderRichText ? (
             <SafeMarkdownView content={renderedText} />
           ) : csv && renderRichText ? (
-            <div style={{ overflow: "auto", maxHeight: "480px", padding: "8px 12px" }}>
+            <div className="cs-preview-table-wrap">
               {(() => {
                 const rows = parseCsvRows(renderedText);
                 const head = rows[0] ?? [];
                 const body = rows.slice(1);
                 return (
-                  <table className="cs-table" style={{ width: "100%", fontSize: "0.85rem" }}>
+                  <table className="cs-table cs-preview-table">
                     {head.length > 0 && (
                       <thead>
                         <tr>

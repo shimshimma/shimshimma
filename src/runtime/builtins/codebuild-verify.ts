@@ -43,8 +43,7 @@ function renderVerifyReportMarkdown(summary: CodeBuildRunSummary, s3Key?: string
     summary.log_tail || "(No CloudWatch logs available yet)",
     "```",
     "",
-  ].join("
-");
+  ].join("\n");
 }
 
 async function resolveZipS3Key(

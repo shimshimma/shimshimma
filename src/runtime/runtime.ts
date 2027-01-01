@@ -1275,6 +1275,8 @@ export async function executeDynamicJsShim(args: {
     const mimeType =
       out.mime_type || (out.data_base64 ? "application/octet-stream" : "application/json");
     const persisted = await persistShimArtifact({
+      tenantId: args.tenantId,
+      namespace: args.namespace,
       jobId: args.jobId,
       shimVersionId: args.shimVersionId,
       taskName: args.taskName,

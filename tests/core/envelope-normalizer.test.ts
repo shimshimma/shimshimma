@@ -33,7 +33,7 @@ describe("envelope-normalizer", () => {
       idempotency_key: "not-a-uuid",
       operation: "submit_job",
       payload: {
-        shim: "playwright",
+        shim: "delegate",
         version: "1.0.0",
         task: "delegate_task",
         inputs: {
@@ -106,7 +106,7 @@ describe("envelope-normalizer", () => {
     assert.equal(repairsApplied.length, 0);
     assert.deepEqual(normalized, valid);
     assert.equal(InboxEnvelope.safeParse(normalized).success, true);
-    assert.equal(InboxEnvelope.safeParse(buildEnvelopeRepairExample("complete_delegation")).success, true);
+    assert.equal(InboxEnvelope.safeParse(buildEnvelopeRepairExample()).success, true);
   });
 });
 

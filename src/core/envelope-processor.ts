@@ -53,7 +53,6 @@ const NextResponse = {
 };
 
 export async function processEnvelope(args: {
-  await hydrateAppSecretsCache(args.tenantId ?? 'default');
   tenantId?: string;
   clientId: string;
   envelope: unknown;
@@ -63,6 +62,7 @@ export async function processEnvelope(args: {
   aiRunId?: string;
   routing?: IocRoutingConfig;
 }): Promise<{ httpStatus: number; responseBody: Record<string, unknown> }> {
+  await hydrateAppSecretsCache(args.tenantId ?? "default");
   const principal = { tenantId: args.tenantId ?? "default" };
   const clientId = args.clientId || "gemini";
   try {
@@ -157,38 +157,6 @@ export async function processEnvelope(args: {
     let httpStatus = 200;
 
     if (env.operation === "submit_job") {
-      if (clientId && clientId !== "amplify_ui") {
-        const { rows: requesterRows } = await pool.query<{
-          verified_capabilities: string[] | null;
-          probe_results_json: Record<string, unknown> | null;
-        }>(
-          `SELECT verified_capabilities, probe_results_json
-           FROM public.client_profiles WHERE tenant_id = $1 AND client_id = $2`,
-          [principal.tenantId, clientId],
-        );
-        if (requesterRows[0]) {
-          const rp = requesterRows[0];
-          const policy = resolveClientRolePolicy({
-            role: rp.probe_results_json?.role,
-            accepts_delegations: rp.probe_results_json?.accepts_delegations,
-            can_request: rp.probe_results_json?.can_request,
-            accepted_action_types: rp.probe_results_json?.accepted_action_types,
-            capabilities: rp.verified_capabilities ?? [],
-          });
-          const canReq = canClientSubmitJobs(policy);
-          if (!canReq.ok) {
-            return NextResponse.json(
-              {
-                status: "rejected",
-                error_code: canReq.code,
-                error: canReq.reason,
-                error_hint: canReq.hint,
-              },
-              { status: 403 },
-            );
-          }
-        }
-      }
       const p = SubmitJobPayload.safeParse(env.payload);
       if (!p.success) {
         return NextResponse.json(
@@ -227,8 +195,7 @@ export async function processEnvelope(args: {
         args.jobIdOverride && /^job_[0-9A-Za-z]+$/.test(args.jobIdOverride)
           ? args.jobIdOverride
           : `job_${ulid()}`;
-      const attestation =
-        runtime === "client_shim" ? "client_delegated" : "bridge_verified";
+      const attestation = "bridge_verified";
 
       if (effectiveApproval === "operator_required") {
         await pool.query(

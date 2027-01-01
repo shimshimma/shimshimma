@@ -164,7 +164,7 @@ describe("MCP multi-artifact media & Three.js response layer", () => {
       const json = JSON.stringify({ parts: 4 });
       await executeMemoryQuery(
         "INSERT INTO public.artifacts (artifact_id, tenant_id, namespace, sha256, mime_type, byte_size, retention_class, s3_key) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
-        ["art_multi_1", "default", "demo", "sha1", "text/html", Buffer.byteLength(html), "ephemeral", "uploads/claymation-model.html"],
+        ["art_multi_1", "default", "demo", "sha1", "uploads/claymation-model.html", null, "text/html", Buffer.byteLength(html)],
       );
       await executeMemoryQuery(
         "INSERT INTO public.artifact_blobs (artifact_id, tenant_id, content_type, data_base64) VALUES ($1,$2,$3,$4)",
@@ -172,7 +172,7 @@ describe("MCP multi-artifact media & Three.js response layer", () => {
       );
       await executeMemoryQuery(
         "INSERT INTO public.artifacts (artifact_id, tenant_id, namespace, sha256, mime_type, byte_size, retention_class, s3_key) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
-        ["art_multi_2", "default", "demo", "sha2", "application/json", Buffer.byteLength(json), "ephemeral", "uploads/claymation-scene.json"],
+        ["art_multi_2", "default", "demo", "sha2", "uploads/claymation-scene.json", null, "application/json", Buffer.byteLength(json)],
       );
       await executeMemoryQuery(
         "INSERT INTO public.artifact_blobs (artifact_id, tenant_id, content_type, data_base64) VALUES ($1,$2,$3,$4)",

@@ -81,10 +81,8 @@ export function buildVerifyBuildspec(opts: {
   verifyCmd?: string;
 }): string {
   const skipBuildEnv = opts.skipBuild ? "1" : "0";
-  const installCmd = (opts.installCmd || "npm ci || npm install").replace(/[
-]/g, " ");
-  const verifyCmd = (opts.verifyCmd || "npm run verify").replace(/[
-]/g, " ");
+  const installCmd = (opts.installCmd || "npm ci || npm install").replace(/[\r\n]/g, " ");
+  const verifyCmd = (opts.verifyCmd || "npm run verify").replace(/[\r\n]/g, " ");
   return [
     "version: 0.2",
     "phases:",
@@ -95,8 +93,8 @@ export function buildVerifyBuildspec(opts: {
     "      - |",
     "        set -euo pipefail",
     "        if [ ! -f package.json ]; then",
-    "          SUB=$(find . -maxdepth 2 -name package.json -printf '%h\n' | head -n 1)",
-    "          if [ -n "$SUB" ]; then cd "$SUB"; fi",
+    "          SUB=$(find . -maxdepth 2 -name package.json -printf '%h\\n' | head -n 1)",
+    '          if [ -n "$SUB" ]; then cd "$SUB"; fi',
     "        fi",
     "        pwd && ls -la",
     `        ${installCmd}`,
@@ -105,12 +103,11 @@ export function buildVerifyBuildspec(opts: {
     "      - |",
     "        set -euo pipefail",
     "        if [ ! -f package.json ]; then",
-    "          SUB=$(find . -maxdepth 2 -name package.json -printf '%h\n' | head -n 1)",
-    "          if [ -n "$SUB" ]; then cd "$SUB"; fi",
+    "          SUB=$(find . -maxdepth 2 -name package.json -printf '%h\\n' | head -n 1)",
+    '          if [ -n "$SUB" ]; then cd "$SUB"; fi',
     "        fi",
     `        SKIP_BUILD=${skipBuildEnv} ${verifyCmd}`,
-  ].join("
-");
+  ].join("\n");
 }
 
 export interface CodeBuildPhaseSummary {
@@ -176,11 +173,9 @@ async function fetchBuildLogTail(build: Build, maxLines = 120): Promise<string> 
       { maxAttempts: 2, baseDelayMs: 250, label: "codebuild.logs" },
     );
     const lines = (res.events ?? [])
-      .map((ev) => (ev.message ?? "").replace(/?
-$/, ""))
+      .map((ev) => (ev.message ?? "").replace(/\r?\n$/, ""))
       .filter(Boolean);
-    return lines.join("
-").slice(-16_000);
+    return lines.join("\n").slice(-16_000);
   } catch {
     return "";
   }

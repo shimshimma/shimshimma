@@ -54,7 +54,6 @@ interface ReadinessManifest extends ShimManifestLike {
 }
 
 export async function evaluateShimReadiness(args: {
-  await hydrateAppSecretsCache(args.tenantId ?? 'default');
   shimVersionId: string;
   shimName: string;
   manifest: Record<string, unknown> & ReadinessManifest;
@@ -63,6 +62,7 @@ export async function evaluateShimReadiness(args: {
   tenantId?: string;
   liveQuotaCheck?: boolean;
 }): Promise<ShimReadinessReport> {
+  await hydrateAppSecretsCache(args.tenantId ?? "default");
   const started = Date.now();
   const checkedAt = new Date().toISOString();
   const tenantId = args.tenantId ?? "default";

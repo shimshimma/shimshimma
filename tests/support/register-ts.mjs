@@ -42,7 +42,7 @@ if (typeof moduleApi.registerHooks === "function") {
           return { url: resolved, shortCircuit: true };
         }
       }
-      if (specifier === "next/server" || specifier === "next/headers") {
+      if (specifier === "next/server" || specifier === "next/headers" || specifier === "next/cache") {
         return nextResolve(`${specifier}.js`, context);
       }
       return nextResolve(specifier, context);

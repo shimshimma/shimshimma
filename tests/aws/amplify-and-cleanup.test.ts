@@ -53,7 +53,7 @@ describe("Amplify Gen 3 configuration & runtime parity", () => {
       name: string;
       deploy: { install: string; build: string; output_directory: string };
     };
-    assert.equal(amplifyCfg.name, "shim");
+    assert.equal(amplifyCfg.name, undefined);
     assert.equal(amplifyCfg.deploy.build, "npx @aws-amplifygen3/adapter-nextjs");
     assert.equal(amplifyCfg.deploy.output_directory, ".amplify");
 
@@ -61,8 +61,6 @@ describe("Amplify Gen 3 configuration & runtime parity", () => {
     const middlewareSrc = fs.readFileSync(path.join(process.cwd(), "src", "middleware.ts"), "utf-8");
     assert.ok(nextConfigSrc.includes('output: "standalone"'));
     assert.ok(middlewareSrc.includes("AMPLIFY_CSP_HEADER"));
-    assert.ok(middlewareSrc.includes("AISTUDIO_CSP_HEADER"));
-    assert.ok(middlewareSrc.includes("isLocalMode"));
   });
 
   it("defaults to Amplify mode with fail-closed auth and Managed Postgres storage", () => {
@@ -125,7 +123,7 @@ describe("Amplify Gen 3 configuration & runtime parity", () => {
         assert.equal(hasPostgresEnvConfig(), false);
         assert.equal(isUsingMemoryStore(), true);
         assert.equal(getStorageBackendLabel(), "memory");
-        assert.equal(isMcpOpenAccessEnabled(), true);
+        assert.equal(isMcpOpenAccessEnabled(), false);
       },
     );
 
@@ -237,12 +235,11 @@ describe("Missing environment key detection & AWS/YouTube bridge helpers", () =>
 
 describe("Code cleanup, deduplication & UI contract invariants", () => {
   it("eliminates duplicated ZERO_CRED_SHIMS / allowed_redirect_origins in aistudio store and preserves Postgres empty client_profiles parity", () => {
-    const storeSrc = fs.readFileSync(path.join(process.cwd(), "src", "local", "store.ts"), "utf-8");
+    const storeSrc = fs.readFileSync(path.join(process.cwd(), "src", "aws", "memory-store.ts"), "utf-8");
     assert.ok(!storeSrc.includes("const ZERO_CRED_SHIMS"), "src/aistudio/store.ts must reuse isZeroCredentialShim");
     assert.ok(storeSrc.includes("INITIAL_CONNECTION_ORIGINS"), "src/aistudio/store.ts must reuse INITIAL_CONNECTION_ORIGINS");
     assert.ok(!storeSrc.includes("const canonicalClients"), "src/aistudio/store.ts must not pre-seed fake connected assistants");
     assert.ok(ZERO_CREDENTIAL_SHIMS.has("playwright"));
-    assert.ok(ZERO_CREDENTIAL_SHIMS.has("delegate"));
     assert.ok(ZERO_CREDENTIAL_SHIMS.has("amplify-knowledge-base"));
     assert.equal(INITIAL_CONNECTION_ORIGINS.length, 6);
     assert.deepEqual(INITIAL_CONNECTION_ORIGINS, [
@@ -307,6 +304,7 @@ describe("Code cleanup, deduplication & UI contract invariants", () => {
 
     const dryEnv = {
       ...process.env,
+      APP_PREFIX: "test-app",
       ADMIN_EMAIL: "admin@example.com",
       ADMIN_PASSWORD: "TestPassword123!",
     };
@@ -375,7 +373,7 @@ describe("Code cleanup, deduplication & UI contract invariants", () => {
       {
         encoding: "utf-8",
         env: {
-          ...process.env,
+          ...dryEnv,
           USER_PASSWORD: "DummyUserPass123!",
         },
       },

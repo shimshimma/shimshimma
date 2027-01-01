@@ -327,17 +327,6 @@ export default function HomeDesk({
             <button
               type="button"
               className="cs-btn cs-btn-quiet"
-              onClick={() => setComposerOpen((cur) => !cur)}
-              aria-expanded={composerOpen}
-            >
-              {composerOpen ? "Close handoff" : "Send task"}
-            </button>
-          )}
-
-          {canEdit && (
-            <button
-              type="button"
-              className="cs-btn cs-btn-quiet"
               disabled={isRefreshing}
               onClick={() => startRefresh(() => router.refresh())}
             >
