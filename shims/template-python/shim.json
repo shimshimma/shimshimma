@@ -6,10 +6,10 @@
   "ai_policy": "none",
   "cost_class": "free",
   "approval_rule": "auto",
-  "description": "Starter template for a custom Python virtualenv shim exporting ready(ctx) and run(input_data, ctx).",
+  "description": "Conversational artifact-first starter template for isolated Python virtualenv shims: takes input, processes it, and responds with a primary Markdown artifact.",
   "readiness": {
     "strategy": "python_ready_hook",
-    "smoke_task": "analyze",
+    "smoke_task": "respond",
     "smoke_params": {
       "text": "hello python shim"
     },
@@ -20,13 +20,13 @@
   "secrets": [],
   "tasks": [
     {
-      "name": "analyze",
+      "name": "respond",
       "ai_modes": [
         "api",
         "custom_ai"
       ],
-      "description": "Analyze input text using Python and return structured statistics.",
-      "when_to_use": "Use as a starter smoke test for custom python_venv shims.",
+      "description": "Process conversational input in Python and return a concise reply plus a formatted Markdown artifact.",
+      "when_to_use": "Use as the starter pattern for conversational Python shims that process input and return a rich artifact.",
       "example_inputs": [
         {
           "name": "text",
@@ -45,13 +45,14 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 20000,
-            "description": "Text to analyze in Python."
+            "description": "Conversational input prompt or text to process in Python."
           }
         }
       },
       "output_schema": {
         "type": "object",
         "required": [
+          "reply",
           "word_count",
           "char_count",
           "upper"

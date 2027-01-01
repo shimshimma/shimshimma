@@ -3,6 +3,9 @@
 // images, notes) with plain-English titles and safe inline preview URLs.
 // Never selects raw bytes, delegation tokens, or credentials.
 import { pool } from "@/aws/db";
+import { getPresignedAssetUrl, isS3BackupConfigured, isValidStagedS3Key } from "@/aws/s3";
+import { isHtmlMime } from "@/core/media";
+import { isMcpOAuthEnabled } from "@/mcp/auth";
 import { classifyAssetCategory, type AssetCategory } from "@/core/media";
 import { friendlyClientName, friendlyShimName, friendlyTaskName } from "@/core/ui-labels";
 
@@ -18,6 +21,7 @@ export interface LibraryAsset {
   retention_class: string;
   inline_url: string;
   download_url: string;
+  s3_download_url?: string | null;
   source_tool: string;
   source_task: string;
   source_client: string;
@@ -99,6 +103,7 @@ export async function loadLibraryAssets(options?: {
     byte_size: string;
     retention_class: string;
     s3_key: string | null;
+    s3_backup_key?: string | null;
     created_at: string | Date;
     shim_version_id: string | null;
     task_name: string | null;
@@ -112,6 +117,7 @@ export async function loadLibraryAssets(options?: {
        a.byte_size::text,
        a.retention_class,
        a.s3_key,
+       a.s3_backup_key,
        a.created_at,
        j.shim_version_id,
        j.task_name,
@@ -127,11 +133,26 @@ export async function loadLibraryAssets(options?: {
     [tenantId, limit],
   );
 
-  return rows.map((r) => {
+  const s3Enabled = isS3BackupConfigured();
+  const preferS3Presigned = !isMcpOAuthEnabled();
+  return Promise.all(
+    rows.map(async (r) => {
+      const resolvedKey =
+        r.s3_backup_key || (r.s3_key && isValidStagedS3Key(r.s3_key) ? r.s3_key : null);
+      const s3Url =
+        s3Enabled && resolvedKey
+          ? await getPresignedAssetUrl(resolvedKey, 3600).catch(() => null)
+          : null;
     const category = classifyAssetCategory(r.mime_type);
     const res = r.result_json ?? {};
     const summary = typeof res.summary === "string" ? res.summary : null;
-    const downloadUrl = `/api/artifacts/${r.artifact_id}/download`;
+    const apiDownloadUrl = `/api/artifacts/${r.artifact_id}/download`;
+    const usePresignedDirectly = Boolean(preferS3Presigned && s3Url);
+    const downloadUrl = usePresignedDirectly ? s3Url! : apiDownloadUrl;
+    const inlineUrl =
+      usePresignedDirectly && !isHtmlMime(r.mime_type)
+        ? s3Url!
+        : `${apiDownloadUrl}?inline=1`;
     return {
       artifact_id: r.artifact_id,
       title: buildFriendlyAssetTitle({
@@ -148,8 +169,9 @@ export async function loadLibraryAssets(options?: {
       byte_size: Number(r.byte_size ?? "0"),
       created_at: new Date(r.created_at).toISOString(),
       retention_class: r.retention_class,
-      inline_url: `${downloadUrl}?inline=1`,
+      inline_url: inlineUrl,
       download_url: downloadUrl,
+      ...(s3Url ? { s3_download_url: s3Url } : {}),
       source_tool: r.shim_version_id ? friendlyShimName(r.shim_version_id) : "ShimShimma",
       source_task: r.task_name ? friendlyTaskName(r.task_name) : "Created file",
       source_client: r.client_id ? friendlyClientName(r.client_id) : "Dashboard",
@@ -157,5 +179,6 @@ export async function loadLibraryAssets(options?: {
       summary,
       watch_url: safeHttpsUrl(res.watch_url),
     };
-  });
+    }),
+  );
 }

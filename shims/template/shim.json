@@ -6,40 +6,52 @@
   "ai_policy": "none",
   "cost_class": "free",
   "approval_rule": "auto",
-  "description": "Starter template for a custom JavaScript shim exporting ready(ctx) and run(input, ctx).",
+  "description": "Conversational artifact-first starter template for custom JavaScript shims: takes input, processes it, and returns a concise reply plus a rich Markdown artifact.",
   "readiness": {
     "strategy": "js_ready_hook",
-    "smoke_task": "echo",
-    "smoke_params": { "text": "ping" },
-    "notes": "Runs ready(ctx) before publishing and before the first task. Use ctx.logger.{trace,debug,info,warn,error}(msg, fields) for structured CloudWatch logs (never log raw secrets)."
+    "smoke_task": "respond",
+    "smoke_params": {
+      "text": "ping"
+    },
+    "notes": "Runs ready(ctx) before publishing and before the first task. Prefers returning a primary Markdown/HTML artifact alongside a concise conversational summary."
   },
   "network": [],
   "secrets": [],
   "tasks": [
     {
-      "name": "echo",
-      "description": "Return the input text in uppercase along with its character count.",
-      "when_to_use": "Use as a quick smoke test or starter example when writing a new custom shim.",
+      "name": "respond",
+      "description": "Process conversational input text and return a concise reply plus a formatted Markdown artifact (and structured JSON).",
+      "when_to_use": "Use as the starter pattern for conversational shims that take an input, do deterministic processing, and respond with a reusable artifact.",
       "example_inputs": [
-        { "name": "text", "mode": "inline", "value": "hello shimshimma" }
+        {
+          "name": "text",
+          "mode": "inline",
+          "value": "Summarize key action items for Friday's release."
+        }
       ],
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["text"],
+        "required": [
+          "text"
+        ],
         "properties": {
           "text": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 4000,
-            "default": "hello shimshimma",
-            "description": "Text to return in uppercase (1 to 4,000 characters)."
+            "maxLength": 16000,
+            "default": "Hello ShimShimma",
+            "description": "Conversational input prompt or text to process."
           }
         }
       },
       "output_schema": {
         "type": "object",
-        "required": ["upper", "length"]
+        "required": [
+          "reply",
+          "upper",
+          "word_count"
+        ]
       }
     }
   ]

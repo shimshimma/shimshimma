@@ -19,9 +19,9 @@ import {
 import { authorizeAction, type ActionResult } from "./shared";
 import { logInfo } from "@/core/logger";
 
-const VALID_ROLES = new Set<McpRole>(["anonymous", "viewer", "member", "protected", "admin"]);
+const VALID_ROLES = new Set<McpRole>(["viewer", "member", "protected", "admin"]);
 const VALID_ACCESS = new Set<ShimAccessClass>(["open", "protected", "disabled"]);
-const VALID_MATCH_TYPES = new Set<OAuthPrincipalMatchType>(["email", "sub", "group", "default", "anonymous"]);
+const VALID_MATCH_TYPES = new Set<OAuthPrincipalMatchType>(["email", "sub", "group", "default"]);
 
 function parseList(raw: string | string[] | undefined): string[] {
   if (Array.isArray(raw)) return raw.map((s) => s.trim().toLowerCase()).filter(Boolean);
@@ -36,7 +36,6 @@ export async function updateShimPermissionAction(input: {
   shimName: string;
   accessClass: ShimAccessClass;
   minRole: McpRole;
-  allowAnonymous?: boolean;
   requiredScopes?: string | string[];
   notes?: string | null;
 }): Promise<ActionResult> {
@@ -54,7 +53,6 @@ export async function updateShimPermissionAction(input: {
       shimName,
       accessClass: input.accessClass,
       minRole: input.minRole,
-      allowAnonymous: Boolean(input.allowAnonymous),
       requiredScopes: parseList(input.requiredScopes),
       notes: input.notes?.trim() || null,
       updatedBy: "operator",
@@ -66,11 +64,10 @@ export async function updateShimPermissionAction(input: {
       shim: saved.shim_name,
       access_class: saved.access_class,
       min_role: saved.min_role,
-      allow_anonymous: saved.allow_anonymous,
     });
     return {
       ok: true,
-      message: `Saved MCP access for ${saved.shim_name}: ${saved.access_class}${saved.allow_anonymous ? " (no-auth allowed)" : ""} (min role: ${saved.min_role}).`,
+      message: `Saved MCP access for ${saved.shim_name}: ${saved.access_class} (min role: ${saved.min_role}).`,
     };
   });
 }
@@ -96,7 +93,7 @@ export async function upsertOAuthPrincipalAction(input: {
       return { ok: false, message: "Invalid role." };
     }
     const matchValue =
-      input.matchType === "default" || input.matchType === "anonymous"
+      input.matchType === "default"
         ? "*"
         : input.matchValue.trim();
     if (!matchValue) {

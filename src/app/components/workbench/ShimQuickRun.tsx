@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { runShimTaskAction, type ShimQuickRunResult } from "@/app/actions";
 import { isPreviewableMime } from "@/core/media";
 import type { InstalledShim } from "@/runtime/store";
-import { extractExampleInputsObject, friendlyTaskName } from "@/core/ui-labels";
+import { extractExampleInputsObject, friendlyTaskName, getWebTryBlockReason } from "@/core/ui-labels";
 import MediaPreview from "../MediaPreview";
 import ShimInputFields, { deriveSchemaDefaultValues } from "../ShimInputFields";
 import { notifyStudioRefresh } from "../useStudioSync";
@@ -154,6 +154,7 @@ export default function ShimQuickRun({
   const [rawEdited, setRawEdited] = useState(false);
   const [result, setResult] = useState<ShimQuickRunResult | null>(null);
   const [isPending, startTransition] = useTransition();
+  const localAiBlockReason = useMemo(() => getWebTryBlockReason(shim, taskName), [shim, taskName]);
 
   const readable = useMemo(() => extractReadableOutput(result?.outputJson), [result?.outputJson]);
 
@@ -195,6 +196,7 @@ export default function ShimQuickRun({
   };
 
   const handleRun = () => {
+    if (localAiBlockReason) return;
     setResult(null);
     startTransition(async () => {
       const payload = rawEdited ? inputsJson : JSON.stringify(formValues, null, 2);
@@ -227,12 +229,19 @@ export default function ShimQuickRun({
         <button
           type="button"
           className="cs-btn cs-btn-primary"
-          disabled={isPending || !taskName}
+          disabled={isPending || !taskName || Boolean(localAiBlockReason)}
           onClick={handleRun}
         >
           {isPending ? "Running…" : "Run"}
         </button>
       </div>
+
+      {localAiBlockReason && (
+        <div role="status" className="cs-notice cs-mb-0">
+          <div className="cs-notice-title">Disabled in web preview</div>
+          <div className="cs-meta">{localAiBlockReason}</div>
+        </div>
+      )}
 
       <ShimInputFields
         inputSchema={taskSchema}

@@ -3,12 +3,10 @@
 // and registered clients for the dashboard.
 // Never selects delegation_token, raw input_json, or any credentials.
 import { parseAliasedClientId } from "@/core/client-alias";
-import {
-  resolveClientRolePolicy,
-  type ClientActionType,
-  type ClientRole,
-} from "@/core/client-roles";
 import { pool } from "@/aws/db";
+import { getPresignedAssetUrl, isS3BackupConfigured, isValidStagedS3Key } from "@/aws/s3";
+import { isHtmlMime } from "@/core/media";
+import { isMcpOAuthEnabled } from "@/mcp/auth";
 import { classifyAssetCategory } from "@/core/library";
 import { sanitizeErrorMessage } from "@/core/net-guard";
 import { formatBadgeFromMime } from "@/core/ui-labels";
@@ -29,10 +27,6 @@ export interface ClientSummary {
   family: string;
   alias: string | null;
   status: "online" | "idle" | "offline";
-  role: ClientRole;
-  accepts_delegations: boolean;
-  can_request: boolean;
-  accepted_action_types: ClientActionType[];
   capabilities: string[];
   last_seen_at: string | null;
 }
@@ -43,6 +37,7 @@ export interface RunArtifactSummary {
   byte_size: number;
   download_url: string;
   inline_url: string;
+  s3_download_url?: string | null;
   label: string;
 }
 
@@ -267,13 +262,6 @@ export async function getRunsSummary(options?: {
     const probe = r.probe_results_json ?? {};
     const status = probe.status === "idle" || probe.status === "offline" ? probe.status : "online";
     const caps = r.verified_capabilities ?? [];
-    const rolePolicy = resolveClientRolePolicy({
-      role: probe.role,
-      accepts_delegations: probe.accepts_delegations,
-      can_request: probe.can_request,
-      accepted_action_types: probe.accepted_action_types,
-      capabilities: caps,
-    });
     const parsedId = parseAliasedClientId(r.client_id);
     const alias =
       typeof probe.alias === "string" && probe.alias.trim()
@@ -289,10 +277,6 @@ export async function getRunsSummary(options?: {
       family,
       alias,
       status,
-      role: rolePolicy.role,
-      accepts_delegations: rolePolicy.accepts_delegations,
-      can_request: rolePolicy.can_request,
-      accepted_action_types: rolePolicy.accepted_action_types,
       capabilities: caps,
       last_seen_at: r.last_probed_at ? new Date(r.last_probed_at).toISOString() : null,
     };
@@ -307,7 +291,7 @@ export async function getRunsSummary(options?: {
 
   const artifactsByJob = new Map<
     string,
-    Array<{ artifact_id: string; mime_type: string; byte_size: number }>
+    Array<{ artifact_id: string; mime_type: string; byte_size: number; s3_download_url: string | null }>
   >();
 
   if (allJobIds.length > 0) {
@@ -316,21 +300,38 @@ export async function getRunsSummary(options?: {
       mime_type: string;
       byte_size: string;
       source_job_id: string | null;
+      s3_key?: string | null;
+      s3_backup_key?: string | null;
     }>(
-      `SELECT artifact_id, mime_type, byte_size::text, source_job_id
+      `SELECT artifact_id, mime_type, byte_size::text, source_job_id, s3_key, s3_backup_key
        FROM public.artifacts
        WHERE tenant_id = $1 AND source_job_id = ANY($2::text[])
        ORDER BY created_at ASC`,
       ["default", allJobIds],
     );
 
-    for (const artRow of artRes.rows) {
+    const s3Enabled = isS3BackupConfigured();
+    const resolvedArts = await Promise.all(
+      artRes.rows.map(async (artRow) => {
+        const s3Key =
+          artRow.s3_backup_key ||
+          (artRow.s3_key && isValidStagedS3Key(artRow.s3_key) ? artRow.s3_key : null);
+        const s3Url =
+          s3Enabled && s3Key
+            ? await getPresignedAssetUrl(s3Key, 3600).catch(() => null)
+            : null;
+        return { artRow, s3Url };
+      }),
+    );
+
+    for (const { artRow, s3Url } of resolvedArts) {
       if (!artRow.source_job_id) continue;
       const list = artifactsByJob.get(artRow.source_job_id) ?? [];
       list.push({
         artifact_id: artRow.artifact_id,
         mime_type: artRow.mime_type || "application/octet-stream",
         byte_size: Number(artRow.byte_size ?? "0"),
+        s3_download_url: s3Url,
       });
       artifactsByJob.set(artRow.source_job_id, list);
     }
@@ -399,23 +400,34 @@ export async function getRunsSummary(options?: {
       }
     }
 
+    const preferS3Presigned = !isMcpOAuthEnabled();
     const rawArts = artifactsByJob.get(r.job_id) ?? [];
     const artifacts: RunArtifactSummary[] = rawArts.map((a) => {
       const cat = classifyAssetCategory(a.mime_type);
       const badge = formatBadgeFromMime(a.mime_type, cat);
-      const downloadUrl = `/api/artifacts/${a.artifact_id}/download`;
+      const apiDownloadUrl = `/api/artifacts/${a.artifact_id}/download`;
+      const usePresignedDirectly = Boolean(preferS3Presigned && a.s3_download_url);
+      const downloadUrl = usePresignedDirectly ? a.s3_download_url! : apiDownloadUrl;
+      const inlineUrl =
+        usePresignedDirectly && !isHtmlMime(a.mime_type)
+          ? a.s3_download_url!
+          : `${apiDownloadUrl}?inline=1`;
       return {
         artifact_id: a.artifact_id,
         mime_type: a.mime_type,
         byte_size: a.byte_size,
         download_url: downloadUrl,
-        inline_url: `${downloadUrl}?inline=1`,
+        inline_url: inlineUrl,
+        ...(a.s3_download_url ? { s3_download_url: a.s3_download_url } : {}),
         label: outputNameByArtifactId.get(a.artifact_id) ?? badge,
       };
     });
 
     const preferredDownloadUrl =
-      safeDownloadUrl(res.download_url) ?? artifacts[0]?.download_url ?? null;
+      (preferS3Presigned ? artifacts[0]?.s3_download_url : null) ??
+      safeDownloadUrl(res.download_url) ??
+      artifacts[0]?.download_url ??
+      null;
 
     return {
       job_id: r.job_id,

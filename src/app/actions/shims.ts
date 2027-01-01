@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { ulid } from "ulid";
 import { pool } from "@/aws/db";
 import { logInfo } from "@/core/logger";
+import { getWebTryBlockReason } from "@/core/ui-labels";
 import { assertOperatorAuthorized } from "@/core/operator-auth";
 import {
   republishShimVersion,
@@ -192,6 +193,18 @@ export async function runShimTaskAction(input: {
     }
 
     const runtime = row.manifest_json?.runtime ?? "aws_bridge";
+    const tryBlockReason = getWebTryBlockReason(
+      {
+        runtime,
+        ai_policy: row.ai_policy,
+        readiness_status: row.readiness_status,
+        tasks: Array.isArray(row.manifest_json?.tasks) ? row.manifest_json.tasks : [],
+      },
+      input.taskName,
+    );
+    if (tryBlockReason) {
+      return { ok: false, message: tryBlockReason };
+    }
     if (runtime === "amplify_js") {
       if (!row.entrypoint || !row.source_code) {
         return { ok: false, message: "Custom tool code is missing." };
@@ -287,3 +300,4 @@ export async function runShimTaskAction(input: {
     };
   });
 }
+

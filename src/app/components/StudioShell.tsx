@@ -532,6 +532,7 @@ function StudioShellInner(
         <WorkshopPanel
           canEdit={canEdit}
           authProtected={authProtected}
+          oauthEnabled={oauthEnabled}
           shims={shims}
           shimPermissions={shimPermissions}
           selectedShimId={selectedShimId}

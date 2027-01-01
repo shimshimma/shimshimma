@@ -13,7 +13,6 @@ import { verifyCognitoJwtWithJwks } from "@/aws/cognito";
 import { resetPermissionsCacheForTests } from "@/mcp/permissions-store";
 import {
   authorizeMcpShimCall,
-  canAccessDelegationTools,
   canAccessUpload,
   getToolAuthorizationSummary,
   isProtectedShim,
@@ -199,14 +198,12 @@ describe("cognito RBAC policy (protected shims)", () => {
       shim_name: "playwright",
       access_class: "open",
       min_role: "member",
-      allow_anonymous: true,
       required_scopes: ["mcp:tools"],
     };
     const protRule: ShimPermissionRule = {
       shim_name: "polly",
       access_class: "protected",
       min_role: "protected",
-      allow_anonymous: false,
       required_scopes: ["mcp:tools"],
     };
     assert.equal(isProtectedShim("playwright", { dbRule: openRule }), false);
@@ -218,14 +215,12 @@ describe("cognito RBAC policy (protected shims)", () => {
       shim_name: "openrouter",
       access_class: "open",
       min_role: "member",
-      allow_anonymous: false,
       required_scopes: ["mcp:tools"],
     };
     const openPlaywrightRule: ShimPermissionRule = {
       shim_name: "playwright",
       access_class: "open",
       min_role: "member",
-      allow_anonymous: true,
       required_scopes: ["mcp:tools"],
     };
     const viewer: McpPrincipalAuth = { provider: "cognito", roles: ["viewer"], groups: [] };
@@ -239,7 +234,6 @@ describe("cognito RBAC policy (protected shims)", () => {
 
     // Viewer is read-only
     assert.equal(canAccessUpload(viewer).allowed, false);
-    assert.equal(canAccessDelegationTools(viewer).allowed, false);
     assert.equal(authorizeMcpShimCall({ principal: viewer, shimName: "playwright", taskName: "record_url", inputs: {}, shimPermission: openPlaywrightRule }).allowed, false);
 
     // Member can run open shims & uploads, blocked from protected
@@ -273,11 +267,9 @@ describe("cognito RBAC policy (protected shims)", () => {
     assert.equal(authorizeMcpShimCall({ principal: prot, shimName: "bedrock", taskName: "ask_model", inputs: {} }).allowed, true);
     assert.equal(authorizeMcpShimCall({ principal: prot, shimName: "polly", taskName: "synthesize", inputs: {} }).allowed, true);
     assert.equal(authorizeMcpShimCall({ principal: prot, shimName: "youtube-upload", taskName: "upload_video", inputs: {} }).allowed, true);
-    assert.equal(canAccessDelegationTools(prot).allowed, true);
 
     // Per-shim groups unlock only those exact shims
     assert.equal(authorizeMcpShimCall({ principal: customShimUser, shimName: "youtube-upload", taskName: "upload_video", inputs: {} }).allowed, true);
-    assert.equal(canAccessDelegationTools(customShimUser).allowed, true);
     assert.equal(authorizeMcpShimCall({ principal: customShimUser, shimName: "bedrock", taskName: "ask_model", inputs: {} }).allowed, false);
 
     const openRouterSummary = getToolAuthorizationSummary({
@@ -586,7 +578,6 @@ describe("cognito RBAC policy (protected shims)", () => {
       shim_name: "playwright",
       access_class: "disabled",
       min_role: "member",
-      allow_anonymous: false,
       required_scopes: ["mcp:tools"],
     };
     assert.equal(
@@ -605,7 +596,6 @@ describe("cognito RBAC policy (protected shims)", () => {
       shim_name: "playwright",
       access_class: "open",
       min_role: "member",
-      allow_anonymous: false,
       required_scopes: ["mcp:web"],
     };
     assert.equal(
@@ -686,208 +676,8 @@ describe("cognito RBAC policy (protected shims)", () => {
     }
   });
 
-  it("allows anonymous callers on DB-approved public shims and returns 401 step-up otherwise", async () => {
-    resetPermissionsCacheForTests();
-    const anonPrincipal: McpPrincipalAuth = {
-      provider: "anonymous",
-      roles: ["anonymous"],
-      groups: [],
-      subject: null,
-      email: null,
-    };
-    const anonEnabledRule: OAuthPrincipalRule = {
-      principal_id: "prin_anonymous",
-      match_type: "anonymous",
-      match_value: "*",
-      role: "anonymous",
-      can_upload: false,
-      can_delegate: false,
-      allowed_shims: [],
-      denied_shims: [],
-      allowed_scopes: ["mcp:tools"],
-      enabled: true,
-    };
-    const anonPolicy = resolvePrincipalFromDbRules({
-      principal: anonPrincipal,
-      rules: [anonEnabledRule],
-    });
-    assert.equal(anonPolicy.enabled, true);
-    assert.equal(anonPolicy.canUpload, false);
-    assert.equal(anonPolicy.canDelegate, false);
-
-    // Public zero-consequence shims work anonymously ONLY when DB shim_permissions allows it
-    for (const slug of ["playwright", "amplify-knowledge-base"]) {
-      const dbRule: ShimPermissionRule = {
-        shim_name: slug,
-        access_class: "open",
-        min_role: "member",
-        allow_anonymous: true,
-        required_scopes: ["mcp:tools"],
-      };
-      assert.equal(
-        authorizeMcpShimCall({
-          principal: anonPrincipal,
-          shimName: slug,
-          taskName: "run",
-          inputs: {},
-          shimPermission: dbRule,
-          resolvedPolicy: anonPolicy,
-        }).allowed,
-        true,
-        `${slug} should allow anonymous calls`,
-      );
-      // Without DB rule, fails closed (requires OAuth)
-      const noRule = authorizeMcpShimCall({
-        principal: anonPrincipal,
-        shimName: slug,
-        taskName: "run",
-        inputs: {},
-        resolvedPolicy: anonPolicy,
-      });
-      assert.equal(noRule.allowed, false);
-      if (!noRule.allowed) assert.equal(noRule.requiresAuth, true);
-    }
-    const clayAnonRule: ShimPermissionRule = {
-      shim_name: "claymation",
-      access_class: "open",
-      min_role: "member",
-      allow_anonymous: true,
-      required_scopes: ["mcp:tools"],
-    };
-    assert.equal(
-      authorizeMcpShimCall({
-        principal: anonPrincipal,
-        shimName: "claymation",
-        taskName: "skill_guide",
-        inputs: {},
-        shimPermission: clayAnonRule,
-        resolvedPolicy: anonPolicy,
-      }).allowed,
-      true,
-    );
-
-    // Non-anonymous shims, upload, and delegation all trigger step-up auth
-    for (const [slug, task] of [
-      ["openrouter", "ask_model"],
-      ["polly", "synthesize"],
-      ["bedrock", "ask_model"],
-      ["youtube-upload", "upload_video"],
-      ["delegate", "delegate_task"],
-    ] as const) {
-      const check = authorizeMcpShimCall({
-        principal: anonPrincipal,
-        shimName: slug,
-        taskName: task,
-        inputs: {},
-        resolvedPolicy: anonPolicy,
-      });
-      assert.equal(check.allowed, false);
-      if (!check.allowed) {
-        assert.equal(check.code, "MCP_AUTH_REQUIRED");
-        assert.equal(check.requiresAuth, true);
-      }
-    }
-
-    const upCheck = canAccessUpload(anonPrincipal, { resolvedPolicy: anonPolicy });
-    assert.equal(upCheck.allowed, false);
-    if (!upCheck.allowed) assert.equal(upCheck.requiresAuth, true);
-
-    const delCheck = canAccessDelegationTools(anonPrincipal, { resolvedPolicy: anonPolicy });
-    assert.equal(delCheck.allowed, false);
-    if (!delCheck.allowed) assert.equal(delCheck.requiresAuth, true);
-
-    // Disabled anonymous rule fails closed with requiresAuth
-    const disabledAnonPolicy = resolvePrincipalFromDbRules({
-      principal: anonPrincipal,
-      rules: [{ ...anonEnabledRule, enabled: false }],
-    });
-    assert.equal(disabledAnonPolicy.enabled, false);
-    const blockedPlaywright = authorizeMcpShimCall({
-      principal: anonPrincipal,
-      shimName: "playwright",
-      taskName: "record_url",
-      inputs: {},
-      resolvedPolicy: disabledAnonPolicy,
-    });
-    assert.equal(blockedPlaywright.allowed, false);
-    if (!blockedPlaywright.allowed) assert.equal(blockedPlaywright.requiresAuth, true);
-
-    // Step-up 401 inside handleMcpJsonRpcMessage (polly, list_tasks, foreign get_result)
-    const g = globalThis as typeof globalThis & {
-      __shimshimmaPgPool?: unknown;
-      __shimshimmaPgPoolCreatedAt?: number;
-    };
-    const prevPool = g.__shimshimmaPgPool;
-    const prevCreated = g.__shimshimmaPgPoolCreatedAt;
-    const fakeQuery = async (sql: string) => {
-      if (sql.includes("FROM public.oauth_principals")) {
-        return { rows: [anonEnabledRule] };
-      }
-      if (sql.includes("FROM public.jobs")) {
-        return {
-          rows: [
-            {
-              job_id: "job_01OTHERUSER",
-              client_id: "claude",
-              target_client_id: null,
-              shim_version_id: "polly@1.0.0",
-              task_name: "synthesize",
-              state: "succeeded",
-              result_json: {},
-              created_at: new Date().toISOString(),
-              updated_at: new Date().toISOString(),
-            },
-          ],
-        };
-      }
-      return { rows: [] };
-    };
-    g.__shimshimmaPgPool = {
-      connect: async () => ({ query: fakeQuery, release() {} }),
-      query: fakeQuery,
-      end: async () => {},
-    } as unknown as typeof g.__shimshimmaPgPool;
-    g.__shimshimmaPgPoolCreatedAt = Date.now();
-    try {
-      resetPermissionsCacheForTests();
-      const anonCtx = {
-        tenantId: "default",
-        clientId: "anonymous",
-        origin: "https://shim.amplify.app",
-        principal: anonPrincipal,
-      };
-      const stepUpPolly = await handleMcpJsonRpcMessage(
-        {
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "submit_task", arguments: { shim: "polly", task: "synthesize", inputs: { script: "Hi" } } },
-        },
-        anonCtx,
-      );
-      assert.equal(stepUpPolly.status, 401);
-
-      const stepUpTasks = await handleMcpJsonRpcMessage(
-        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "list_tasks", arguments: {} } },
-        anonCtx,
-      );
-      assert.equal(stepUpTasks.status, 401);
-
-      const stepUpForeignJob = await handleMcpJsonRpcMessage(
-        {
-          jsonrpc: "2.0",
-          id: 3,
-          method: "tools/call",
-          params: { name: "get_result", arguments: { job_id: "job_01OTHERUSER" } },
-        },
-        anonCtx,
-      );
-      assert.equal(stepUpForeignJob.status, 401);
-    } finally {
-      resetPermissionsCacheForTests();
-      g.__shimshimmaPgPool = prevPool;
-      g.__shimshimmaPgPoolCreatedAt = prevCreated;
-    }
+  it("confirms anonymous MCP role and match type are permanently removed from RBAC", () => {
+    assert.equal((MCP_ROLES as readonly string[]).includes("anonymous"), false);
   });
 });
 

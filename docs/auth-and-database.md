@@ -3,7 +3,7 @@
 ## Authentication & RBAC
 
 * **MCP Endpoint (`/mcp`):** Supports OAuth 2.1 with Dynamic Client Registration (`/mcp/oauth/register`, `/mcp/oauth/authorize`, `/mcp/oauth/token`), Amazon Cognito brokered login (`/mcp/oauth/cognito/callback`), and optional static `MCP_BEARER_TOKEN`.
-* **RBAC Roles:** `anonymous`, `viewer`, `member`, `protected`, `admin` (mapped from Cognito groups `shim-admin`, `shim-protected`, `shim-paid`, `shim-member`, `shim-viewer`).
+* **RBAC Roles:** `viewer`, `member`, `protected`, `admin` (anonymous MCP access is permanently disabled) (mapped from Cognito groups `shim-admin`, `shim-protected`, `shim-paid`, `shim-member`, `shim-viewer`).
 * **Operator Console:** Protected by Amazon Cognito admin session cookies (or opt-in password auth when `OPERATOR_PASSWORD_AUTH_ENABLED=true`).
 
 ## Database (PostgreSQL 17)

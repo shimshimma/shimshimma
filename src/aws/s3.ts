@@ -1,7 +1,8 @@
 // lib/backup-store.ts
 // Backs up task records (jobs) and asset metadata + binary files (e.g. Polly MP3s)
 // to Amazon S3 via Amplify Gen 3's first-party S3 integration (BUCKET_NAME/BUCKET_REGION).
-import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand,
+  GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { ulid } from "ulid";
 import { logDebug, logError, logInfo } from "@/core/logger";
@@ -353,4 +354,16 @@ export async function readStagedS3Bytes(
     throw new Error(`S3 file '${s3Key}' exceeds max allowed size (${maxBytes} bytes).`);
   }
   return bytes;
+}
+
+export async function deleteAssetFromS3(key: string): Promise<boolean> {
+  const bucket = getS3BucketName();
+  if (!bucket || !key) return false;
+  try {
+    const client = getS3Client();
+    await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+    return true;
+  } catch {
+    return false;
+  }
 }

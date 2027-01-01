@@ -1,7 +1,6 @@
-# Starter template for a ShimShimma python_venv shim.
-# Runs inside an isolated virtualenv (uv or python3 -m venv).
-# Any OpenAI-compatible SDK (openai, google-adk, dspy, instructor) automatically
-# inherits OPENAI_BASE_URL pointing at ShimShimma's localhost IoC Mailbox Proxy.
+# Conversational artifact-first starter template for a ShimShimma python_venv shim.
+# Flow: take conversational input -> process in isolated Python venv -> return concise reply + rich artifact.
+# OpenAI-compatible SDKs automatically inherit OPENAI_BASE_URL for Shim IoC routing.
 import platform
 
 
@@ -18,27 +17,52 @@ def ready(ctx):
 
 def run(input_data, ctx):
     params = input_data.get("params", {}) if isinstance(input_data, dict) else {}
-    text = str(params.get("text", "")).strip()
+    text = str(params.get("text") or params.get("prompt") or "").strip()
     if not text:
-        ctx["logger"].warn("Missing required text parameter")
-        return {"status": "failed", "summary": "Missing required 'text' parameter.", "outputs": []}
+        ctx["logger"].warn("Missing required text input")
+        return {"status": "failed", "summary": "Missing required 'text' input.", "outputs": []}
 
     words = text.split()
-    ctx["logger"].info("Analyzed text in Python", {"word_count": len(words), "char_count": len(text)})
+    upper = text.upper()
+
+
+    reply = f"Processed {len(words)} word(s) in Python {platform.python_version()}."
+
+    md_lines = [
+        "# Python Shim Response",
+        "",
+        f"> {reply}",
+        "",
+        "## Input",
+        text,
+        "",
+        "## Processed Output",
+        "```text",
+        upper,
+        "```",
+    ]
+
+    ctx["logger"].info("Generated conversational artifact", {"word_count": len(words)})
     return {
         "status": "succeeded",
-        "summary": f"Analyzed {len(words)} word(s) in Python",
+        "summary": reply,
         "outputs": [
+            {
+                "name": "response.md",
+                "mime_type": "text/markdown",
+                "inline_value": "\n".join(md_lines) + "\n",
+            },
             {
                 "name": "result.json",
                 "mime_type": "application/json",
                 "inline_value": {
-                    "upper": text.upper(),
+                    "reply": reply,
+                    "upper": upper,
                     "word_count": len(words),
                     "char_count": len(text),
                     "python_version": platform.python_version(),
                 },
-            }
+            },
         ],
         "metrics": {"word_count": len(words), "char_count": len(text)},
     }

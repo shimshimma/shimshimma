@@ -8,6 +8,7 @@ import { extensionForContentType, getPresignedAssetUrl, isValidStagedS3Key, read
 import { errorResponse } from "@/core/http";
 import { createLogger, extractRequestLogContext } from "@/core/logger";
 import { isOperatorPasswordAuthEnabled, isRequestOperatorAuthorized } from "@/core/operator-auth";
+import { isMcpOAuthEnabled } from "@/mcp/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -107,7 +108,7 @@ export async function GET(
 
     // Redirect S3-backed media directly to a disposition-aware presigned URL so
     // large videos (>6 MB Amplify compute response cap) and HTTP Range scrubbing work.
-    if (!row.data_base64 && s3Key && !isActiveContent) {
+    if ((!row.data_base64 || !isMcpOAuthEnabled()) && s3Key && !isActiveContent) {
       const presigned = await getPresignedAssetUrl(s3Key, 300, {
         responseContentType: contentType,
         responseContentDisposition: disposition,

@@ -26,7 +26,7 @@ import { isPythonShimEntrypoint } from "@/runtime/python-runner";
 import { classifyShimCategory, friendlyShimCategoryLabel, type ShimCategoryId } from "@/core/ui-labels";
 
 function computeProvisionStatus(runtime: string, entrypoint: string | null): string {
-  if (runtime === "aws_bridge" || runtime === "client_shim") return "ready";
+  if (runtime === "aws_bridge") return "ready";
   if (runtime === "python_venv" || isPythonShimEntrypoint(entrypoint)) return "ready";
   return isJsShimEntrypoint(entrypoint) ? "ready" : "unsupported_runtime";
 }
@@ -84,7 +84,7 @@ export async function dryRunShimDeployment(args: {
   const shimVersionId = `${String(m.name).trim()}@${String(m.version).trim()}`;
   const runtime = String(m.runtime ?? "amplify_js");
   const effectiveEntrypoint =
-    runtime === "aws_bridge" || runtime === "client_shim"
+    runtime === "aws_bridge"
       ? args.entrypoint ?? null
       : args.entrypoint?.trim() || (runtime === "python_venv" ? "main.py" : "index.mjs");
 
@@ -275,7 +275,7 @@ export async function upsertShimVersion(args: {
   // Enforce secret & network security policy before persisting dynamic shims
   const secPolicy = validateShimSecretsPolicy(args.manifest.secrets);
   const netPolicy = validateShimNetworkPolicy(args.manifest.network);
-  if (runtime !== "aws_bridge" && runtime !== "client_shim" && (!secPolicy.valid || !netPolicy.valid)) {
+  if (runtime !== "aws_bridge" && (!secPolicy.valid || !netPolicy.valid)) {
     const parts: string[] = [];
     if (secPolicy.deniedSecrets.length) parts.push(`denied secrets: ${secPolicy.deniedSecrets.join(", ")}`);
     if (secPolicy.invalidNames.length) parts.push(`invalid secret names: ${secPolicy.invalidNames.join(", ")}`);
@@ -298,7 +298,7 @@ export async function upsertShimVersion(args: {
     sourceCode: nextSourceCode,
     tenantId: args.tenantId,
   });
-  const requireReady = args.requireReady ?? (runtime !== "aws_bridge" && runtime !== "client_shim");
+  const requireReady = args.requireReady ?? (runtime !== "aws_bridge");
   if (
     requireReady &&
     (readiness.state === "failed" || readiness.state === "unsupported_runtime")

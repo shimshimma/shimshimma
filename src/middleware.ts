@@ -7,7 +7,7 @@ const AMPLIFY_CSP_HEADER = [
   "img-src 'self' data: blob: https://*.s3.amazonaws.com https://*.s3.*.amazonaws.com",
   "media-src 'self' blob: https://*.s3.amazonaws.com https://*.s3.*.amazonaws.com",
   "font-src 'self' data:",
-  "connect-src 'self'",
+  "connect-src 'self' https://*.s3.amazonaws.com https://*.s3.*.amazonaws.com",
   "frame-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",
@@ -27,9 +27,7 @@ function applySecurityHeaders(response: NextResponse, request: NextRequest): Nex
   if (request.nextUrl.protocol === "https:" || forwardedProto === "https") {
     response.headers.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains");
   }
-  if (true) {
-    response.headers.set("X-Frame-Options", "SAMEORIGIN");
-  }
+  response.headers.set("X-Frame-Options", "SAMEORIGIN");
   if (pathname.startsWith("/vendor/three/")) {
     response.headers.set("Access-Control-Allow-Origin", "*");
     response.headers.set("Cross-Origin-Resource-Policy", "cross-origin");
@@ -54,6 +52,10 @@ function isPasswordAuthEnabledEnv(): boolean {
 }
 
 function isCognitoAuthConfiguredEnv(): boolean {
+  const oauthFlag = process.env.MCP_OAUTH_ENABLED?.trim().toLowerCase();
+  if (oauthFlag === "false" || oauthFlag === "0" || oauthFlag === "no" || oauthFlag === "off") {
+    return false;
+  }
   return Boolean(
     process.env.COGNITO_USER_POOL_ID?.trim() &&
       process.env.COGNITO_CLIENT_ID?.trim() &&
@@ -96,7 +98,37 @@ function hasTrustedOidcHeader(request: NextRequest): boolean {
   );
 }
 
+export function shouldRewriteRootToMcp(
+  method: string,
+  pathname: string,
+  headers: { get(name: string): string | null },
+): boolean {
+  if (pathname !== "/") return false;
+  const upperMethod = method.toUpperCase();
+  if (upperMethod === "POST") {
+    const ct = (headers.get("content-type") ?? "").toLowerCase();
+    const hasAuth = Boolean(headers.get("authorization")?.trim());
+    const hasMcpSession = Boolean(headers.get("mcp-session-id")?.trim());
+    const accept = (headers.get("accept") ?? "").toLowerCase();
+    // Next.js Server Actions use the `Next-Action` header — never hijack those.
+    if (headers.get("next-action")) return false;
+    return ct.includes("application/json") || hasAuth || hasMcpSession || accept.includes("text/event-stream");
+  }
+  if (upperMethod === "DELETE") {
+    return Boolean(headers.get("mcp-session-id")?.trim() || headers.get("authorization")?.trim());
+  }
+  return false;
+}
+
 export function middleware(request: NextRequest) {
+  // Rewrite root-URL MCP JSON-RPC requests (e.g. POST /) internally to /mcp
+  // so connectors that strip /mcp on reconnect never hit a 404 while GET / still renders Studio.
+  if (shouldRewriteRootToMcp(request.method, request.nextUrl.pathname, request.headers)) {
+    const mcpUrl = request.nextUrl.clone();
+    mcpUrl.pathname = "/mcp";
+    return NextResponse.rewrite(mcpUrl);
+  }
+
   if (process.env.MAINTENANCE_MODE === "true") {
     const { pathname } = request.nextUrl;
     const headers = {

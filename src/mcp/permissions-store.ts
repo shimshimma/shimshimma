@@ -34,7 +34,7 @@ interface CacheEntry {
   fetchedAtMs: number;
 }
 
-const CACHE_TTL_MS = 5_000;
+const CACHE_TTL_MS = 25_000;
 const g = globalThis as typeof globalThis & {
   __shimshimmaPermissionsCache?: Map<string, CacheEntry>;
 };
@@ -112,9 +112,9 @@ export async function loadPermissionsSnapshot(
         `SELECT principal_id, match_type, match_value, role, can_upload, can_delegate,
                 allowed_shims, denied_shims, allowed_scopes, enabled, notes, updated_by, updated_at
          FROM public.oauth_principals
-         WHERE tenant_id = $1
+         WHERE tenant_id = $1 AND match_type <> 'anonymous'
          ORDER BY
-           CASE match_type WHEN 'sub' THEN 1 WHEN 'email' THEN 2 WHEN 'group' THEN 3 WHEN 'anonymous' THEN 4 ELSE 5 END,
+           CASE match_type WHEN 'sub' THEN 1 WHEN 'email' THEN 2 WHEN 'group' THEN 3 ELSE 4 END,
            match_value ASC`,
         [tenantId],
       ),
@@ -157,7 +157,6 @@ export async function loadPermissionsSnapshot(
       shim_name: normalizeShimSlug(r.shim_name),
       access_class: r.access_class,
       min_role: r.min_role,
-      allow_anonymous: Boolean(r.allow_anonymous),
       required_scopes: asStringArray(r.required_scopes, ["mcp:tools"]),
       notes: r.notes,
       updated_by: r.updated_by,
@@ -238,14 +237,13 @@ export async function upsertShimPermission(args: {
   shimName: string;
   accessClass: ShimAccessClass;
   minRole: McpRole;
-  allowAnonymous?: boolean;
   requiredScopes?: string[];
   notes?: string | null;
   updatedBy?: string;
 }): Promise<ShimPermissionRule> {
   const tenantId = args.tenantId ?? "default";
   const shimName = normalizeShimSlug(args.shimName);
-  const allowAnonymous = Boolean(args.allowAnonymous);
+  const allowAnonymous = false;
   const scopes =
     args.requiredScopes?.map((s) => s.trim().toLowerCase()).filter(Boolean) ?? [];
   const requiredScopes = scopes.length > 0 ? scopes : ["mcp:tools"];
@@ -278,7 +276,6 @@ export async function upsertShimPermission(args: {
     shim_name: shimName,
     access_class: args.accessClass,
     min_role: args.minRole,
-    allow_anonymous: allowAnonymous,
     required_scopes: requiredScopes,
     notes: args.notes ?? null,
     updated_by: args.updatedBy ?? "operator",
@@ -304,7 +301,7 @@ export async function upsertOAuthPrincipal(args: {
   const tenantId = args.tenantId ?? "default";
   const principalId = args.principalId?.trim() || `prin_${ulid()}`;
   const matchValue =
-    args.matchType === "default" || args.matchType === "anonymous"
+    args.matchType === "default"
       ? "*"
       : args.matchValue.trim().toLowerCase();
   const allowedShims = (args.allowedShims ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean);

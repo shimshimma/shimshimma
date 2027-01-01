@@ -6,9 +6,6 @@ export {
   type SignInActionResult,
 } from "./auth";
 export {
-  updateClientRoleAction,
-} from "./clients";
-export {
   deleteOAuthClientAction,
   deleteOAuthPrincipalAction,
   updateOAuthClientAction,
@@ -18,9 +15,8 @@ export {
 } from "./permissions";
 export {
   approveHeldJobAction,
-  delegateTaskAction,
   rejectHeldJobAction,
-} from "./delegation";
+} from "./approvals";
 export {
   republishShimAction,
   runShimTaskAction,

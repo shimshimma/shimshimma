@@ -145,43 +145,6 @@ export async function evaluateShimReadiness(args: {
   }
 
   // 2. Client delegation shim
-  if (runtime === "client_shim") {
-    const hasProtocol = Boolean(
-      args.manifest.client_protocol &&
-        typeof args.manifest.client_protocol === "object" &&
-        !Array.isArray(args.manifest.client_protocol),
-    );
-    checks.push({
-      name: "client_protocol",
-      ok: hasProtocol,
-      detail: hasProtocol
-        ? "Self-describing client_protocol present."
-        : "Missing manifest.client_protocol descriptor.",
-    });
-    let clientCount = 0;
-    try {
-      const res = await pool.query<{ cnt: string }>(
-        `SELECT COUNT(*)::text AS cnt FROM public.client_profiles WHERE tenant_id = $1`,
-        [tenantId],
-      );
-      clientCount = Number(res.rows[0]?.cnt ?? "0");
-      checks.push({
-        name: "registered_clients",
-        ok: true,
-        detail: `${clientCount} registered client(s).`,
-      });
-    } catch (err) {
-      checks.push({
-        name: "registered_clients",
-        ok: false,
-        detail: err instanceof Error ? err.message : String(err),
-      });
-    }
-    return hasProtocol
-      ? finalize("ready", `Delegation shim ready (${clientCount} registered client(s)).`)
-      : finalize("failed", "Missing client_protocol metadata on client_shim.");
-  }
-
   // 3. Dynamic Python virtualenv shims (python_venv / .py)
   if (runtime === "python_venv" || isPythonShimEntrypoint(args.entrypoint)) {
     if (!isPythonShimEntrypoint(args.entrypoint)) {

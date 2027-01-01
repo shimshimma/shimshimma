@@ -209,6 +209,8 @@ class _Logger:
     def warn(self, msg, fields=None): self._emit("warn", msg, fields)
     def error(self, msg, fields=None): self._emit("error", msg, fields)
 
+
+
 def _main():
     payload = json.loads(sys.stdin.read() or "{}")
     module_path = payload["module_path"]

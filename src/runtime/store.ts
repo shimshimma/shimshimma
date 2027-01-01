@@ -101,6 +101,7 @@ export async function loadInstalledShims(options?: {
   includeUnpublished?: boolean;
   includeRevoked?: boolean;
 }): Promise<InstalledShim[]> {
+  await hydrateAppSecretsCache();
   const allowedStatuses = ["published"];
   if (options?.includeUnpublished ?? true) allowedStatuses.push("unpublished");
   if (options?.includeRevoked) allowedStatuses.push("revoked");

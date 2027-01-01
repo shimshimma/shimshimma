@@ -1,5 +1,16 @@
 # Deploying to AWS Amplify Gen 3
 
+## 0. Multi-Server Discovery & Switching (Live from Amplify)
+
+`amplify.jsonc` does not hardcode an app name, so one checkout can manage multiple Amplify apps (for example, a private `shim` server and a public `shimma` demo server):
+
+```bash
+./setup.sh servers                  # Auto-discovers all Amplify apps in your AWS account
+./setup.sh use shimma               # Switches active app (.shimshimma.active)
+./setup.sh public-core              # S3 + MCP_OAUTH_ENABLED=false + 3-day cleanup (no Cognito)
+./setup.sh clone-shim claymation@1.0.0 --from shim
+```
+
 ## 1. Configure App Prefix & Core AWS Resources
 
 Run `./setup.sh core` to interactively choose your **App Prefix** (persisted locally in gitignored `.shimshimma.prefix`, or pass `--prefix <name>`):

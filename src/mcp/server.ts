@@ -10,13 +10,11 @@ import { ulid } from "ulid";
 import {
   createPresignedUploadUrl,
   getPresignedAssetUrl,
-  headAssetInS3,
   isS3BackupConfigured,
   isValidStagedS3Key,
 } from "@/aws/s3";
 import { pool } from "@/aws/db";
 import { parseAliasedClientId } from "@/core/client-alias";
-import { normalizeClientIdAlias } from "@/core/envelope-normalizer";
 import { processEnvelope } from "@/core/envelope-processor";
 import { createLogger } from "@/core/logger";
 import {
@@ -55,7 +53,6 @@ import { loadPermissionsSnapshot } from "@/mcp/permissions-store";
 import {
   authorizeMcpShimAuthoring,
   authorizeMcpShimCall,
-  canAccessDelegationTools,
   canAccessUpload,
   getToolAuthorizationSummary,
   resolvePrincipalFromDbRules,
@@ -66,13 +63,7 @@ import {
 } from "@/mcp/policy";
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
-const MCP_INLINE_MEDIA_MAX_BYTES = 1024 * 1024;
-
-type McpContentBlock =
-  | { type: "text"; text: string }
-  | { type: "image" | "audio"; data: string; mimeType: string }
-  | { type: "resource_link"; uri: string; name: string; mimeType: string; description: string }
-  | { type: "resource"; resource: { uri: string; mimeType: string; blob: string } };
+// Multi-artifact MCP content block types and budgets live in @/mcp/media-response
 
 export interface McpToolDefinition {
   name: string;
@@ -88,11 +79,10 @@ export interface McpToolDefinition {
 export const MCP_SERVER_INSTRUCTIONS = [
   "You are connected to ShimShimma via MCP. All file uploads and downloads flow through Amazon S3.",
   "1. Stay invisible: run tool calls, uploads, and handoffs quietly. Share the result or one short status line — never narrate tool names, internal IDs (req_, job_, delegation_token), or JSON envelopes unless asked.",
-  "2. Bare 'shimshimma', 'check shimshimma', 'down', or a scheduled tick: call list_tasks (or its shortcut down) first. For each pending delegation, call get_task(job_id), run the real native prompt/skill/flow verbatim (never simulate remote skills locally), and call complete_task(job_id, outcome, summary, output) or missing_inputs if outcome is 'needs_input'. Share finished requests; if nothing is waiting, say 'All caught up — nothing waiting right now.' (or exit silently on a scheduled tick).",
   "3. Canonical client_id families: claude, gemini, muse, quick (AWS Quick), copilot, codex, antigravity. Connected instances append a two-word alias (e.g. gemini-fuzzy-ferret) so multiple sessions can claim delegated work exclusively.",
   "4. Run shims (3 task paces): call list_tools to inspect schemas, readiness, and pace. Fast (<15s) returns inline; Medium (1–2 min) polls get_result(job_id, wait_seconds: 25); Come back later (delegated or held for operator approval — never self-approve) tells the user calmly and checks later with get_result(job_id).",
   "4a. AI-capable tasks use the connected chat model by default. Call submit_task normally or step_run without ai_mode to use custom_ai tickets; answer each ticket with this connected chat model and immediately resume step_run until DONE. Use ai_mode:'api' only when the user asks for the shim's native provider/API. Never add mailbox/proxy instructions to API-mode requests.",
-  "5. S3 uploads: call upload_file with inline content/content_base64 (up to 10 MB) or mode 'presigned_url' for large files, then pass artifact_id or s3_key into submit_task or complete_task (via s3_key / outputs[{ mode: 's3_key', value: s3_key }]).",
+  "5. S3 uploads: call upload_file with inline content/content_base64 (up to 10 MB) or mode 'presigned_url' for large files, then pass artifact_id or s3_key into submit_task.",
   "6. Cross-chat skills & AWS Quick flows: pure passthrough — never simulate locally. Call submit_task with shim 'delegate', task 'delegate_task' (or 'delegate_fanout'), execution_mode 'passthrough', action_type ('skill' or 'flow'), exact target_action, verbatim action_inputs, and a self-contained prompt. Never fabricate missing values or leave placeholders. On AWS Quick ('quick'), run flows via a background task with exact values verbatim.",
   "7. Step-up auth & scheduled checks: public shims work without OAuth; protected shims trigger OAuth sign-in automatically. Only when asked, configure your chat client's native scheduler every 5–15 min (min 2 min) to check list_tasks.",
   "8. Author, test & version shims interactively (Flow-style): read resource `shimshimma://spec/shim-format-v2` or call `get_shim_format` for the v2.0 spec and starter blueprints. Use `get_shim_bundle` to inspect an installed shim, `clone_shim` to fork it, `try_shim_draft` to run single inputs or up to 6 `variants[]` commands in the sandbox without touching live shims, `publish_shim` (with `dry_run: true` first or live with a `reason`) to create/update revisions, `get_shim_history` to view the revision timeline, and `rollback_shim` to restore any earlier revision or pause/resume.",
@@ -151,63 +141,6 @@ function getMcpPromptMessages(name: string) {
 }
 
 export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
-  {
-    name: "list_tasks",
-    description:
-      "List pending delegated tasks assigned to this chat client (and optionally recent completed handoffs). Call this when checking ShimShimma for waiting work.",
-    annotations: { readOnlyHint: true, openWorldHint: false },
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        client_id: {
-          type: "string",
-          description: "Optional canonical client ID override (defaults to the authenticated connector client ID).",
-        },
-        include_completed: {
-          type: "boolean",
-          description: "Include completed delegations requested by this client in the last 24 hours (default true).",
-        },
-      },
-    },
-  },
-  {
-    name: "down",
-    description:
-      "Shortcut for list_tasks — check the dispatch mailbox for pending delegated tasks assigned to this chat client and recent completed handoffs.",
-    annotations: { readOnlyHint: true, openWorldHint: false },
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        client_id: {
-          type: "string",
-          description: "Optional canonical client ID override (defaults to the authenticated connector client ID).",
-        },
-        include_completed: {
-          type: "boolean",
-          description: "Include completed delegations requested by this client in the last 24 hours (default true).",
-        },
-      },
-    },
-  },
-  {
-    name: "get_task",
-    description:
-      "Read the full details, action inputs, prompt, and execution instructions for a specific shim task (job_id).",
-    annotations: { readOnlyHint: true, openWorldHint: false },
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["job_id"],
-      properties: {
-        job_id: {
-          type: "string",
-          description: "The job ID (e.g. job_01...).",
-        },
-      },
-    },
-  },
   {
     name: "list_tools",
     description:
@@ -302,7 +235,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
     name: "submit_task",
     description:
-      "Submit a shim request with automatic 3-pace execution: 'fast' (returns inline), 'medium' (1–2 min; returns running + job_id if longer), or 'later' (async delegations / approval-gated jobs). Image, audio, and video artifacts up to 1 MiB are returned as embedded MCP media content when supported; larger artifacts include a resource link and download metadata. AI-capable tasks default to the connected chat model; set ai_mode:'api' only when the user requests the shim's native provider. Existing approval rules apply.",
+      "Submit a shim request with automatic 3-pace execution: 'fast' (returns inline), 'medium' (1–2 min; returns running + job_id if longer), or 'later' (async delegations / approval-gated jobs). Returns all generated artifacts as native MCP content blocks: images and audio (up to 1 MiB inline), videos (resource_link with direct URL + inline resource when small), interactive Three.js/HTML, SVG, and code/JSON files as embedded text resources so clients can use them directly. AI-capable tasks default to the connected chat model; set ai_mode:'api' only when the user requests the shim's native provider. Existing approval rules apply.",
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
@@ -311,7 +244,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
       properties: {
         shim: {
           type: "string",
-          description: "Shim name (e.g. claymation, gemini, openrouter, playwright, polly, bedrock, amplify-knowledge-base, delegate, youtube-upload).",
+          description: "Shim name (e.g. claymation, gemini, openrouter, playwright, polly, bedrock, amplify-knowledge-base, youtube-upload).",
         },
         version: {
           type: "string",
@@ -319,7 +252,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
         },
         task: {
           type: "string",
-          description: "Task name declared on the shim (e.g. generate_model, ask_model, record_script, synthesize, delegate_task).",
+          description: "Task name declared on the shim (e.g. generate_model, ask_model, record_script, synthesize).",
         },
         inputs: {
           type: "object",
@@ -348,70 +281,6 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
         idempotency_key: {
           type: "string",
           description: "Optional idempotency key for safe retries.",
-        },
-      },
-    },
-  },
-  {
-    name: "complete_task",
-    description:
-      "Submit the result of a pending delegated task assigned to this chat client. Reuses ShimShimma's complete_delegation envelope processor and S3 storage.",
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["job_id", "summary"],
-      properties: {
-        job_id: {
-          type: "string",
-          description: "The delegated job_id being completed.",
-        },
-        outcome: {
-          type: "string",
-          enum: ["succeeded", "needs_input", "failed"],
-          description: "Completion outcome (default 'succeeded').",
-        },
-        summary: {
-          type: "string",
-          description: "Short plain-English summary of what was completed (or why it failed / needs input).",
-        },
-        output: {
-          type: "string",
-          description: "Convenience plain-text/Markdown result body (stored as reply output when outputs is omitted).",
-        },
-        s3_key: {
-          type: "string",
-          description: "Optional staged S3 key returned by upload_file (mode: 'presigned_url') to register as a media/file artifact on this task.",
-        },
-        s3_keys: {
-          type: "array",
-          items: { type: "string" },
-          description: "Optional list of staged S3 keys to register as media/file artifacts on this task.",
-        },
-        artifact_id: {
-          type: "string",
-          description: "Optional existing artifact_id (e.g. from upload_file) to attach to this task.",
-        },
-        outputs: {
-          type: "array",
-          description:
-            "Structured output items (name, mime_type, value, optional mode 'inline' | 'inline_base64' | 's3_key' | 'artifact_id'). For mode 's3_key' or 'artifact_id', s3_key / artifact_id may be passed instead of value.",
-          items: {
-            type: "object",
-            properties: {
-              name: { type: "string" },
-              mime_type: { type: "string" },
-              mode: { type: "string", enum: ["inline", "inline_base64", "s3_key", "artifact_id"] },
-              value: { type: "string" },
-              s3_key: { type: "string" },
-              artifact_id: { type: "string" },
-            },
-          },
-        },
-        missing_inputs: {
-          type: "array",
-          items: { type: "string" },
-          description: "List of missing required fields when outcome is 'needs_input'.",
         },
       },
     },
@@ -805,64 +674,23 @@ function toolOk(payload: Record<string, unknown>): {
   };
 }
 
-async function toolOkWithInlineMedia(
+async function toolOkWithPayloadMedia(
   payload: Record<string, unknown>,
   tenantId: string,
-  artifactId: string | null,
-  downloadUrl: string | null,
+  origin: string,
+  extraArtifact?: { artifactId?: string | null; downloadUrl?: string | null; s3DownloadUrl?: string | null },
 ) {
-  if (!artifactId) return toolOk(payload);
-  try {
-    const result = await pool.query<{ mime_type: string; byte_size: string; data_base64: string | null }>(
-      `SELECT a.mime_type, a.byte_size::text,
-              CASE WHEN a.byte_size <= $3 THEN b.data_base64 ELSE NULL END AS data_base64
-       FROM public.artifacts a
-       LEFT JOIN public.artifact_blobs b ON b.artifact_id = a.artifact_id AND b.tenant_id = a.tenant_id
-       WHERE a.artifact_id = $1 AND a.tenant_id = $2
-         AND (a.mime_type LIKE 'image/%' OR a.mime_type LIKE 'audio/%' OR a.mime_type LIKE 'video/%')
-       LIMIT 1`,
-      [artifactId, tenantId, MCP_INLINE_MEDIA_MAX_BYTES],
-    );
-    const audio = result.rows[0];
-    if (!audio) return toolOk(payload);
-    const mediaName = `${artifactId}${audio.mime_type.startsWith("image/") ? ".image" : audio.mime_type.startsWith("audio/") ? ".audio" : ".video"}`;
-    const mediaBlock: McpContentBlock | null = audio.data_base64 && (!audio.mime_type.startsWith("video/") || downloadUrl)
-      ? audio.mime_type.startsWith("image/")
-        ? { type: "image", data: audio.data_base64, mimeType: audio.mime_type }
-        : audio.mime_type.startsWith("audio/")
-          ? { type: "audio", data: audio.data_base64, mimeType: audio.mime_type }
-          : { type: "resource", resource: { uri: downloadUrl!, mimeType: audio.mime_type, blob: audio.data_base64 } }
-      : downloadUrl
-        ? { type: "resource_link", uri: downloadUrl, name: mediaName, mimeType: audio.mime_type, description: `Open or download ${audio.mime_type} artifact (${audio.byte_size} bytes).` }
-        : null;
-    if (!mediaBlock) return toolOk(payload);
-    return {
-      content: [
-        { type: "text" as const, text: JSON.stringify(payload, null, 2) },
-        mediaBlock,
-      ],
-      isError: false as const,
-    };
-  } catch {
-    // Keep the normal artifact response available when inline media lookup is unavailable.
-    return toolOk(payload);
-  }
-}
-
-async function toolOkWithPayloadMedia(payload: Record<string, unknown>, tenantId: string, origin: string) {
-  const result = payload.result && typeof payload.result === "object" && !Array.isArray(payload.result)
-    ? payload.result as Record<string, unknown>
-    : {};
-  const artifactId = typeof result.artifact_id === "string" && result.artifact_id.startsWith("art_")
-    ? result.artifact_id
-    : null;
-  const rawUrl = typeof payload.download_url === "string"
-    ? payload.download_url
-    : typeof result.download_url === "string" ? result.download_url : null;
-  const downloadUrl = rawUrl?.startsWith("http")
-    ? rawUrl
-    : artifactId ? makeDownloadUrl(origin, artifactId) : null;
-  return toolOkWithInlineMedia(payload, tenantId, artifactId, downloadUrl);
+  const extras =
+    extraArtifact?.artifactId && extraArtifact.artifactId.startsWith("art_")
+      ? [
+          {
+            artifactId: extraArtifact.artifactId,
+            downloadUrl: extraArtifact.downloadUrl ?? null,
+            s3DownloadUrl: extraArtifact.s3DownloadUrl ?? null,
+          },
+        ]
+      : [];
+  return buildToolOkWithArtifacts(payload, tenantId, origin, extras);
 }
 
 function toolErr(
@@ -886,238 +714,6 @@ function toolErr(
   };
 }
 
-async function handleListTasks(
-  args: Record<string, unknown>,
-  ctx: McpRequestContext,
-) {
-  const authzCtx = await resolveRequestAuthz(ctx);
-  const accessCheck = canAccessDelegationTools(authzCtx.principal, {
-    resolvedPolicy: authzCtx.resolvedPolicy,
-    shimPermission: authzCtx.shimPermBySlug.get("delegate") ?? null,
-    grantedScopes: authzCtx.grantedScopes,
-  });
-  if (!accessCheck.allowed) {
-    return toolErr(`${accessCheck.message} ${accessCheck.hint}`, accessCheck.code, {
-      requiresAuth: accessCheck.requiresAuth,
-    });
-  }
-  const tenantId = ctx.tenantId ?? "default";
-  const requestedCid =
-    typeof args.client_id === "string" && args.client_id.trim()
-      ? normalizeClientIdAlias(args.client_id).toLowerCase()
-      : ctx.clientId;
-  if (requestedCid !== ctx.clientId && authzCtx.resolvedPolicy.role !== "admin") {
-    return toolErr(
-      `Only admin OAuth principals may inspect tasks for another client_id ('${requestedCid}').`,
-      "MCP_FORBIDDEN",
-    );
-  }
-  const rawCid = requestedCid;
-  const parsedCaller = parseAliasedClientId(rawCid);
-  const includeCompleted = args.include_completed !== false;
-
-  await ensureMcpClientRegistered(tenantId, ctx.clientId);
-
-  // Atomically claim unclaimed family-targeted tasks exclusively for this worker
-  // only when the caller is inspecting its own mailbox.
-  if (rawCid === ctx.clientId && parsedCaller.alias && parsedCaller.family !== rawCid) {
-    await claimFamilyDelegatedTasks(tenantId, parsedCaller.family, rawCid);
-  }
-
-  const [assignedRes, completedRes] = await Promise.all([
-    pool.query<{
-      job_id: string;
-      parent_job_id: string | null;
-      client_id: string;
-      namespace: string;
-      task_name: string;
-      input_json: Record<string, unknown> | null;
-      result_json: Record<string, unknown> | null;
-      created_at: string | Date;
-    }>(
-      `SELECT job_id, parent_job_id, client_id, namespace, task_name, input_json, result_json, created_at
-       FROM public.jobs
-       WHERE tenant_id = $1
-         AND target_client_id = $2
-         AND state = 'delegated'
-       ORDER BY created_at ASC
-       LIMIT 25`,
-      [tenantId, rawCid],
-    ),
-    includeCompleted
-      ? pool.query<{
-          job_id: string;
-          target_client_id: string | null;
-          state: string;
-          result_json: Record<string, unknown> | null;
-          updated_at: string | Date;
-        }>(
-          `SELECT job_id, target_client_id, state, result_json, updated_at
-           FROM public.jobs
-           WHERE tenant_id = $1
-             AND client_id = $2
-             AND runtime = 'client_shim'
-             AND state IN ('succeeded', 'failed', 'expired')
-             AND updated_at > now() - interval '24 hours'
-           ORDER BY updated_at DESC
-           LIMIT 20`,
-          [tenantId, rawCid],
-        )
-      : Promise.resolve({ rows: [] }),
-  ]);
-
-  const pending_tasks = assignedRes.rows.map((r) => {
-    const res = r.result_json ?? {};
-    const actionType =
-      typeof res.action_type === "string"
-        ? res.action_type
-        : typeof extractRawInputValue(r.input_json, "action_type") === "string"
-          ? String(extractRawInputValue(r.input_json, "action_type"))
-          : "prompt";
-    const targetAction =
-      typeof res.target_action === "string"
-        ? res.target_action
-        : typeof extractRawInputValue(r.input_json, "target_action") === "string"
-          ? String(extractRawInputValue(r.input_json, "target_action"))
-          : null;
-    const promptVal = extractRawInputValue(r.input_json, "prompt");
-    return {
-      job_id: r.job_id,
-      ...(r.parent_job_id ? { parent_job_id: r.parent_job_id } : {}),
-      from_client_id: r.client_id,
-      namespace: r.namespace,
-      action_type: actionType,
-      target_action: targetAction,
-      prompt_preview: typeof promptVal === "string" ? promptVal.slice(0, 300) : "",
-      created_at: new Date(r.created_at).toISOString(),
-    };
-  });
-
-  const completed_requests = completedRes.rows.map((r) => ({
-    job_id: r.job_id,
-    target_client_id: r.target_client_id,
-    state: r.state,
-    summary: typeof r.result_json?.summary === "string" ? r.result_json.summary : null,
-    updated_at: new Date(r.updated_at).toISOString(),
-  }));
-
-  return toolOk({
-    client_id: rawCid,
-    client_family: parsedCaller.family,
-    ...(parsedCaller.alias ? { client_alias: parsedCaller.alias } : {}),
-    pending_count: pending_tasks.length,
-    pending_tasks,
-    ...(includeCompleted ? { completed_requests } : {}),
-  });
-}
-
-async function handleGetTask(
-  args: Record<string, unknown>,
-  ctx: McpRequestContext,
-) {
-  const authzCtx = await resolveRequestAuthz(ctx);
-  const accessCheck = canAccessDelegationTools(authzCtx.principal, {
-    resolvedPolicy: authzCtx.resolvedPolicy,
-    shimPermission: authzCtx.shimPermBySlug.get("delegate") ?? null,
-    grantedScopes: authzCtx.grantedScopes,
-  });
-  if (!accessCheck.allowed) {
-    return toolErr(`${accessCheck.message} ${accessCheck.hint}`, accessCheck.code, {
-      requiresAuth: accessCheck.requiresAuth,
-    });
-  }
-  const tenantId = ctx.tenantId ?? "default";
-  const jobId = typeof args.job_id === "string" ? args.job_id.trim() : "";
-  if (!jobId) return toolErr("Missing required argument 'job_id'.", "INVALID_INPUT");
-
-  const { rows } = await pool.query<{
-    job_id: string;
-    parent_job_id: string | null;
-    client_id: string;
-    target_client_id: string | null;
-    namespace: string;
-    shim_version_id: string;
-    task_name: string;
-    state: string;
-    input_json: Record<string, unknown> | null;
-    result_json: Record<string, unknown> | null;
-    created_at: string | Date;
-    updated_at: string | Date;
-  }>(
-    `SELECT job_id, parent_job_id, client_id, target_client_id, namespace, shim_version_id,
-            task_name, state, input_json, result_json, created_at, updated_at
-     FROM public.jobs
-     WHERE tenant_id = $1 AND job_id = $2
-     LIMIT 1`,
-    [tenantId, jobId],
-  );
-  const job = rows[0];
-  if (!job) return toolErr(`Unknown job_id: ${jobId}`, "NOT_FOUND");
-  const callerParsed = parseAliasedClientId(ctx.clientId);
-  if (job.target_client_id !== ctx.clientId && job.client_id !== ctx.clientId) {
-    if (
-      job.state === "delegated" &&
-      callerParsed.alias &&
-      job.target_client_id === callerParsed.family
-    ) {
-      const claimRes = await pool.query<{ target_client_id: string }>(
-        `UPDATE public.jobs
-         SET target_client_id = $3, updated_at = now()
-         WHERE tenant_id = $1 AND job_id = $2 AND target_client_id = $4 AND state = 'delegated'
-         RETURNING target_client_id`,
-        [tenantId, jobId, ctx.clientId, callerParsed.family],
-      );
-      if ((claimRes.rowCount ?? claimRes.rows.length) === 0) {
-        return toolErr(`Job '${jobId}' was already claimed by another '${callerParsed.family}' worker.`, "FORBIDDEN");
-      }
-      job.target_client_id = ctx.clientId;
-    } else {
-      return toolErr(`Job '${jobId}' is not assigned to client '${ctx.clientId}'.`, "FORBIDDEN");
-    }
-  }
-
-  const res = job.result_json ?? {};
-  const actionType =
-    typeof res.action_type === "string"
-      ? res.action_type
-      : typeof extractRawInputValue(job.input_json, "action_type") === "string"
-        ? String(extractRawInputValue(job.input_json, "action_type"))
-        : "prompt";
-  const targetAction =
-    typeof res.target_action === "string"
-      ? res.target_action
-      : typeof extractRawInputValue(job.input_json, "target_action") === "string"
-        ? String(extractRawInputValue(job.input_json, "target_action"))
-        : null;
-  const rawActionInputs = extractRawInputValue(job.input_json, "action_inputs");
-  const actionInputs =
-    rawActionInputs && typeof rawActionInputs === "object" && !Array.isArray(rawActionInputs)
-      ? rawActionInputs
-      : {};
-  const promptVal = extractRawInputValue(job.input_json, "prompt");
-
-  return toolOk({
-    job_id: job.job_id,
-    ...(job.parent_job_id ? { parent_job_id: job.parent_job_id } : {}),
-    from_client_id: job.client_id,
-    target_client_id: job.target_client_id,
-    namespace: job.namespace,
-    shim: job.shim_version_id,
-    task: job.task_name,
-    state: job.state,
-    action_type: actionType,
-    target_action: targetAction,
-    action_inputs: actionInputs,
-    execution_mode:
-      typeof res.execution_mode === "string" ? res.execution_mode : "passthrough",
-    prompt: typeof promptVal === "string" ? promptVal : "",
-    instructions:
-      "Execute the requested prompt/skill/flow natively with exact values verbatim (never fabricate missing values). Call complete_task with the outcome, summary, and output (or missing_inputs if outcome='needs_input').",
-    created_at: new Date(job.created_at).toISOString(),
-    updated_at: new Date(job.updated_at).toISOString(),
-  });
-}
-
 async function handleListTools(
   args: Record<string, unknown>,
   ctx: McpRequestContext,
@@ -1128,8 +724,7 @@ async function handleListTools(
   if (!authzCtx.resolvedPolicy.enabled) {
     return toolErr(
       authzCtx.resolvedPolicy.disabledReason ?? "Your access has been disabled by an administrator.",
-      authzCtx.principal.provider === "anonymous" ? "MCP_AUTH_REQUIRED" : "MCP_FORBIDDEN",
-      { requiresAuth: authzCtx.principal.provider === "anonymous" },
+      "MCP_FORBIDDEN",
     );
   }
 
@@ -1179,7 +774,6 @@ async function handleListTools(
         approval_rule: row.manifest_json?.approval_rule ?? "auto",
         access: authz.access,
         authorized: authz.authorized,
-        anonymous_allowed: authz.anonymous_allowed,
         ...(authz.requires_auth ? { requires_auth: true } : {}),
         required_role: authz.required_role,
         pace: pace.pace,
@@ -1460,9 +1054,6 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
       grantedScopes: authzCtx.grantedScopes,
     });
     if (!authz.allowed) return toolErr(`${authz.message} ${authz.hint}`, authz.code, { requiresAuth: authz.requiresAuth });
-    if (authzCtx.principal.provider === "anonymous" && (meta.approvalRule === "operator_required" || meta.runtime === "client_shim")) {
-      return toolErr(`Sign in via OAuth to run '${shimName}:${taskName}'.`, "MCP_AUTH_REQUIRED", { requiresAuth: true });
-    }
 
     const newRunId = `run_${ulid()}`;
     const jobId = `job_${ulid()}`;
@@ -1759,16 +1350,6 @@ async function handleSubmitTask(
       requiresAuth: authz.requiresAuth,
     });
   }
-  if (
-    authzCtx.principal.provider === "anonymous" &&
-    (meta.approvalRule === "operator_required" || meta.runtime === "client_shim")
-  ) {
-    return toolErr(
-      `Sign in via OAuth to run '${shim}:${task}'. Anonymous access is limited to immediate, no-consequence shims.`,
-      "MCP_AUTH_REQUIRED",
-      { requiresAuth: true },
-    );
-  }
 
   const paceInfo = classifyTaskPace({
     shimName: shim,
@@ -1914,251 +1495,11 @@ async function handleSubmitTask(
         : {}),
     result: jobObj,
   };
-  return await toolOkWithInlineMedia(responsePayload, tenantId, returnedState === "succeeded" ? artId : null, downloadUrl);
-}
-
-async function handleCompleteTask(
-  args: Record<string, unknown>,
-  ctx: McpRequestContext,
-) {
-  const authzCtx = await resolveRequestAuthz(ctx);
-  const accessCheck = canAccessDelegationTools(authzCtx.principal, {
-    resolvedPolicy: authzCtx.resolvedPolicy,
-    shimPermission: authzCtx.shimPermBySlug.get("delegate") ?? null,
-    grantedScopes: authzCtx.grantedScopes,
-  });
-  if (!accessCheck.allowed) {
-    return toolErr(`${accessCheck.message} ${accessCheck.hint}`, accessCheck.code, {
-      requiresAuth: accessCheck.requiresAuth,
-    });
-  }
-  const tenantId = ctx.tenantId ?? "default";
-  const jobId = typeof args.job_id === "string" ? args.job_id.trim() : "";
-  const summary = typeof args.summary === "string" ? args.summary.trim() : "";
-  if (!jobId || !summary) {
-    return toolErr("Arguments 'job_id' and 'summary' are required.", "INVALID_INPUT");
-  }
-
-  const outcome =
-    args.outcome === "needs_input" || args.outcome === "failed" ? args.outcome : "succeeded";
-
-  const { rows } = await pool.query<{
-    job_id: string;
-    namespace: string;
-    target_client_id: string | null;
-    state: string;
-    delegation_token: string | null;
-  }>(
-    `SELECT job_id, namespace, target_client_id, state, delegation_token
-     FROM public.jobs
-     WHERE tenant_id = $1 AND job_id = $2
-     LIMIT 1`,
-    [tenantId, jobId],
-  );
-  const job = rows[0];
-  if (!job) return toolErr(`Unknown job_id: ${jobId}`, "NOT_FOUND");
-  if (job.state !== "delegated") {
-    return toolErr(`Job '${jobId}' is in state '${job.state}', expected 'delegated'.`, "CONFLICT");
-  }
-  if (job.target_client_id !== ctx.clientId) {
-    return toolErr(
-      `Job '${jobId}' is assigned to '${job.target_client_id ?? "unknown"}', not '${ctx.clientId}'.`,
-      "FORBIDDEN",
-    );
-  }
-  if (!job.delegation_token) {
-    return toolErr(`Job '${jobId}' is missing its server delegation token.`, "INTERNAL_ERROR");
-  }
-
-  const outputs: Array<{
-    name: string;
-    mode: "inline" | "inline_base64" | "s3_key" | "artifact_id";
-    mime_type: string;
-    value: string;
-  }> = [];
-
-  if (Array.isArray(args.outputs)) {
-    for (let idx = 0; idx < args.outputs.length; idx++) {
-      const o = args.outputs[idx];
-      if (!o || typeof o !== "object" || Array.isArray(o)) continue;
-      const rec = o as Record<string, unknown>;
-      const explicitMode = typeof rec.mode === "string" ? rec.mode.trim() : "";
-      const aliasS3Key = typeof rec.s3_key === "string" ? rec.s3_key.trim() : "";
-      const aliasArtId = typeof rec.artifact_id === "string" ? rec.artifact_id.trim() : "";
-      const mode: "inline" | "inline_base64" | "s3_key" | "artifact_id" =
-        explicitMode === "s3_key" || (!explicitMode && aliasS3Key)
-          ? "s3_key"
-          : explicitMode === "artifact_id" || (!explicitMode && aliasArtId)
-            ? "artifact_id"
-            : explicitMode === "inline_base64"
-              ? "inline_base64"
-              : "inline";
-      const value =
-        mode === "s3_key"
-          ? typeof rec.value === "string" && rec.value.trim()
-            ? rec.value.trim()
-            : aliasS3Key
-          : mode === "artifact_id"
-            ? typeof rec.value === "string" && rec.value.trim()
-              ? rec.value.trim()
-              : aliasArtId
-            : typeof rec.value === "string"
-              ? rec.value
-              : JSON.stringify(rec.value ?? "");
-      if (!value && (mode === "s3_key" || mode === "artifact_id")) continue;
-      const defaultName =
-        mode === "s3_key"
-          ? value.split("/").pop()?.trim() || `output_${idx + 1}`
-          : `output_${idx + 1}`;
-      const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : defaultName;
-      const mimeType =
-        typeof rec.mime_type === "string" && rec.mime_type.trim()
-          ? rec.mime_type.trim()
-          : mode === "s3_key"
-            ? guessMimeType(name || value)
-            : "text/plain";
-      outputs.push({ name, mode, mime_type: mimeType, value });
-    }
-  }
-
-  const seenS3Keys = new Set(
-    outputs.filter((o) => o.mode === "s3_key").map((o) => o.value),
-  );
-  const seenArtIds = new Set(
-    outputs.filter((o) => o.mode === "artifact_id").map((o) => o.value),
-  );
-
-  const pushS3Key = (rawKey: unknown) => {
-    if (typeof rawKey !== "string") return;
-    const key = rawKey.trim();
-    if (!key || seenS3Keys.has(key)) return;
-    seenS3Keys.add(key);
-    const basename = key.split("/").pop()?.trim() || "upload.bin";
-    outputs.push({
-      name: basename,
-      mode: "s3_key",
-      mime_type: guessMimeType(basename),
-      value: key,
-    });
-  };
-  pushS3Key(args.s3_key);
-  if (Array.isArray(args.s3_keys)) {
-    for (const k of args.s3_keys) pushS3Key(k);
-  }
-  if (typeof args.artifact_id === "string" && args.artifact_id.trim()) {
-    const artId = args.artifact_id.trim();
-    if (!seenArtIds.has(artId)) {
-      seenArtIds.add(artId);
-      outputs.push({
-        name: artId,
-        mode: "artifact_id",
-        mime_type: "application/octet-stream",
-        value: artId,
-      });
-    }
-  }
-
-  if (typeof args.output === "string" && !Array.isArray(args.outputs)) {
-    outputs.push({
-      name: "reply",
-      mode: "inline",
-      mime_type: "text/plain",
-      value: args.output,
-    });
-  } else if (outputs.length === 0 && outcome === "succeeded") {
-    outputs.push({
-      name: "reply",
-      mode: "inline",
-      mime_type: "text/plain",
-      value: summary,
-    });
-  }
-
-  // Auto-detect staged uploads/... keys referenced inside plain-text replies
-  if (outcome === "succeeded" && isS3BackupConfigured()) {
-    const detectedKeys = extractReferencedStagedS3Keys(args.output, args.summary);
-    const toPrepend: Array<{ name: string; mode: "s3_key"; mime_type: string; value: string }> = [];
-    for (const key of detectedKeys) {
-      if (seenS3Keys.has(key)) continue;
-      const head = await headAssetInS3(key);
-      if (!head) continue;
-      seenS3Keys.add(key);
-      const basename = key.split("/").pop()?.trim() || "upload.bin";
-      toPrepend.push({
-        name: basename,
-        mode: "s3_key",
-        mime_type: guessMimeType(basename),
-        value: key,
-      });
-    }
-    if (toPrepend.length > 0) {
-      outputs.unshift(...toPrepend);
-    }
-  }
-
-  const missingInputs = Array.isArray(args.missing_inputs)
-    ? args.missing_inputs.filter((m): m is string => typeof m === "string" && m.trim().length > 0)
-    : undefined;
-
-  const processed = await processEnvelope({
-    tenantId,
-    clientId: ctx.clientId,
-    envelope: {
-      protocol_version: "1.0",
-      message_type: "request",
-      request_id: `req_${ulid()}`,
-      idempotency_key: crypto.randomUUID(),
-      operation: "complete_delegation",
-      namespace: job.namespace || "demo",
-      payload: {
-        job_id: job.job_id,
-        delegation_token: job.delegation_token,
-        outcome,
-        summary,
-        outputs,
-        ...(missingInputs && missingInputs.length > 0 ? { missing_inputs: missingInputs } : {}),
-      },
-    },
-  });
-
-  if (processed.httpStatus >= 400) {
-    return toolErr(
-      typeof processed.responseBody.error === "string"
-        ? processed.responseBody.error
-        : "Failed to complete delegation.",
-    );
-  }
-
-  const jobBody =
-    processed.responseBody.job && typeof processed.responseBody.job === "object"
-      ? (processed.responseBody.job as Record<string, unknown>)
-      : {};
-  const rawOutputs = Array.isArray(jobBody.outputs) ? jobBody.outputs : [];
-  const artifacts = rawOutputs
-    .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === "object"))
-    .map((o) => {
-      const artId = typeof o.artifact_id === "string" ? o.artifact_id : "";
-      const s3Download = typeof o.s3_download_url === "string" ? o.s3_download_url : undefined;
-      return {
-        artifact_id: artId,
-        name: typeof o.name === "string" ? o.name : artId,
-        mime_type: typeof o.mime_type === "string" ? o.mime_type : "application/octet-stream",
-        byte_size: typeof o.byte_size === "number" ? o.byte_size : Number(o.byte_size ?? 0),
-        download_url: artId
-          ? makeDownloadUrl(ctx.origin, artId)
-          : typeof o.download_url === "string"
-            ? o.download_url
-            : "",
-        ...(s3Download ? { s3_download_url: s3Download } : {}),
-      };
-    });
-
-  return toolOk({
-    job_id: job.job_id,
-    outcome,
-    state: outcome === "succeeded" ? "succeeded" : "failed",
-    summary,
-    ...(artifacts.length > 0 ? { artifacts } : {}),
+  if (returnedState !== "succeeded") return toolOk(responsePayload);
+  return await toolOkWithPayloadMedia(responsePayload, tenantId, ctx.origin, {
+    artifactId: artId,
+    downloadUrl,
+    s3DownloadUrl,
   });
 }
 
@@ -2167,13 +1508,6 @@ async function handleGetResult(
   ctx: McpRequestContext,
 ) {
   const authzCtx = await resolveRequestAuthz(ctx);
-  if (authzCtx.principal.provider === "anonymous" && !authzCtx.resolvedPolicy.enabled) {
-    return toolErr(
-      authzCtx.resolvedPolicy.disabledReason ?? "Anonymous MCP access is disabled. Sign in via OAuth.",
-      "MCP_AUTH_REQUIRED",
-      { requiresAuth: true },
-    );
-  }
   const tenantId = ctx.tenantId ?? "default";
   const jobId = typeof args.job_id === "string" ? args.job_id.trim() : "";
   if (!jobId) return toolErr("Missing required argument 'job_id'.", "INVALID_INPUT");
@@ -2208,13 +1542,6 @@ async function handleGetResult(
     job = rows[0];
     if (!job) return toolErr(`Unknown job_id: ${jobId}`, "NOT_FOUND");
     if (job.client_id !== ctx.clientId && job.target_client_id !== ctx.clientId) {
-      if (authzCtx.principal.provider === "anonymous") {
-        return toolErr(
-          `Sign in via OAuth to inspect job '${jobId}'.`,
-          "MCP_AUTH_REQUIRED",
-          { requiresAuth: true },
-        );
-      }
       return toolErr(`Job '${jobId}' does not belong to client '${ctx.clientId}'.`, "FORBIDDEN");
     }
 
@@ -2315,14 +1642,12 @@ async function handleGetResult(
     created_at: new Date(job.created_at).toISOString(),
     updated_at: new Date(job.updated_at).toISOString(),
   };
-  return await toolOkWithInlineMedia(
-    responsePayload,
-    tenantId,
-    job.state === "succeeded" && primaryArtifact && /^(image|audio|video)\//.test(primaryArtifact.mime_type)
-      ? primaryArtifact.artifact_id
-      : null,
-    primaryDownload,
-  );
+  if (job.state !== "succeeded") return toolOk(responsePayload);
+  return await toolOkWithPayloadMedia(responsePayload, tenantId, ctx.origin, {
+    artifactId: primaryArtifact?.artifact_id ?? null,
+    downloadUrl: primaryDownload,
+    s3DownloadUrl: primaryS3Download,
+  });
 }
 
 function formatMcpAuthoringActor(
@@ -2349,6 +1674,15 @@ async function assertShimAuthoringAccess(
   | { ok: true; actor: string; authzCtx: RequestAuthzContext }
   | { ok: false; err: ReturnType<typeof toolErr> }
 > {
+  if (!isMcpOAuthEnabled()) {
+    return {
+      ok: false,
+      err: toolErr(
+        "Shim uploading and authoring over MCP are disabled when OAuth is off. Manage shims directly at the DB and S3 level via ./setup.sh (create-shim, install-shim, clone-shim).",
+        "SHIM_UPLOAD_DISABLED",
+      ),
+    };
+  }
   const authzCtx = await resolveRequestAuthz(ctx);
   const slug = opts.targetShim ? normalizeShimSlug(opts.targetShim) : "";
   const shimPermission = slug ? authzCtx.shimPermBySlug.get(slug) ?? null : null;
@@ -2962,11 +2296,6 @@ async function callMcpTool(
   ctx: McpRequestContext,
 ) {
   switch (name) {
-    case "list_tasks":
-    case "down":
-      return handleListTasks(args, ctx);
-    case "get_task":
-      return handleGetTask(args, ctx);
     case "list_tools":
       return handleListTools(args, ctx);
     case "upload_file":
@@ -2975,8 +2304,6 @@ async function callMcpTool(
       return handleStepRun(args, ctx);
     case "submit_task":
       return handleSubmitTaskWithAiDefault(args, ctx);
-    case "complete_task":
-      return handleCompleteTask(args, ctx);
     case "get_result":
       return handleGetResult(args, ctx);
     case "get_shim_format":

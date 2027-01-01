@@ -7,17 +7,21 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-PREFIX_FILE="${ROOT_DIR}/.shimshimma.prefix"
+ACTIVE_APP_FILE="${ROOT_DIR}/.shimshimma.active"
+LEGACY_PREFIX_FILE="${ROOT_DIR}/.shimshimma.prefix"
 
 read_saved_prefix() {
-  if [[ -f "${PREFIX_FILE}" ]]; then
-    local saved
-    saved="$(tr -d '[:space:]' < "${PREFIX_FILE}" | tr '[:upper:]' '[:lower:]')"
-    if [[ -n "${saved}" ]]; then
-      printf '%s' "${saved}"
-      return
+  local f
+  for f in "${ACTIVE_APP_FILE}" "${LEGACY_PREFIX_FILE}"; do
+    if [[ -f "${f}" ]]; then
+      local saved
+      saved="$(tr -d '[:space:]' < "${f}" | tr '[:upper:]' '[:lower:]')"
+      if [[ -n "${saved}" ]]; then
+        printf '%s' "${saved}"
+        return
+      fi
     fi
-  fi
+  done
   printf ''
 }
 
@@ -37,17 +41,16 @@ read_default_app_name() {
       return
     fi
   fi
-  printf '%s' "shim"
+  printf ''
 }
 
 save_app_prefix() {
   local prefix="$1"
   if [[ "${DRY_RUN}" -eq 1 ]]; then
-    printf '  [dry-run] Save app prefix "%s" to %s
-' "${prefix}" "${PREFIX_FILE}"
+    printf '  [dry-run] Set active Amplify app "%s" in %s\n' "${prefix}" "${ACTIVE_APP_FILE}"
     return
   fi
-  printf '%s\n' "${prefix}" > "${PREFIX_FILE}"
+  printf '%s\n' "${prefix}" > "${ACTIVE_APP_FILE}"
 }
 
 usage() {
@@ -58,7 +61,10 @@ Usage:
   ./setup.sh <command> [options]
 
 Subcommands:
-  core           Recommended baseline: runs 's3' then 'cognito'
+  servers        Discover and list all Amplify servers in your AWS account (alias: list-servers)
+  use <app>      Switch the active Amplify server (saved in .shimshimma.active; no hardcoded defaults)
+  core           Private server baseline: runs 's3' then 'cognito'
+  public-core    Public demo baseline: runs 's3' + MCP_OAUTH_ENABLED=false + RUN_RETENTION_DAYS=3 (no Cognito)
   s3             Create/reuse encrypted TLS-only S3 bucket & connect Amplify S3 integration
   cognito        Create/reuse invite-only Cognito User Pool, Hosted UI domain, confidential
                  App Client, 5 RBAC groups, initial shim-admin user (permanent password),
@@ -70,6 +76,10 @@ Subcommands:
   polly          Enable Polly with the Amplify execution role (or explicitly create IAM user keys)
   openrouter     Set OPENROUTER_API_KEY (secret) and optional OPENROUTER_DEFAULT_MODEL
   youtube        Set YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN (secrets)
+  cleanup-runs   Immediately purge runs & S3 artifacts older than --days N (default 3) directly in DB + S3
+  schedule-cleanup Configure AWS EventBridge Scheduler (every 3 days) + CRON_SECRET + RUN_RETENTION_DAYS=3
+  install-shim   Install a local shim directory or .zip directly into DB + S3 (no HTTP upload)
+  clone-shim     Pull a shim from a source server and publish it directly into this DB + S3
   status         Inspect live Amplify vars and report readiness for Core + every aws_bridge shim
 
 Global options:
@@ -132,6 +142,31 @@ Examples:
 EOF
 }
 
+# Switch active Amplify server (saved in .shimshimma.active)
+if [[ "${1:-}" == "use" ]]; then
+  TARGET_APP="$(printf '%s' "${2:-}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]//g')"
+  if [[ -z "${TARGET_APP}" ]]; then
+    echo "Usage: ./setup.sh use <amplify-app-name>" >&2
+    exit 1
+  fi
+  printf '%s\n' "${TARGET_APP}" > "${ACTIVE_APP_FILE}"
+  printf 'Active Amplify server switched to: %s (https://%s.amplify.app)\n' "${TARGET_APP}" "${TARGET_APP}"
+  exit 0
+fi
+
+# Direct DB + S3 shim commands (bypass HTTP upload endpoints completely)
+if [[ "${1:-}" == "install-shim" || "${1:-}" == "clone-shim" || "${1:-}" == "cleanup-runs" ]]; then
+  SUBCMD="$1"
+  shift
+  if ! command -v node >/dev/null 2>&1; then
+    echo "Error: Node.js 22+ is required for './setup.sh ${SUBCMD}'." >&2
+    exit 1
+  fi
+  exec node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON \
+    --import "${ROOT_DIR}/tests/support/register-ts.mjs" \
+    "${ROOT_DIR}/scripts/shim_db_ctl.mjs" "${SUBCMD}" "$@"
+fi
+
 COMMAND=""
 CONFIG_FILE=""
 DRY_RUN=0
@@ -153,13 +188,15 @@ CLI_USER_GROUP=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    core|s3|cognito|cognito-user|add-user|bedrock|cloudflare|polly|openrouter|youtube|status)
+    servers|list-servers|core|public-core|s3|cognito|cognito-user|add-user|bedrock|cloudflare|polly|openrouter|youtube|schedule-cleanup|status)
       if [[ -n "${COMMAND}" ]]; then
         echo "Error: Unexpected extra command '$1' (already saw '${COMMAND}')." >&2
         exit 1
       fi
       if [[ "$1" == "add-user" ]]; then
         COMMAND="cognito-user"
+      elif [[ "$1" == "list-servers" ]]; then
+        COMMAND="servers"
       else
         COMMAND="$1"
       fi
@@ -220,19 +257,26 @@ if [[ -n "${CONFIG_FILE}" ]]; then
 fi
 
 SAVED_PREFIX="$(read_saved_prefix)"
-APP_PREFIX="${CLI_APP_PREFIX:-${APP_PREFIX:-${SAVED_PREFIX:-}}}"
-if [[ -z "${APP_PREFIX}" && "${NON_INTERACTIVE}" -eq 0 && "${COMMAND}" != "status" ]]; then
-  default_prefix="$(read_default_app_name)"
-  read -r -p "App prefix for AWS resources & Amplify app [${default_prefix}]: " prompted_prefix || true
-  APP_PREFIX="${prompted_prefix:-${default_prefix}}"
-fi
-APP_PREFIX="$(printf '%s' "${APP_PREFIX:-$(read_default_app_name)}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]//g')"
-if [[ -z "${APP_PREFIX}" ]]; then
-  echo "Error: APP_PREFIX must contain at least one lowercase letter or digit." >&2
-  exit 1
-fi
-if [[ "${APP_PREFIX}" != "${SAVED_PREFIX}" && "${COMMAND}" != "status" ]]; then
-  save_app_prefix "${APP_PREFIX}"
+APP_PREFIX="${CLI_APP_PREFIX:-${CLI_APP_NAME:-${APP_PREFIX:-${SAVED_PREFIX:-}}}}"
+if [[ "${COMMAND}" != "servers" ]]; then
+  if [[ -z "${APP_PREFIX}" && "${NON_INTERACTIVE}" -eq 0 ]]; then
+    default_prefix="$(read_default_app_name)"
+    if [[ -n "${default_prefix}" ]]; then
+      read -r -p "Amplify app / prefix [${default_prefix}]: " prompted_prefix || true
+      APP_PREFIX="${prompted_prefix:-${default_prefix}}"
+    else
+      read -r -p "Amplify app / prefix (e.g. shim, shimma): " prompted_prefix || true
+      APP_PREFIX="${prompted_prefix:-}"
+    fi
+  fi
+  APP_PREFIX="$(printf '%s' "${APP_PREFIX:-$(read_default_app_name)}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]//g')"
+  if [[ -z "${APP_PREFIX}" ]]; then
+    echo "Error: No active Amplify app set. Run './setup.sh servers' to list apps, './setup.sh use <app>' to pick one, or pass --app <name>." >&2
+    exit 1
+  fi
+  if [[ "${APP_PREFIX}" != "${SAVED_PREFIX}" && "${COMMAND}" != "status" ]]; then
+    save_app_prefix "${APP_PREFIX}"
+  fi
 fi
 APP_NAME="${CLI_APP_NAME:-${APP_NAME:-${APP_PREFIX}}}"
 AMPLIFY_ENV="${CLI_AMPLIFY_ENV:-${AMPLIFY_ENV:-production}}"
@@ -902,7 +946,6 @@ show_status() {
   printf '\naws_bridge shims:\n'
   report_line "playwright" "1" "No AWS keys required"
   report_line "amplify-knowledge-base" "1" "Uses Postgres (+ S3 if configured)"
-  report_line "delegate" "1" "Uses Postgres + MCP"
   report_line "bedrock" "${ok_bedrock}" "BEDROCK_REGION (./setup.sh bedrock)"
   report_line "cloudflare-ai" "${ok_cloudflare}" "CLOUDFLARE_API_TOKEN/ACCOUNT_ID (./setup.sh cloudflare)"
   report_line "polly" "${ok_polly}" "POLLY_USE_IAM_ROLE or bridge keys (./setup.sh polly)"
@@ -921,14 +964,138 @@ show_status() {
   fi
 }
 
+
+setup_schedule_cleanup() {
+  log_step "Scheduling 3-day demo run cleanup via AWS EventBridge (${APP_NAME} / ${AMPLIFY_ENV} / ${AWS_REGION})"
+  local retention_days="${RUN_RETENTION_DAYS:-3}"
+  local cron_secret="${CRON_SECRET:-}"
+  if [[ -z "${cron_secret}" ]]; then
+    cron_secret="$(openssl rand -hex 24 2>/dev/null || head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  fi
+
+  set_amplify_var RUN_RETENTION_DAYS "${retention_days}"
+  set_amplify_secret CRON_SECRET "${cron_secret}"
+
+  local conn_name="${APP_NAME}-cleanup-conn"
+  local dest_name="${APP_NAME}-cleanup-dest"
+  local rule_name="${APP_NAME}-cleanup-3d"
+  local endpoint="${APP_ORIGIN}/api/cron/cleanup?days=${retention_days}"
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    print_cmd aws events create-connection --region "${AWS_REGION}" --name "${conn_name}" --authorization-type API_KEY --auth-parameters "ApiKeyAuthParameters={ApiKeyName=x-cron-secret,ApiKeyValue=<redacted>}"
+    print_cmd aws events create-api-destination --region "${AWS_REGION}" --name "${dest_name}" --connection-arn "<conn-arn>" --invocation-endpoint "${endpoint}" --http-method POST
+    print_cmd aws events put-rule --region "${AWS_REGION}" --name "${rule_name}" --schedule-expression "rate(${retention_days} days)" --state ENABLED
+    printf '  [dry-run] Target %s every %s days (lazy in-app cleanup also active via RUN_RETENTION_DAYS=%s)\n' "${endpoint}" "${retention_days}" "${retention_days}"
+    return
+  fi
+
+  local conn_arn
+  conn_arn="$(aws events describe-connection --region "${AWS_REGION}" --name "${conn_name}" --query 'ConnectionArn' --output text 2>/dev/null || true)"
+  if [[ -z "${conn_arn}" || "${conn_arn}" == "None" ]]; then
+    conn_arn="$(aws events create-connection --region "${AWS_REGION}" --name "${conn_name}" \
+      --authorization-type API_KEY \
+      --auth-parameters "ApiKeyAuthParameters={ApiKeyName=x-cron-secret,ApiKeyValue=${cron_secret}}" \
+      --query 'ConnectionArn' --output text)"
+  else
+    aws events update-connection --region "${AWS_REGION}" --name "${conn_name}" \
+      --authorization-type API_KEY \
+      --auth-parameters "ApiKeyAuthParameters={ApiKeyName=x-cron-secret,ApiKeyValue=${cron_secret}}" >/dev/null
+  fi
+
+  local dest_arn
+  dest_arn="$(aws events describe-api-destination --region "${AWS_REGION}" --name "${dest_name}" --query 'ApiDestinationArn' --output text 2>/dev/null || true)"
+  if [[ -z "${dest_arn}" || "${dest_arn}" == "None" ]]; then
+    dest_arn="$(aws events create-api-destination --region "${AWS_REGION}" --name "${dest_name}" \
+      --connection-arn "${conn_arn}" \
+      --invocation-endpoint "${endpoint}" \
+      --http-method POST \
+      --query 'ApiDestinationArn' --output text)"
+  else
+    aws events update-api-destination --region "${AWS_REGION}" --name "${dest_name}" \
+      --connection-arn "${conn_arn}" \
+      --invocation-endpoint "${endpoint}" \
+      --http-method POST >/dev/null
+  fi
+
+  aws events put-rule --region "${AWS_REGION}" --name "${rule_name}" \
+    --schedule-expression "rate(${retention_days} days)" --state ENABLED >/dev/null
+
+  printf '  Configured EventBridge rule "%s" (rate(%s days)) -> %s\n' "${rule_name}" "${retention_days}" "${endpoint}"
+  printf '  Note: Attach an IAM role with events:InvokeApiDestination to rule "%s" if your account does not already have one, or rely on built-in lazy housekeeping (RUN_RETENTION_DAYS=%s).\n' "${rule_name}" "${retention_days}"
+}
+
+
+list_servers() {
+  log_step "Discovering AWS Amplify servers in ${AWS_REGION}"
+  local active
+  active="$(read_saved_prefix)"
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    print_cmd aws amplify list-apps --region "${AWS_REGION}" --query 'apps[*].[name,defaultDomain]' --output text
+    printf '  Active server (.shimshimma.active): %s\n' "${active:-<none>}"
+    return
+  fi
+
+  local apps_raw
+  apps_raw="$(aws amplify list-apps --region "${AWS_REGION}" --query 'apps[*].[name,defaultDomain]' --output text 2>/dev/null || true)"
+  if [[ -z "${apps_raw}" ]]; then
+    printf '  No Amplify apps found in %s.\n' "${AWS_REGION}"
+    printf '  Tip: create one with `aws amplifygen3 create --app <name>` or specify `--region <region>`.\n'
+    return
+  fi
+
+  printf '%-2s %-20s %-38s %s\n' "" "APP" "URL" "MODE"
+  while IFS=$'\t' read -r app_name domain; do
+    [[ -z "${app_name}" || "${app_name}" == "None" ]] && continue
+    local marker=" "
+    if [[ "${app_name}" == "${active}" ]]; then
+      marker="*"
+    fi
+    local url="https://${app_name}.amplify.app"
+    if [[ -n "${domain}" && "${domain}" != "None" ]]; then
+      url="https://${domain}"
+    fi
+    local mode="unknown"
+    local vars
+    vars="$(aws amplifygen3 var list --all --app "${app_name}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}" 2>/dev/null || true)"
+    if [[ -n "${vars}" ]]; then
+      if printf '%s\n' "${vars}" | grep -q '^MCP_OAUTH_ENABLED=false'; then
+        mode="public (OAuth off, read-only UI)"
+      elif printf '%s\n' "${vars}" | grep -q '^COGNITO_USER_POOL_ID='; then
+        mode="private (Cognito OAuth)"
+      else
+        mode="configured"
+      fi
+    fi
+    printf '%-2s %-20s %-38s %s\n' "${marker}" "${app_name}" "${url}" "${mode}"
+  done <<< "${apps_raw}"
+  printf '\nSwitch active server: ./setup.sh use <app>\n'
+}
+
+setup_public_core() {
+  log_step "Setting up public demo server (${APP_NAME} / ${AMPLIFY_ENV} / ${AWS_REGION})"
+  setup_s3
+  set_amplify_var MCP_OAUTH_ENABLED "false"
+  set_amplify_var RUN_RETENTION_DAYS "${RUN_RETENTION_DAYS:-3}"
+  printf '  Configured public demo mode: MCP_OAUTH_ENABLED=false, RUN_RETENTION_DAYS=%s (Cognito skipped).\n' "${RUN_RETENTION_DAYS:-3}"
+  printf '  Runtime autofills AMPLIFY_APP_NAME (%s), Postgres, and S3 automatically on deploy.\n' "${APP_NAME}"
+}
+
 # --- Dispatch ---
 
 ensure_aws_session
 
 case "${COMMAND}" in
+  servers)
+    list_servers
+    ;;
   core)
     setup_s3
     setup_cognito
+    print_deploy_reminder
+    ;;
+  public-core)
+    setup_public_core
     print_deploy_reminder
     ;;
   s3)
@@ -960,6 +1127,10 @@ case "${COMMAND}" in
     ;;
   youtube)
     setup_youtube
+    print_deploy_reminder
+    ;;
+  schedule-cleanup)
+    setup_schedule_cleanup
     print_deploy_reminder
     ;;
   status)

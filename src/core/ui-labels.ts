@@ -64,7 +64,7 @@ export const SHIM_CATEGORIES: readonly ShimCategoryMeta[] = [
   {
     id: "ai_routing",
     label: "AI & Routing",
-    description: "Compare cloud models or delegate tasks across connected assistants.",
+    description: "Compare and route cloud AI models (Bedrock, OpenRouter, Cloudflare AI).",
   },
   {
     id: "custom",
@@ -95,7 +95,6 @@ const SHIM_CATEGORY_MAP: Record<string, ShimCategoryId> = {
   cloudflare: "ai_routing",
   "workers-ai": "ai_routing",
   openrouter: "ai_routing",
-  delegate: "ai_routing",
   // Legacy slug fallbacks
   "playwright-recorder": "web_research",
   "amplify-kb": "web_research",
@@ -216,7 +215,6 @@ export const FRIENDLY_SHIM_NAMES: Record<string, string> = {
   cloudflare: "Cloudflare AI",
   "workers-ai": "Cloudflare AI",
   claymation: "Claymation 3D",
-  delegate: "Delegate",
   "example-mjs-shim": "Starter Template",
   "example-python-shim": "Python Starter Template",
   "hello-python": "Hello Python",
@@ -542,4 +540,48 @@ export function formatUptime(rawSeconds: number): string {
   if (hours > 0) return `${hours}h ${mins}m`;
   if (mins > 0) return `${mins}m`;
   return `${totalSec}s`;
+}
+
+export interface WebTryCheckShim {
+  runtime?: string | null;
+  ai_policy?: string | null;
+  readiness_status?: string | null;
+  tasks?: Array<{ name: string; ai_modes?: string[] }>;
+}
+
+/**
+ * Returns a plain-English reason why a shim or task cannot be run from the web UI's
+ * "Try" workbench (because it requires local AI / connected chat client via MCP IoC),
+ * or `null` when it is runnable directly on the server.
+ */
+export function getWebTryBlockReason(
+  shim: WebTryCheckShim,
+  taskName?: string | null,
+): string | null {
+  if (shim.ai_policy === "local_model") {
+    return "Requires local AI / connected chat model — run this shim from your MCP chat client.";
+  }
+  if (shim.runtime === "client_shim") {
+    return "Delegates to a connected chat client — run from your MCP chat client.";
+  }
+  const tasks = Array.isArray(shim.tasks) ? shim.tasks : [];
+  const targetTask = taskName ? tasks.find((t) => t.name === taskName) : null;
+  const checkTaskNeedsLocalAi = (t: { ai_modes?: string[] } | undefined | null): boolean => {
+    if (!t || !Array.isArray(t.ai_modes) || t.ai_modes.length === 0) return false;
+    const hasCustomAi = t.ai_modes.includes("custom_ai");
+    const hasApi = t.ai_modes.includes("api");
+    if (hasCustomAi && !hasApi) return true;
+    if (hasCustomAi && shim.readiness_status === "needs_secrets") return true;
+    return false;
+  };
+  if (targetTask) {
+    if (checkTaskNeedsLocalAi(targetTask)) {
+      return "This action requires your connected chat model (local AI via MCP) — run it from your chat client instead of the web preview.";
+    }
+    return null;
+  }
+  if (tasks.length > 0 && tasks.every((t) => checkTaskNeedsLocalAi(t))) {
+    return "All actions on this shim require your connected chat model (local AI via MCP) — run it from your chat client.";
+  }
+  return null;
 }

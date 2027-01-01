@@ -112,7 +112,7 @@ export default async function StudioPage({
 
   try {
     await pool.query("SELECT 1");
-    if (session.canEdit) {
+    if (session.canEdit || !oauthEnabled) {
       void maybeRunHousekeeping(60);
     }
     [initialRuns, initialShims, initialAssets, permissions] = await Promise.all([
@@ -136,7 +136,8 @@ export default async function StudioPage({
     ? mergeRecentErrors(getRecentErrors(15), initialRuns?.runs ?? [], 15)
     : [];
 
-  const viewData = session.canEdit
+  const showLivePreview = session.canEdit || !oauthEnabled;
+  const viewData = showLivePreview
     ? { runsData: initialRuns, shims: initialShims, assets: initialAssets }
     : redactForReadOnlyView({
         runsData: initialRuns,

@@ -337,7 +337,7 @@ function seedBuiltinShims(state: MemoryStoreState): void {
         shim_name: shimName,
         access_class: isOpen ? "open" : "protected",
         min_role: isOpen ? "member" : "protected",
-        allow_anonymous: isOpenAnon,
+        allow_anonymous: false,
         required_scopes: ["mcp:tools"],
         notes: isOpenAnon
           ? "Zero-credential tool available in open/anonymous mode"
@@ -380,15 +380,6 @@ function seedDefaultState(): MemoryStoreState {
   // once they actually connect via /mcp or are restored from user sync.
 
   const seededPrincipals: Array<Omit<OAuthPrincipalRow, "tenant_id" | "allowed_shims" | "denied_shims" | "allowed_scopes" | "enabled" | "updated_by" | "updated_at">> = [
-    {
-      principal_id: "prin_anonymous",
-      match_type: "anonymous",
-      match_value: "*",
-      role: "anonymous",
-      can_upload: false,
-      can_delegate: false,
-      notes: "Unauthenticated access for open zero-credential shims",
-    },
     {
       principal_id: "prin_default_viewer",
       match_type: "default",
@@ -1264,6 +1255,24 @@ export async function executeMemoryQuery<T extends QueryResultRow = QueryResultR
   }
 
   if (upper.includes("FROM PUBLIC.ARTIFACTS A") && upper.includes("LEFT JOIN PUBLIC.ARTIFACT_BLOBS B")) {
+    if (upper.includes("A.ARTIFACT_ID = ANY($1")) {
+      const ids = asStringArray(params[0]);
+      const tenantId = String(params[1] ?? "default");
+      const maxBytes = params[2] !== undefined ? Number(params[2]) : Number.MAX_SAFE_INTEGER;
+      const out: Array<Record<string, unknown>> = [];
+      for (const id of ids) {
+        const art = state.artifacts.get(id);
+        if (!art || art.tenant_id !== tenantId) continue;
+        const blob = state.artifactBlobs.get(id);
+        out.push({
+          ...art,
+          byte_size: String(art.byte_size),
+          content_type: blob?.content_type ?? art.mime_type,
+          data_base64: art.byte_size <= maxBytes ? (blob?.data_base64 ?? null) : null,
+        });
+      }
+      return makeResult(out as unknown as T[]);
+    }
     const artifactId = String(params[0] ?? "");
     const tenantId = upper.includes("A.TENANT_ID = $2") ? String(params[1] ?? "default") : "default";
     const art = state.artifacts.get(artifactId);
@@ -1303,6 +1312,7 @@ export async function executeMemoryQuery<T extends QueryResultRow = QueryResultR
           byte_size: String(a.byte_size),
           retention_class: a.retention_class,
           s3_key: a.s3_key,
+          s3_backup_key: a.s3_backup_key,
           created_at: a.created_at,
           shim_version_id: job?.shim_version_id ?? null,
           task_name: job?.task_name ?? null,
@@ -1348,6 +1358,69 @@ export async function executeMemoryQuery<T extends QueryResultRow = QueryResultR
     return makeResult(rows as unknown as T[]);
   }
 
+  // ---- SCHEDULED RUN & ARTIFACT CLEANUP ----
+  if (upper.startsWith("SELECT JOB_ID, S3_BACKUP_KEY FROM PUBLIC.JOBS") && upper.includes("CREATED_AT < $2")) {
+    const tenantId = String(params[0] ?? "default");
+    const cutoffMs = new Date(String(params[1] ?? "")).getTime();
+    const rows = Array.from(state.jobs.values())
+      .filter((j) => j.tenant_id === tenantId && new Date(j.created_at).getTime() < cutoffMs)
+      .map((j) => ({ job_id: j.job_id, s3_backup_key: j.s3_backup_key }));
+    return makeResult(rows as unknown as T[]);
+  }
+
+  if (upper.startsWith("SELECT ARTIFACT_ID, S3_KEY, S3_BACKUP_KEY FROM PUBLIC.ARTIFACTS") && upper.includes("SOURCE_JOB_ID = ANY($2")) {
+    const tenantId = String(params[0] ?? "default");
+    const jobIds = new Set(asStringArray(params[1]));
+    const cutoffMs = new Date(String(params[2] ?? "")).getTime();
+    const rows = Array.from(state.artifacts.values())
+      .filter(
+        (a) =>
+          a.tenant_id === tenantId &&
+          ((a.source_job_id && jobIds.has(a.source_job_id)) || new Date(a.created_at).getTime() < cutoffMs),
+      )
+      .map((a) => ({ artifact_id: a.artifact_id, s3_key: a.s3_key, s3_backup_key: a.s3_backup_key }));
+    return makeResult(rows as unknown as T[]);
+  }
+
+  if (upper.startsWith("DELETE FROM PUBLIC.ARTIFACT_BLOBS") && upper.includes("ARTIFACT_ID = ANY($2")) {
+    const tenantId = String(params[0] ?? "default");
+    const ids = new Set(asStringArray(params[1]));
+    let removed = 0;
+    for (const [k, b] of state.artifactBlobs.entries()) {
+      if (b.tenant_id === tenantId && ids.has(b.artifact_id)) {
+        state.artifactBlobs.delete(k);
+        removed += 1;
+      }
+    }
+    return makeResult([], removed);
+  }
+
+  if (upper.startsWith("DELETE FROM PUBLIC.ARTIFACTS") && upper.includes("ARTIFACT_ID = ANY($2")) {
+    const tenantId = String(params[0] ?? "default");
+    const ids = new Set(asStringArray(params[1]));
+    let removed = 0;
+    for (const [k, a] of state.artifacts.entries()) {
+      if (a.tenant_id === tenantId && ids.has(a.artifact_id)) {
+        state.artifacts.delete(k);
+        removed += 1;
+      }
+    }
+    return makeResult([], removed);
+  }
+
+  if (upper.startsWith("DELETE FROM PUBLIC.JOBS") && upper.includes("JOB_ID = ANY($2")) {
+    const tenantId = String(params[0] ?? "default");
+    const ids = new Set(asStringArray(params[1]));
+    let removed = 0;
+    for (const [k, j] of state.jobs.entries()) {
+      if (j.tenant_id === tenantId && ids.has(j.job_id)) {
+        state.jobs.delete(k);
+        removed += 1;
+      }
+    }
+    return makeResult([], removed);
+  }
+
   // ---- IDEMPOTENCY ----
   if (upper.startsWith("INSERT INTO PUBLIC.IDEMPOTENCY_RESPONSES")) {
     const tenantId = String(params[0] ?? "default");
@@ -1389,7 +1462,7 @@ export async function executeMemoryQuery<T extends QueryResultRow = QueryResultR
       shim_name: shimName,
       access_class: String(params[2] ?? "protected"),
       min_role: String(params[3] ?? "member"),
-      allow_anonymous: Boolean(params[4]),
+      allow_anonymous: false,
       required_scopes: asStringArray(params[5]),
       notes: (params[6] as string | null) ?? null,
       updated_by: String(params[7] ?? "operator"),
@@ -1400,7 +1473,7 @@ export async function executeMemoryQuery<T extends QueryResultRow = QueryResultR
 
   if (upper.includes("FROM PUBLIC.OAUTH_PRINCIPALS")) {
     const tenantId = String(params[0] ?? "default");
-    const order: Record<string, number> = { sub: 1, email: 2, group: 3, anonymous: 4, default: 5 };
+    const order: Record<string, number> = { sub: 1, email: 2, group: 3, default: 4 };
     const rows = Array.from(state.oauthPrincipals.values())
       .filter((r) => r.tenant_id === tenantId)
       .sort(

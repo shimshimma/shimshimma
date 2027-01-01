@@ -172,7 +172,7 @@ export async function registerS3Artifact(args: {
   name: string;
   s3Key: string;
   contentType?: string;
-  attestation?: "bridge_verified" | "client_delegated";
+  attestation?: "bridge_verified";
   includePresignedUrl?: boolean;
 }): Promise<PersistedArtifact | null> {
   const s3Key = args.s3Key.trim();
@@ -217,9 +217,7 @@ export async function registerS3Artifact(args: {
     ],
   );
 
-  const presignedUrl = args.includePresignedUrl
-    ? await getPresignedAssetUrl(s3Key, 3600)
-    : null;
+  const presignedUrl = await getPresignedAssetUrl(s3Key, 3600).catch(() => null);
 
   return {
     artifact_id: artifactId,
@@ -230,7 +228,7 @@ export async function registerS3Artifact(args: {
     download_url: downloadUrl,
     inline_url: inlineUrl,
     s3_backup_key: s3Key,
-    ...(args.includePresignedUrl ? { presigned_url: presignedUrl } : {}),
+    ...(presignedUrl ? { presigned_url: presignedUrl, s3_download_url: presignedUrl } : {}),
   };
 }
 
@@ -243,7 +241,7 @@ export async function persistShimArtifact(args: {
   name: string;
   contentType: string;
   bytes: Buffer;
-  attestation?: "bridge_verified" | "client_delegated";
+  attestation?: "bridge_verified";
   meta?: Record<string, unknown>;
   includePresignedUrl?: boolean;
   s3Key?: string;
@@ -272,10 +270,9 @@ export async function persistShimArtifact(args: {
     },
   }).catch(() => null);
 
-  const presignedUrl =
-    args.includePresignedUrl && s3BackupKey
-      ? await getPresignedAssetUrl(s3BackupKey, 3600)
-      : null;
+  const presignedUrl = s3BackupKey
+    ? await getPresignedAssetUrl(s3BackupKey, 3600).catch(() => null)
+    : null;
 
   const inlineBlobLimitBytes = 4 * 1024 * 1024;
   const storeBlobInPostgres = !s3BackupKey || args.bytes.length <= inlineBlobLimitBytes;
@@ -317,7 +314,7 @@ export async function persistShimArtifact(args: {
     download_url: downloadUrl,
     inline_url: inlineUrl,
     s3_backup_key: s3BackupKey,
-    ...(args.includePresignedUrl ? { presigned_url: presignedUrl } : {}),
+    ...(presignedUrl ? { presigned_url: presignedUrl, s3_download_url: presignedUrl } : {}),
   };
 }
 
@@ -1278,8 +1275,6 @@ export async function executeDynamicJsShim(args: {
     const mimeType =
       out.mime_type || (out.data_base64 ? "application/octet-stream" : "application/json");
     const persisted = await persistShimArtifact({
-      tenantId: args.tenantId,
-      namespace: args.namespace,
       jobId: args.jobId,
       shimVersionId: args.shimVersionId,
       taskName: args.taskName,
@@ -1621,13 +1616,22 @@ export async function executeDynamicPythonShim(args: {
   }
 
   const finalState = pyResult.status === "succeeded" ? "succeeded" : "failed";
-  const jobResult = {
+  const primaryPy = emittedOutputs[0] ?? null;
+  const jobResult: Record<string, unknown> = {
     summary: pyResult.summary,
-    outputs: pyResult.outputs,
+    outputs: emittedOutputs,
     artifacts: emittedOutputs,
     metrics: pyResult.metrics ?? {},
     logs: pyResult.logs,
     duration_ms: pyResult.duration_ms,
+    ...(primaryPy
+      ? {
+          artifact_id: primaryPy.artifact_id,
+          download_url: primaryPy.download_url,
+          inline_url: primaryPy.inline_url,
+          sha256: primaryPy.sha256,
+        }
+      : {}),
   };
   await pool.query(
     `UPDATE public.jobs SET state = $2, result_json = $3::jsonb, updated_at = now() WHERE job_id = $1`,

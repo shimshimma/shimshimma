@@ -18,7 +18,7 @@ function fail(msg) {
   process.exit(1);
 }
 
-const VALID_RUNTIMES = new Set(["aws_bridge", "client_shim", "amplify_js", "python_venv"]);
+const VALID_RUNTIMES = new Set(["aws_bridge", "amplify_js", "python_venv"]);
 const VALID_AI_POLICIES = new Set(["none", "hosted_api", "local_model"]);
 const VALID_STRATEGIES = new Set([
   "js_ready_hook",
@@ -26,7 +26,6 @@ const VALID_STRATEGIES = new Set([
   "smoke_task",
   "secrets_check",
   "bridge_probe",
-  "client_registry",
 ]);
 
 // 0. Ensure removed legacy / duplicate paths stay gone
@@ -37,7 +36,7 @@ if (fs.existsSync(path.join(root, "shimshimma-bus"))) fail("shimshimma-bus/ shou
 if (fs.existsSync(path.join(root, "src", "lib"))) fail("src/lib/ should stay removed; use src/{aws,mcp,runtime,core}/");
 if (fs.existsSync(path.join(root, "src", "shims"))) fail("src/shims/ should stay removed; use src/runtime/");
 if (fs.existsSync(path.join(root, "aistudio")) || fs.existsSync(path.join(root, "src", "aistudio"))) fail("aistudio/ directories should remain removed");
-for (const retiredShim of ["dep-audit", "gemini", "link-check", "pip", "skill-eval", "typst-preparation", "web-read"]) {
+for (const retiredShim of ["delegate", "dep-audit", "gemini", "link-check", "pip", "skill-eval", "typst-preparation", "web-read"]) {
   if (fs.existsSync(path.join(shimsDir, retiredShim))) {
     fail(`Retired shim directory should not exist: shims/${retiredShim}/`);
   }
@@ -235,7 +234,7 @@ for (const mf of migFiles) {
   }
 }
 for (const dir of dirs) {
-  if (dir === "template") continue;
+  if (dir === "template" || dir === "template-python") continue;
   const manifest = JSON.parse(fs.readFileSync(path.join(shimsDir, dir, "shim.json"), "utf-8"));
   const id = `${manifest.name}@${manifest.version}`;
   const seeded = seededManifests.get(id);
@@ -256,8 +255,10 @@ const logs = [];
 const ctx = { secrets: {}, fetch: () => { throw new Error("fetch disabled in template"); }, log: (m) => logs.push(m) };
 const readyRes = await tplMod.ready(ctx);
 if (!readyRes || readyRes.ready !== true) fail(`template ready() failed: ${JSON.stringify(readyRes)}`);
-const runRes = await tplMod.run({ task: "echo", params: { text: "ping" } }, ctx);
-if (runRes?.status !== "succeeded" || runRes?.outputs?.[0]?.inline_value?.upper !== "PING") {
+const runRes = await tplMod.run({ task: "respond", params: { text: "ping" } }, ctx);
+const jsonOut = runRes?.outputs?.find((o) => o.mime_type === "application/json");
+const mdOut = runRes?.outputs?.find((o) => o.mime_type === "text/markdown");
+if (runRes?.status !== "succeeded" || !mdOut || jsonOut?.inline_value?.upper !== "PING") {
   fail(`template run() failed: ${JSON.stringify(runRes)}`);
 }
 

@@ -46,7 +46,13 @@ export function getCognitoSessionSigningSecret(): string | null {
   return getActiveOperatorPassword();
 }
 
+export function isOAuthDisabledByEnv(): boolean {
+  const raw = process.env.MCP_OAUTH_ENABLED?.trim().toLowerCase();
+  return raw === "false" || raw === "0" || raw === "no" || raw === "off";
+}
+
 export function isOperatorCognitoAuthConfigured(): boolean {
+  if (isOAuthDisabledByEnv()) return false;
   return isCognitoOAuthConfigured() && Boolean(getCognitoSessionSigningSecret());
 }
 
@@ -524,6 +530,10 @@ export function isHeaderStoreOperatorAuthorized(headerStore: {
 }
 
 export function isRequestOperatorAuthorized(request: Request, artifactId?: string): boolean {
+  if (isOAuthDisabledByEnv()) {
+    // In no-OAuth preview mode, allow artifact preview/downloads but block operator write endpoints
+    return Boolean(artifactId);
+  }
   if (!isOperatorAuthConfigured()) return true;
   if (isHeaderStoreOperatorAuthorized(request.headers)) return true;
   if (artifactId) {
@@ -546,6 +556,16 @@ export function isRequestOperatorAuthorized(request: Request, artifactId?: strin
 }
 
 export async function getOperatorSessionState(): Promise<OperatorSessionState> {
+  if (isOAuthDisabledByEnv()) {
+    return {
+      authConfigured: false,
+      canEdit: false,
+      canSignInWithCognito: false,
+      canSignInWithPassword: false,
+      authMethod: "readonly",
+      username: null,
+    };
+  }
   const authConfigured = isOperatorAuthConfigured();
   const canSignInWithCognito = isOperatorCognitoAuthConfigured();
   const canSignInWithPassword = isOperatorPasswordAuthEnabled();
@@ -609,6 +629,9 @@ export async function getOperatorSessionState(): Promise<OperatorSessionState> {
 }
 
 export async function assertOperatorAuthorized(): Promise<void> {
+  if (isOAuthDisabledByEnv()) {
+    throw new Error("READ_ONLY_MODE: Web UI is read-only when OAuth is off. Make changes via DB/S3 CLI (./setup.sh).");
+  }
   if (!isOperatorAuthConfigured()) return;
   const { headers } = await import("next/headers");
   const headerStore = await headers();

@@ -7,7 +7,7 @@ export const NEW_SHIM_MANIFEST_TEMPLATE = JSON.stringify(
     ai_policy: "none",
     cost_class: "free",
     approval_rule: "auto",
-    description: "Transforms text inside Amplify's sandboxed JS runtime.",
+    description: "Conversational artifact-first JS shim: takes input, processes it, and returns a reply plus Markdown artifact.",
     readiness: {
       strategy: "js_ready_hook",
       notes: "Runs ready(ctx) before first publish and before first execution.",
@@ -16,13 +16,13 @@ export const NEW_SHIM_MANIFEST_TEMPLATE = JSON.stringify(
     secrets: [],
     tasks: [
       {
-        name: "transform",
-        description: "Uppercases and trims input text.",
-        when_to_use: "Use as a starter smoke test for dynamic amplify_js shims.",
+        name: "respond",
+        description: "Processes conversational input and responds with a primary Markdown artifact and structured JSON.",
+        when_to_use: "Use as a starter template for conversational artifact-first amplify_js shims.",
         example_inputs: [{ name: "text", mode: "inline", value: "hello" }],
         input_schema: {
           type: "object",
-          properties: { text: { type: "string", description: "Text to transform." } },
+          properties: { text: { type: "string", description: "Conversational input text to process." } },
           required: ["text"],
         },
         output_schema: { type: "object" },
@@ -33,49 +33,55 @@ export const NEW_SHIM_MANIFEST_TEMPLATE = JSON.stringify(
   2,
 );
 
-export const NEW_SHIM_CODE_TEMPLATE = `// Use ctx.logger.{trace,debug,info,warn,error}(msg, fields) for structured run + CloudWatch logs.
+export const NEW_SHIM_CODE_TEMPLATE = `// Conversational artifact-first JS shim: Input -> Process -> Crisp Reply + Primary Artifact
+// Use ctx.logger.{trace,debug,info,warn,error}(msg, fields) for structured run + CloudWatch logs.
 // Never log raw secrets, API keys, or tokens.
 export async function ready(ctx) {
-  ctx?.logger?.debug?.("Running hello-mjs ready hook");
   ctx?.logger?.info?.("hello-mjs ready in Amplify sandbox");
   return {
     ready: true,
     summary: "hello-mjs ready in Amplify sandbox",
-    checks: [{ name: "runtime", ok: true, detail: "no secrets or network required" }],
+    checks: [{ name: "runtime", ok: true, detail: "artifact-first conversational template" }],
   };
 }
 
 export async function run(input, ctx) {
   const startedAt = Date.now();
-  const task = String(input?.task ?? "transform");
-  const text = String(input?.params?.text ?? "").trim();
+  const task = String(input?.task ?? "respond");
+  const text = String(input?.params?.text ?? input?.params?.prompt ?? "").trim();
 
-  ctx?.logger?.debug?.("Received transform input", { task, char_count: text.length });
   if (!text) {
     ctx?.logger?.warn?.("Missing text parameter", { task });
     return { status: "failed", summary: "Missing required 'text' parameter.", outputs: [] };
   }
 
-  try {
-    const duration_ms = Math.max(0, Date.now() - startedAt);
-    ctx?.logger?.info?.("Transform succeeded", { task, char_count: text.length, duration_ms });
-    return {
-      status: "succeeded",
-      summary: \`Transformed \${text.length} char(s)\`,
-      outputs: [
-        {
-          name: "result.json",
-          mime_type: "application/json",
-          inline_value: { upper: text.toUpperCase(), length: text.length },
-        },
-      ],
-      metrics: { length: text.length, duration_ms },
-    };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    ctx?.logger?.error?.("Transform failed", { task, error: message });
-    return { status: "failed", summary: message, outputs: [] };
-  }
+  const words = text.split(/\s+/).filter(Boolean);
+  const reply = \`Processed \${words.length} word(s) (\${text.length} chars).\`;
+  const markdown = [
+    "# Response",
+    "",
+    \`> \${reply}\`,
+    "",
+    "## Result",
+    text.toUpperCase(),
+    "",
+  ].join("\n");
+
+  const duration_ms = Math.max(0, Date.now() - startedAt);
+  ctx?.logger?.info?.("Respond succeeded", { task, word_count: words.length, duration_ms });
+  return {
+    status: "succeeded",
+    summary: reply,
+    outputs: [
+      { name: "response.md", mime_type: "text/markdown", inline_value: markdown },
+      {
+        name: "result.json",
+        mime_type: "application/json",
+        inline_value: { reply, upper: text.toUpperCase(), word_count: words.length, length: text.length },
+      },
+    ],
+    metrics: { word_count: words.length, length: text.length, duration_ms },
+  };
 }
 `;
 
@@ -97,7 +103,7 @@ export const NEW_PYTHON_SHIM_MANIFEST_TEMPLATE = JSON.stringify(
     ai_policy: "none",
     cost_class: "free",
     approval_rule: "auto",
-    description: "Runs Python 3 code inside an isolated, cached virtualenv with optional PyPI packages.",
+    description: "Conversational artifact-first Python shim running in an isolated virtualenv.",
     readiness: {
       strategy: "python_ready_hook",
       notes: "Runs ready(ctx) inside an isolated uv / python3 -m venv environment.",
@@ -107,14 +113,14 @@ export const NEW_PYTHON_SHIM_MANIFEST_TEMPLATE = JSON.stringify(
     secrets: [],
     tasks: [
       {
-        name: "analyze",
+        name: "respond",
         ai_modes: ["api", "custom_ai"],
-        description: "Analyzes input text and returns structured JSON statistics.",
-        when_to_use: "Use as a starter template for Python virtualenv shims.",
+        description: "Processes conversational input in Python and returns a concise reply plus a Markdown artifact.",
+        when_to_use: "Use as a starter template for conversational artifact-first python_venv shims.",
         example_inputs: [{ name: "text", mode: "inline", value: "hello python" }],
         input_schema: {
           type: "object",
-          properties: { text: { type: "string", description: "Text to analyze." } },
+          properties: { text: { type: "string", description: "Conversational input text to process." } },
           required: ["text"],
         },
         output_schema: { type: "object" },
@@ -125,7 +131,8 @@ export const NEW_PYTHON_SHIM_MANIFEST_TEMPLATE = JSON.stringify(
   2,
 );
 
-export const NEW_PYTHON_SHIM_CODE_TEMPLATE = `# Runs inside an isolated virtualenv (uv or python3 -m venv).
+export const NEW_PYTHON_SHIM_CODE_TEMPLATE = `# Conversational artifact-first Python shim: Input -> Process -> Crisp Reply + Primary Artifact
+# Runs inside an isolated virtualenv (uv or python3 -m venv).
 # OpenAI-compatible SDKs automatically inherit OPENAI_BASE_URL for Shim IoC routing.
 import platform
 
@@ -139,19 +146,22 @@ def ready(ctx):
 
 def run(input_data, ctx):
     params = input_data.get("params", {}) if isinstance(input_data, dict) else {}
-    text = str(params.get("text", "")).strip()
+    text = str(params.get("text") or params.get("prompt") or "").strip()
     if not text:
         return {"status": "failed", "summary": "Missing required 'text' parameter.", "outputs": []}
     words = text.split()
+    reply = f"Processed {len(words)} word(s) in Python {platform.python_version()}."
+    markdown = f"# Python Response\n\n> {reply}\n\n## Result\n{text.upper()}\n"
     return {
         "status": "succeeded",
-        "summary": f"Analyzed {len(words)} word(s) in Python",
+        "summary": reply,
         "outputs": [
+            {"name": "response.md", "mime_type": "text/markdown", "inline_value": markdown},
             {
                 "name": "result.json",
                 "mime_type": "application/json",
-                "inline_value": {"upper": text.upper(), "word_count": len(words), "char_count": len(text)},
-            }
+                "inline_value": {"reply": reply, "upper": text.upper(), "word_count": len(words), "char_count": len(text)},
+            },
         ],
     }
 `;

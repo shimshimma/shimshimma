@@ -5,23 +5,22 @@
 // Zero Node/DB imports so WorkshopPanel and SettingsDrawer can import safely.
 import { normalizeShimSlug } from "@/core/ui-labels";
 
-export type McpRole = "anonymous" | "viewer" | "member" | "protected" | "admin";
+export type McpRole = "viewer" | "member" | "protected" | "admin";
 export type ShimAccessClass = "open" | "protected" | "disabled";
-export type OAuthPrincipalMatchType = "email" | "sub" | "group" | "default" | "anonymous";
+export type OAuthPrincipalMatchType = "email" | "sub" | "group" | "default";
 
 export interface McpPrincipalAuth {
   roles: McpRole[];
   groups: string[];
   subject?: string | null;
   email?: string | null;
-  provider: "anonymous" | "cognito" | "builtin" | "bearer";
+  provider: "cognito" | "builtin" | "bearer";
 }
 
 export interface ShimPermissionRule {
   shim_name: string;
   access_class: ShimAccessClass;
   min_role: McpRole;
-  allow_anonymous: boolean;
   required_scopes: string[];
   notes?: string | null;
   updated_by?: string;
@@ -88,7 +87,6 @@ export const MCP_ROLES: readonly McpRole[] = [
 ];
 
 const ROLE_RANK: Record<McpRole, number> = {
-  anonymous: -1,
   viewer: 0,
   member: 1,
   protected: 2,
@@ -155,7 +153,6 @@ export function resolveEffectiveShimPermission(
     return {
       ...opts.dbRule,
       shim_name: normalizeShimSlug(opts.dbRule.shim_name) || base,
-      allow_anonymous: Boolean(opts.dbRule.allow_anonymous),
       required_scopes: Array.isArray(opts.dbRule.required_scopes)
         ? opts.dbRule.required_scopes
         : ["mcp:tools"],
@@ -166,14 +163,8 @@ export function resolveEffectiveShimPermission(
     shim_name: base,
     access_class: "protected",
     min_role: "protected",
-    allow_anonymous: false,
     required_scopes: ["mcp:tools"],
   };
-}
-
-export function isAnonymousMcpEnabled(rules: readonly OAuthPrincipalRule[]): boolean {
-  const anonRule = rules.find((r) => r.match_type === "anonymous");
-  return Boolean(anonRule && anonRule.enabled);
 }
 
 export function resolveMcpRolesFromCognitoGroups(
@@ -243,40 +234,6 @@ export function resolvePrincipalFromDbRules(args: {
       deniedShims: ["*"],
       allowedScopes: [],
       matchedRuleIds: [],
-      source: "db",
-    };
-  }
-
-  // Anonymous unauthenticated callers are strictly opt-in via the DB 'anonymous' rule.
-  if (principal.provider === "anonymous") {
-    const anonRule = rules.find((r) => r.match_type === "anonymous");
-    if (!anonRule || !anonRule.enabled) {
-      return {
-        enabled: false,
-        disabledReason: "Anonymous MCP access is disabled. Sign in via OAuth to continue.",
-        role: "anonymous",
-        roles: ["anonymous"],
-        canUpload: false,
-        canDelegate: false,
-        allowedShims: [],
-        deniedShims: ["*"],
-        allowedScopes: [],
-        matchedRuleIds: anonRule ? [anonRule.principal_id] : [],
-        source: "db",
-      };
-    }
-    return {
-      enabled: true,
-      role: "anonymous",
-      roles: ["anonymous"],
-      canUpload: false,
-      canDelegate: false,
-      allowedShims: anonRule.allowed_shims.map(normalizeToken).filter(Boolean),
-      deniedShims: anonRule.denied_shims.map(normalizeToken).filter(Boolean),
-      allowedScopes: anonRule.allowed_scopes?.length
-        ? anonRule.allowed_scopes.map(normalizeToken).filter(Boolean)
-        : ["mcp:tools"],
-      matchedRuleIds: [anonRule.principal_id],
       source: "db",
     };
   }
@@ -453,15 +410,6 @@ export function canAccessUpload(
       message: string;
       hint: string;
     } {
-  if (principal.provider === "anonymous") {
-    return {
-      allowed: false,
-      code: "MCP_AUTH_REQUIRED",
-      requiresAuth: true,
-      message: "Sign in via OAuth to upload files to S3.",
-      hint: "Anonymous access is limited to public no-consequence shims.",
-    };
-  }
   const policy = opts?.resolvedPolicy;
   if (policy && !policy.enabled) {
     return {
@@ -498,100 +446,6 @@ export function canAccessUpload(
   };
 }
 
-export function canAccessDelegationTools(
-  principal: McpPrincipalAuth,
-  opts?: {
-    resolvedPolicy?: ResolvedPrincipalPolicy | null;
-    shimPermission?: ShimPermissionRule | null;
-    grantedScopes?: readonly string[];
-  },
-):
-  | { allowed: true }
-  | {
-      allowed: false;
-      code: "MCP_FORBIDDEN" | "MCP_AUTH_REQUIRED";
-      requiresAuth?: boolean;
-      message: string;
-      hint: string;
-    } {
-  if (principal.provider === "anonymous") {
-    return {
-      allowed: false,
-      code: "MCP_AUTH_REQUIRED",
-      requiresAuth: true,
-      message: "Sign in via OAuth to use cross-chat delegation tools.",
-      hint: "Anonymous access is limited to public no-consequence shims.",
-    };
-  }
-  const policy = opts?.resolvedPolicy;
-  if (policy && !policy.enabled) {
-    return {
-      allowed: false,
-      code: "MCP_FORBIDDEN",
-      message: policy.disabledReason ?? "Your access has been disabled by an administrator.",
-      hint: "Contact your workspace admin to re-enable access in Settings → Access & OAuth permissions.",
-    };
-  }
-  if (opts?.shimPermission?.access_class === "disabled") {
-    return {
-      allowed: false,
-      code: "MCP_FORBIDDEN",
-      message: "Cross-chat delegation ('delegate') is currently disabled for MCP.",
-      hint: "An operator can re-enable it in Shims → Delegate → Access & Health.",
-    };
-  }
-  if (policy && matchesShimPattern(policy.deniedShims, "delegate")) {
-    return {
-      allowed: false,
-      code: "MCP_FORBIDDEN",
-      message: "Cross-chat delegation ('delegate') is denied by your permission rule.",
-      hint: "Contact your workspace admin to update denied shims in Settings → Access & OAuth permissions.",
-    };
-  }
-  const requiredScopes = Array.from(
-    new Set(
-      [
-        "mcp:tools",
-        ...(Array.isArray(opts?.shimPermission?.required_scopes)
-          ? opts.shimPermission.required_scopes
-          : []),
-      ]
-        .map(normalizeToken)
-        .filter(Boolean),
-    ),
-  );
-  if (policy && !hasRequiredScopes(requiredScopes, policy.allowedScopes)) {
-    return {
-      allowed: false,
-      code: "MCP_FORBIDDEN",
-      message: `Cross-chat delegation requires OAuth scope(s): ${requiredScopes.join(", ")}.`,
-      hint: "Ask your workspace admin to allow the required scope(s) in Settings → Access & OAuth permissions.",
-    };
-  }
-  if (opts?.grantedScopes && !hasRequiredScopes(requiredScopes, opts.grantedScopes)) {
-    return {
-      allowed: false,
-      code: "MCP_FORBIDDEN",
-      message: `Your OAuth token is missing required scope(s): ${requiredScopes.join(", ")}.`,
-      hint: "Reconnect your MCP client via OAuth to request the required scope(s).",
-    };
-  }
-  if (
-    policy
-      ? policy.canDelegate
-      : hasMinimumRole(principal.roles, "protected") ||
-        hasExplicitShimGroup(principal.groups, "delegate")
-  ) {
-    return { allowed: true };
-  }
-  return {
-    allowed: false,
-    code: "MCP_FORBIDDEN",
-    message: "Cross-chat delegation tools are protected and require the 'protected' role (or explicit 'delegate' permission).",
-    hint: "Ask your workspace admin to grant delegation access in Settings → Access & OAuth permissions.",
-  };
-}
-
 export function authorizeMcpShimCall(args: {
   principal: McpPrincipalAuth;
   shimName: string;
@@ -621,19 +475,8 @@ export function authorizeMcpShimCall(args: {
   const requiredRole = effectivePerm.min_role;
   const policy = args.resolvedPolicy;
 
-  // 1. Disabled user, disabled OAuth client, or disabled anonymous access
+  // 1. Disabled user or disabled OAuth client
   if (policy && !policy.enabled) {
-    if (args.principal.provider === "anonymous") {
-      return {
-        allowed: false,
-        code: "MCP_AUTH_REQUIRED",
-        requiresAuth: true,
-        requiredRole: "member",
-        accessClass,
-        message: policy.disabledReason ?? "Anonymous MCP access is disabled. Sign in via OAuth.",
-        hint: "Connect with OAuth to access ShimShimma shims.",
-      };
-    }
     return {
       allowed: false,
       code: "MCP_FORBIDDEN",
@@ -666,36 +509,6 @@ export function authorizeMcpShimCall(args: {
       message: `Shim '${base}' is explicitly denied by your database permission rule.`,
       hint: "Ask your workspace admin to remove it from denied_shims in Settings → Access & OAuth permissions.",
     };
-  }
-
-  // 3b. Anonymous step-up policy: DB allow_anonymous=true (or explicit allowedShims)
-  if (args.principal.provider === "anonymous") {
-    const explicitlyAllowedAnon =
-      effectivePerm.allow_anonymous ||
-      Boolean(policy && matchesShimPattern(policy.allowedShims, base));
-    if (!explicitlyAllowedAnon) {
-      return {
-        allowed: false,
-        code: "MCP_AUTH_REQUIRED",
-        requiresAuth: true,
-        requiredRole,
-        accessClass,
-        message: `Sign in via OAuth to run '${base}:${args.taskName}'. Anonymous access is limited to public shims.`,
-        hint: "Connect with OAuth to unlock protected shims.",
-      };
-    }
-    if (policy && !hasRequiredScopes(effectivePerm.required_scopes, policy.allowedScopes)) {
-      return {
-        allowed: false,
-        code: "MCP_AUTH_REQUIRED",
-        requiresAuth: true,
-        requiredRole,
-        accessClass,
-        message: `Sign in via OAuth with scope(s): ${effectivePerm.required_scopes.join(", ")}.`,
-        hint: "Connect with OAuth to access this shim.",
-      };
-    }
-    return { allowed: true, accessClass };
   }
 
   // 4. Required OAuth scopes check (against DB policy scopes and token granted scopes)
@@ -817,19 +630,6 @@ export function authorizeMcpShimAuthoring(args: {
     ),
   );
 
-  // 1. Anonymous / unauthenticated callers must step up via OAuth (HTTP 401 + WWW-Authenticate)
-  if (args.principal.provider === "anonymous") {
-    return {
-      allowed: false,
-      code: "MCP_AUTH_REQUIRED",
-      requiresAuth: true,
-      requiredRole: "admin",
-      requiredScopes,
-      message: `Sign in via OAuth with admin permissions to ${authoringActionLabel(args.action)}.`,
-      hint: "Complete OAuth sign-in with an admin account to author or edit shims over MCP.",
-    };
-  }
-
   const policy = args.resolvedPolicy;
 
   // 2. Disabled OAuth principal or disabled OAuth client kill-switch
@@ -907,7 +707,6 @@ export function getToolAuthorizationSummary(args: {
 }): {
   access: ShimAccessClass;
   authorized: boolean;
-  anonymous_allowed: boolean;
   requires_auth?: boolean;
   required_role: McpRole;
 } {
@@ -915,7 +714,6 @@ export function getToolAuthorizationSummary(args: {
     dbRule: args.shimPermission,
   });
   const access = effectivePerm.access_class;
-  const anonymousAllowed = effectivePerm.allow_anonymous && access !== "disabled";
 
   const check = authorizeMcpShimCall({
     principal: args.principal,
@@ -931,7 +729,6 @@ export function getToolAuthorizationSummary(args: {
   return {
     access,
     authorized: check.allowed,
-    anonymous_allowed: anonymousAllowed,
     ...(!check.allowed && check.requiresAuth ? { requires_auth: true } : {}),
     required_role: check.allowed ? effectivePerm.min_role : check.requiredRole,
   };

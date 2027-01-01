@@ -70,23 +70,6 @@ function deterministicUuid(seed: string): string {
 }
 
 export function buildEnvelopeRepairExample(operation = "submit_job"): Record<string, unknown> {
-  if (operation === "complete_delegation") {
-    return {
-      protocol_version: "1.0",
-      message_type: "request",
-      request_id: "req_01reply",
-      idempotency_key: "11111111-1111-4111-8111-111111111111",
-      operation: "complete_delegation",
-      namespace: "demo",
-      payload: {
-        job_id: "job_<job_id>",
-        delegation_token: "<delegation_token>",
-        outcome: "succeeded",
-        summary: "Completed task",
-        outputs: [{ name: "reply", mode: "inline", mime_type: "text/plain", value: "Result here" }],
-      },
-    };
-  }
   return {
     protocol_version: "1.0",
     message_type: "request",

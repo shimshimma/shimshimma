@@ -49,7 +49,6 @@ export function classifyTaskPace(args: {
   if (
     explicit === "later" ||
     args.approvalRule === "operator_required" ||
-    args.runtime === "client_shim" ||
     baseShim === "delegate"
   ) {
     return {

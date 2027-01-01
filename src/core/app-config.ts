@@ -50,7 +50,7 @@ export function getAppPrefix(): string {
     process.env.SHIMSHIMMA_APP_NAME?.trim() ||
     process.env.AMPLIFY_APP_NAME?.trim() ||
     "";
-  return raw || "shim";
+  return raw || "shimshimma";
 }
 
 export function getAppName(): string {
@@ -218,7 +218,7 @@ export function getCognitoCallbackUrl(origin: string): string {
 
 export function getAppUserAgent(suffix?: string): string {
   const brand = getAppBrandName();
-  const origin = getConfiguredAppOrigin() ?? `https://${getAppPrefix()}.amplify.app`;
+  const origin = getConfiguredAppOrigin() ?? "https://shimshimma.github.io";
   return `${brand}${suffix ? `-${suffix}` : ""}/1.0 (+${origin})`;
 }
 

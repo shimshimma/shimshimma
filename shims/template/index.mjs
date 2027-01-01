@@ -1,14 +1,10 @@
-// Structured multi-level logging is built into `ctx.logger` (forwarded to both
-// run logs and CloudWatch Logs, filtered by LOG_LEVEL):
-//   ctx.logger.trace(msg, fields) — ultra-verbose loop/step traces
-//   ctx.logger.debug(msg, fields) — diagnostics (sanitized input shapes, timings)
-//   ctx.logger.info(msg, fields)  — key lifecycle milestones & completion stats
-//   ctx.logger.warn(msg, fields)  — recoverable issues, fallbacks, missing optional fields
-//   ctx.logger.error(msg, fields) — failed calls or invalid inputs
+// Conversational artifact-first JS shim template:
+//   Input -> Process -> Crisp Reply + Primary Artifact
+// Structured logging via ctx.logger.{trace,debug,info,warn,error}(msg, fields).
 // Security: NEVER log raw secrets, API keys, tokens, cookies, or credentials.
 
 export async function ready(ctx) {
-  ctx?.logger?.debug?.("Starting first-run readiness check", {
+  ctx?.logger?.debug?.("Starting readiness check", {
     shim: ctx?.shim_version_id ?? "example-mjs-shim",
   });
   ctx?.logger?.info?.("Readiness check passed", { runtime: "node:vm" });
@@ -16,52 +12,83 @@ export async function ready(ctx) {
     ready: true,
     summary: "example-mjs-shim ready inside Amplify sandbox",
     checks: [
-      { name: "runtime", ok: true, detail: "node:vm sandbox, no external dependencies" },
+      { name: "runtime", ok: true, detail: "node:vm sandbox, artifact-first conversational template" },
     ],
   };
 }
 
 export async function run(input, ctx) {
   const startedAt = Date.now();
-  const task = String(input?.task ?? "echo");
-  const text = String(input?.params?.text ?? "").trim();
+  const task = String(input?.task ?? "respond");
+  const text = String(input?.params?.text ?? input?.params?.prompt ?? "").trim();
 
-  ctx?.logger?.debug?.("Received task input", {
+  ctx?.logger?.debug?.("Received conversational input", {
     task,
     char_count: text.length,
   });
 
   if (!text) {
-    ctx?.logger?.warn?.("Missing required text parameter", { task });
-    return { status: "failed", summary: "Missing required 'text' parameter", outputs: [] };
+    ctx?.logger?.warn?.("Missing required text input", { task });
+    return { status: "failed", summary: "Missing required 'text' input.", outputs: [] };
   }
 
   try {
+    const words = text.split(/\s+/).filter(Boolean);
     const upper = text.toUpperCase();
+
+
+    const reply = `Processed ${words.length} word(s) (${text.length} chars).`;
+
+    const markdownArtifact = [
+      "# Processed Response",
+      "",
+      `> ${reply}`,
+      "",
+      "## Input",
+      text,
+      "",
+      "## Normalized Output",
+      "```text",
+      upper,
+      "```",
+      "",
+    ].join("\n");
+
     const duration_ms = Math.max(0, Date.now() - startedAt);
-    ctx?.logger?.info?.("Echo task succeeded", {
+    ctx?.logger?.info?.("Conversational artifact generated", {
       task,
-      char_count: text.length,
+      word_count: words.length,
       duration_ms,
     });
+
     return {
       status: "succeeded",
-      summary: `Echoed ${text.length} char(s)`,
+      summary: reply,
       outputs: [
+        {
+          name: "response.md",
+          mime_type: "text/markdown",
+          inline_value: markdownArtifact,
+        },
         {
           name: "result.json",
           mime_type: "application/json",
-          inline_value: { upper, length: text.length },
+          inline_value: {
+            reply,
+            upper,
+            word_count: words.length,
+            char_count: text.length,
+          },
         },
       ],
-      metrics: { length: text.length, duration_ms },
+      metrics: { word_count: words.length, char_count: text.length, duration_ms },
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    ctx?.logger?.error?.("Echo task failed", { task, error: message });
+    ctx?.logger?.error?.("Task failed", { task, error: message });
     return {
       status: "failed",
-      summary: `Echo task error: ${message}`,
+      summary: `Task error: ${message}`,
       outputs: [],
     };
   }

@@ -34,6 +34,16 @@ export function isAudioMime(mimeType: string | null | undefined): boolean {
   return normalizeMime(mimeType).startsWith("audio/");
 }
 
+export function isMarkdownMime(mimeType: string | null | undefined): boolean {
+  const m = normalizeMime(mimeType);
+  return m === "text/markdown" || m === "text/x-markdown";
+}
+
+export function isCsvMime(mimeType: string | null | undefined): boolean {
+  const m = normalizeMime(mimeType);
+  return m === "text/csv" || m === "application/csv";
+}
+
 export function isTextOrJsonMime(mimeType: string | null | undefined): boolean {
   const m = normalizeMime(mimeType);
   if (isHtmlMime(m)) return false;
@@ -168,4 +178,16 @@ export function prepareHtmlForSandboxPreview(
   }
 
   return html;
+}
+
+/**
+ * Prepares HTML/Three.js output for external MCP clients (e.g. Claude Artifacts, Gemini Canvas):
+ * rewrites root-relative `/vendor/three/` URLs to absolute origin URLs without injecting
+ * Studio's internal postMessage error-bridge script.
+ */
+export function prepareHtmlForExternalMcpClient(rawHtml: string, origin: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  if (!cleanOrigin || !rawHtml) return rawHtml;
+  const vendorBase = `${cleanOrigin}/vendor/three`;
+  return rawHtml.replace(/(["'(])\/vendor\/three\//g, `$1${vendorBase}/`);
 }

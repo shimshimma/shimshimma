@@ -83,6 +83,11 @@ export function isMcpOAuthConfigured(): boolean {
 export function isMcpAuthRequired(): boolean {
   const explicit = parseOptionalBoolEnv(process.env.MCP_REQUIRE_AUTH);
   if (explicit !== null) return explicit;
+  // When OAuth is explicitly disabled (MCP_OAUTH_ENABLED=false), operate directly at the DB + S3 level
+  // unless a static MCP_BEARER_TOKEN is explicitly configured.
+  if (!isMcpOAuthEnabled()) {
+    return Boolean(getStaticBearerToken());
+  }
   // In local dev mode, OAuth/auth is optional unless credentials are explicitly configured
   if (isLocalMode()) {
     return Boolean(isMcpOAuthConfigured() || getStaticBearerToken() || isCognitoJwtConfigured());
@@ -101,7 +106,7 @@ export function getUnauthenticatedMcpRole(): McpRole {
   if (raw && (MCP_ROLES as readonly string[]).includes(raw)) {
     return raw as McpRole;
   }
-  return isLocalMode() ? "admin" : "member";
+  return isLocalMode() && isMcpOAuthEnabled() ? "admin" : "member";
 }
 
 export function isMcpEnabled(): boolean {

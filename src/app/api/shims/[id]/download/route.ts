@@ -4,6 +4,8 @@
 import { NextResponse } from "next/server";
 import { errorResponse } from "@/core/http";
 import { isOperatorPasswordAuthEnabled, isRequestOperatorAuthorized } from "@/core/operator-auth";
+import { verifyMcpBearerRequest } from "@/mcp/auth";
+import { hasMinimumRole } from "@/mcp/policy";
 import { loadInstalledShims } from "@/runtime/store";
 import { buildShimExportZip } from "@/runtime/zip";
 
@@ -16,7 +18,14 @@ export async function GET(
   context: { params: Promise<{ id: string }> },
 ) {
   try {
-    if (!isRequestOperatorAuthorized(request)) {
+    let authorized = isRequestOperatorAuthorized(request);
+    if (!authorized && request.headers.get("authorization")?.trim().toLowerCase().startsWith("bearer ")) {
+      const bearer = await verifyMcpBearerRequest(request);
+      if (bearer.ok && hasMinimumRole(bearer.principal.roles, "admin")) {
+        authorized = true;
+      }
+    }
+    if (!authorized) {
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
         "Cache-Control": "no-store",

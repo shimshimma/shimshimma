@@ -91,6 +91,11 @@ export async function run(input, ctx) {
       summary: \`Transformed \${text.length} char(s)\`,
       outputs: [
         {
+          name: "response.md",
+          mime_type: "text/markdown",
+          inline_value: \`# Response\n\n\${text.toUpperCase()}\n\`,
+        },
+        {
           name: "result.json",
           mime_type: "application/json",
           inline_value: { upper: text.toUpperCase(), length: text.length },
@@ -165,10 +170,15 @@ def run(input_data, ctx):
         "summary": f"Analyzed {len(words)} word(s) in Python",
         "outputs": [
             {
+                "name": "response.md",
+                "mime_type": "text/markdown",
+                "inline_value": f"# Python Response\n\n{text.upper()}\n",
+            },
+            {
                 "name": "result.json",
                 "mime_type": "application/json",
                 "inline_value": {"upper": text.upper(), "word_count": len(words), "char_count": len(text)},
-            }
+            },
         ],
     }
 `,
@@ -184,7 +194,7 @@ export const SHIM_FORMAT_SPEC = {
     default: "index.mjs",
     exports: ["ready(ctx)", "run(input, ctx)"],
   },
-  runtimes: ["amplify_js", "python_venv", "aws_bridge", "client_shim"] as const,
+  runtimes: ["amplify_js", "python_venv", "aws_bridge"] as const,
   ai_policies: ["none", "hosted_api", "local_model"] as const,
   ai_modes: ["api", "custom_ai"] as const,
   cost_classes: ["free", "low", "medium", "high"] as const,

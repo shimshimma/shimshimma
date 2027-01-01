@@ -1,23 +1,15 @@
 // lib/envelope-processor.ts
 // Pure in-process handler for protocol_version "1.0" envelopes submitted via
-// MCP or in-app server actions (`submit_job` and `complete_delegation`).
+// MCP or in-app server actions (`submit_job`).
 // All built-in (aws_bridge) and dynamic (amplify_js) shim executions delegate
 // to the unified runtime layer in @/runtime/.
 import crypto from "node:crypto";
 import { ulid } from "ulid";
-import {
-  canClientSubmitJobs,
-  resolveClientRolePolicy,
-} from "@/core/client-roles";
 import { pool } from "@/aws/db";
 import { hydrateAppSecretsCache } from "@/core/secrets-store";
 import { isJsShimEntrypoint } from "@/runtime/js-runner";
 import { isPythonShimEntrypoint } from "@/runtime/python-runner";
 import type { IocRoutingConfig } from "@/runtime/ioc-mailbox-proxy";
-import {
-  handleClientShimSubmit,
-  handleCompleteDelegation,
-} from "@/core/delegation";
 import {
   buildEnvelopeRepairExample,
   normalizeIncomingEnvelope,
@@ -32,7 +24,6 @@ import {
 } from "@/runtime/runtime";
 import type { ShimManifestShape } from "@/runtime/types";
 import {
-  CompleteDelegationPayload,
   InboxEnvelope,
   SubmitJobPayload,
 } from "@/core/zod-schemas";
@@ -288,27 +279,6 @@ export async function processEnvelope(args: {
         });
         httpStatus = execRes.httpStatus;
         responseBody = execRes.responseBody;
-      } else if (runtime === "client_shim") {
-        const res = await handleClientShimSubmit({
-          tenantId: principal.tenantId,
-          clientId,
-          namespace: env.namespace,
-          requestId: env.request_id,
-          idempotencyKey: env.idempotency_key,
-          operation: env.operation,
-          jobId,
-          shimVersionId: shim.shim_version_id,
-          taskName: p.data.task,
-          aiPolicy,
-          manifest,
-          rawInputs: p.data.inputs,
-          inputRecord: p.data as Record<string, unknown>,
-        });
-        if (res.httpStatus >= 400) {
-          return NextResponse.json(res.responseBody, { status: res.httpStatus });
-        }
-        httpStatus = res.httpStatus;
-        responseBody = res.responseBody;
       } else {
         // Execute dynamic JS/MJS shims natively inside Amplify (no external worker!)
         const bundleRes = await pool.query<{
@@ -374,7 +344,7 @@ export async function processEnvelope(args: {
           responseBody = execRes.responseBody;
         } else {
           const builtins = listBuiltInShimNames().join(", ");
-          const msg = `UNSUPPORTED_RUNTIME_IN_AMPLIFY: ShimShimma runs 100% self-contained inside AWS Amplify (Node.js) with no external worker. Use a built-in Amplify shim (${builtins}), a .js/.mjs dynamic shim, or client_shim delegation.`;
+          const msg = `UNSUPPORTED_RUNTIME_IN_AMPLIFY: ShimShimma runs 100% self-contained inside AWS Amplify (Node.js) with no external worker. Use a built-in Amplify shim (${builtins}), a .js/.mjs dynamic shim, or a .py python_venv shim.`;
           await pool.query(
             `INSERT INTO public.jobs
                (job_id, tenant_id, request_id, idempotency_key, client_id, namespace, shim_version_id, task_name, runtime, ai_policy, attestation, state, input_json, result_json)
@@ -409,27 +379,6 @@ export async function processEnvelope(args: {
           };
         }
       }
-    } else if (env.operation === "complete_delegation") {
-      const p = CompleteDelegationPayload.safeParse(env.payload);
-      if (!p.success) {
-        return NextResponse.json(
-          { status: "rejected", error: p.error.issues[0]?.message ?? "invalid complete_delegation payload" },
-          { status: 400 },
-        );
-      }
-
-      const res = await handleCompleteDelegation({
-        tenantId: principal.tenantId,
-        clientId,
-        requestId: env.request_id,
-        operation: env.operation,
-        payload: p.data,
-      });
-      if (res.httpStatus >= 400) {
-        return NextResponse.json(res.responseBody, { status: res.httpStatus });
-      }
-      httpStatus = res.httpStatus;
-      responseBody = res.responseBody;
     } else {
       return NextResponse.json(
         { status: "error", error: `Operation '${env.operation}' not implemented in ShimShimma envelope processor` },

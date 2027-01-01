@@ -3,10 +3,7 @@
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
-  deleteOAuthClientAction,
   deleteOAuthPrincipalAction,
-  updateClientRoleAction,
-  updateOAuthClientAction,
   deleteAppSecretAction,
   listAppSecretsAction,
   setAppSecretAction,
@@ -15,8 +12,6 @@ import {
   type ActionResult,
 } from "@/app/actions";
 import type { RuntimeMode } from "@/core/app-config";
-import { formatClientAlias } from "@/core/client-alias";
-import type { ClientRole } from "@/core/client-roles";
 import type { SystemErrorEntry } from "@/core/error-log";
 import type { LogEventEntry, LogLevel } from "@/core/logger";
 import {
@@ -37,7 +32,6 @@ import {
   formatFriendlyTime,
   formatMemoryBytes,
   formatUptime,
-  friendlyClientName,
 } from "@/core/ui-labels";
 import type {
   AdminCloudConsoleData,
@@ -53,17 +47,6 @@ function urlHostLabel(raw: string): string {
   } catch {
     return raw;
   }
-}
-
-function displayOAuthClientName(client: OAuthClientRule): string {
-  const low = client.client_name.trim().toLowerCase();
-  if (
-    low === "google" ||
-    client.redirect_uris.some((u) => /\.googleusercontent\.com\b|\.google\.com\b/i.test(u))
-  ) {
-    return "Gemini";
-  }
-  return friendlyClientName(client.client_name);
 }
 
 export default function SettingsWorkspace({
@@ -120,7 +103,6 @@ export default function SettingsWorkspace({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [logLevelFilter, setLogLevelFilter] = useState<"all" | LogLevel>("all");
   const [confirmDeletePrincipalId, setConfirmDeletePrincipalId] = useState<string | null>(null);
-  const [confirmDeleteClientId, setConfirmDeleteClientId] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
   const [redirectOrigins, setRedirectOrigins] = useState<string[]>(
@@ -138,7 +120,6 @@ export default function SettingsWorkspace({
   const [newMatchValue, setNewMatchValue] = useState("");
   const [newRole, setNewRole] = useState<McpRole>("member");
   const [newCanUpload, setNewCanUpload] = useState(false);
-  const [newCanDelegate, setNewCanDelegate] = useState(false);
 
   const sections = useMemo(() => {
     const items: Array<{ id: SettingsSectionId; label: string }> = [];
@@ -592,57 +573,6 @@ export default function SettingsWorkspace({
             )}
           </section>
 
-          <section className="cs-composer cs-stack-sm">
-            <div className="cs-settings-title">Assistants ({clients.length})</div>
-            {clients.length === 0 ? (
-              <p className="cs-meta">None connected yet.</p>
-            ) : (
-              <div className="cs-stack-sm">
-                {clients.map((c) => (
-                  <div key={c.client_id} className="cs-settings-row">
-                    <div>
-                      <div className="cs-inline-actions">
-                        <div className="cs-settings-title">
-                          {friendlyClientName(c.display_name || c.client_id)}
-                        </div>
-                        {c.alias && (
-                          <span className="cs-client-chip cs-tone-sage">
-                            {formatClientAlias(c.alias)}
-                          </span>
-                        )}
-                      </div>
-                      <div className="cs-meta">
-                        <code>{c.client_id}</code> · {formatFriendlyTime(c.last_seen_at)}
-                      </div>
-                    </div>
-                    {canEdit && (
-                      <div className="cs-inline-actions">
-                        <select
-                          aria-label={`Role for ${c.client_id}`}
-                          className="cs-select"
-                          disabled={isPending}
-                          value={c.role}
-                          onChange={(e) =>
-                            runAction(() =>
-                              updateClientRoleAction({
-                                clientId: c.client_id,
-                                role: e.target.value as ClientRole,
-                              }),
-                            )
-                          }
-                        >
-                          <option value="both">Both</option>
-                          <option value="requester">Requester</option>
-                          <option value="worker">Worker</option>
-                          <option value="disabled">Disabled</option>
-                        </select>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
         </div>
       )}
 
@@ -771,95 +701,6 @@ export default function SettingsWorkspace({
             </div>
           </section>
 
-          <section className="cs-composer cs-stack-sm">
-            <div className="cs-settings-title">Registered clients ({oauthClients.length})</div>
-            {oauthClients.length === 0 ? (
-              <p className="cs-meta">None registered yet.</p>
-            ) : (
-              <div className="cs-stack-sm">
-                {oauthClients.map((c) => (
-                  <div key={c.client_id} className="cs-result-card">
-                    <div className="cs-settings-row">
-                      <div className="cs-inline-actions">
-                        <span className="cs-settings-title">{displayOAuthClientName(c)}</span>
-                        {c.alias && (
-                          <span className="cs-client-chip cs-tone-sage">
-                            {formatClientAlias(c.alias)}
-                          </span>
-                        )}
-                        <span className="cs-pill cs-pill-soft">{c.max_role}</span>
-                        <span
-                          className={`cs-status-pill ${c.enabled ? "cs-status-pill-ok" : "cs-status-pill-neutral"}`}
-                        >
-                          {c.enabled ? "Enabled" : "Disabled"}
-                        </span>
-                      </div>
-                      <div className="cs-inline-actions">
-                        <button
-                          type="button"
-                          className="cs-btn cs-btn-compact"
-                          disabled={isPending}
-                          onClick={() =>
-                            runAction(() =>
-                              updateOAuthClientAction({
-                                clientId: c.client_id,
-                                enabled: !c.enabled,
-                                maxRole: c.max_role,
-                                allowedScopes: c.allowed_scopes,
-                              }),
-                            )
-                          }
-                        >
-                          {c.enabled ? "Disable" : "Enable"}
-                        </button>
-                        {confirmDeleteClientId === c.client_id ? (
-                          <>
-                            <button
-                              type="button"
-                              className="cs-btn cs-btn-compact cs-btn-danger"
-                              disabled={isPending}
-                              onClick={() => {
-                                setConfirmDeleteClientId(null);
-                                runAction(() => deleteOAuthClientAction({ clientId: c.client_id }));
-                              }}
-                            >
-                              Confirm remove
-                            </button>
-                            <button
-                              type="button"
-                              className="cs-btn cs-btn-compact cs-btn-quiet"
-                              onClick={() => setConfirmDeleteClientId(null)}
-                            >
-                              Cancel
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            className="cs-btn cs-btn-compact cs-btn-danger"
-                            disabled={isPending}
-                            onClick={() => setConfirmDeleteClientId(c.client_id)}
-                          >
-                            Remove
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    <div className="cs-url-chip-list">
-                      {c.redirect_uris.map((uri) => (
-                        <code key={uri} className="cs-url-text" title={uri}>
-                          {uri}
-                        </code>
-                      ))}
-                    </div>
-                    <div className="cs-meta">
-                      ID: <code>{c.client_id}</code>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
         </div>
       )}
 
@@ -874,7 +715,6 @@ export default function SettingsWorkspace({
                   <code className="cs-url-text">{p.match_value}</code>
                   <span className="cs-client-chip cs-tone-plum">{p.role}</span>
                   {p.can_upload && <span className="cs-pill cs-pill-soft">upload</span>}
-                  {p.can_delegate && <span className="cs-pill cs-pill-soft">delegate</span>}
                 </div>
                 {confirmDeletePrincipalId === p.principal_id ? (
                   <div className="cs-inline-actions">
@@ -972,7 +812,7 @@ export default function SettingsWorkspace({
                       matchValue: val,
                       role: newRole,
                       canUpload: newCanUpload,
-                      canDelegate: newCanDelegate,
+                      canDelegate: false,
                     }),
                   );
                 }}

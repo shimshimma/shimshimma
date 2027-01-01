@@ -317,6 +317,7 @@ export interface PersistedArtifact {
   inline_url: string;
   s3_backup_key: string | null;
   presigned_url?: string | null;
+  s3_download_url?: string | null;
 }
 
 export interface ShimManifestTask {
@@ -331,12 +332,11 @@ export interface ShimManifestTask {
 }
 
 export interface ShimManifestShape {
-  runtime?: "amplify_js" | "python_venv" | "aws_bridge" | "client_shim";
+  runtime?: "amplify_js" | "python_venv" | "aws_bridge";
   ai_policy?: "none" | "hosted_api" | "local_model";
   cost_class?: CostClass;
   approval_rule?: EffectiveApproval;
   description?: string;
-  client_protocol?: Record<string, unknown>;
   aws_bridge?: { service?: string };
   packages?: string[];
   secrets?: string[];

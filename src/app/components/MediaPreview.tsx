@@ -1,12 +1,15 @@
 "use client";
 
+import type React from "react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   classifyAssetCategory,
   detectThreeJsHtml,
   formatMediaTime,
   isAudioMime,
+  isCsvMime,
   isHtmlMime,
+  isMarkdownMime,
   isImageMime,
   isPdfMime,
   isSvgMime,
@@ -43,10 +46,160 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
   return new Blob([bytes], { type: mimeType || "application/octet-stream" });
 }
 
-function openEphemeralTab(blob: Blob): void {
-  const url = URL.createObjectURL(blob);
-  window.open(url, "_blank", "noopener,noreferrer");
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+function parseCsvRows(raw: string, maxRows = 120): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (inQuotes) {
+      if (ch === '"' && raw[i + 1] === '"') {
+        cell += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && raw[i + 1] === "\n") i += 1;
+      row.push(cell);
+      cell = "";
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      if (rows.length >= maxRows) break;
+    } else {
+      cell += ch;
+    }
+  }
+  if ((cell.length > 0 || row.length > 0) && rows.length < maxRows) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows;
+}
+
+function renderInlineMarkdown(text: string): Array<string | React.ReactElement> {
+  const parts: Array<string | React.ReactElement> = [];
+  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+  let last = 0;
+  let idx = 0;
+  for (const m of text.matchAll(tokenRe)) {
+    const start = m.index ?? 0;
+    if (start > last) parts.push(text.slice(last, start));
+    const tok = m[0];
+    if (tok.startsWith("`") && tok.endsWith("`")) {
+      parts.push(<code key={`c-${idx++}`}>{tok.slice(1, -1)}</code>);
+    } else if (tok.startsWith("**") && tok.endsWith("**")) {
+      parts.push(<strong key={`b-${idx++}`}>{tok.slice(2, -2)}</strong>);
+    }
+    last = start + tok.length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+function SafeMarkdownView({ content }: { content: string }) {
+  const lines = content.split(/\r?\n/);
+  const blocks: React.ReactElement[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i] ?? "";
+    const trimmed = line.trim();
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+    if (trimmed.startsWith("```")) {
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !(lines[i] ?? "").trim().startsWith("```")) {
+        codeLines.push(lines[i] ?? "");
+        i += 1;
+      }
+      i += 1;
+      blocks.push(
+        <pre key={`code-${i}`} className="cs-media-pre">
+          {codeLines.join("\n")}
+        </pre>,
+      );
+      continue;
+    }
+    const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (hMatch) {
+      const level = hMatch[1]?.length ?? 1;
+      const body = renderInlineMarkdown(hMatch[2] ?? "");
+      if (level === 1) blocks.push(<h2 key={`h-${i}`} className="cs-h2">{body}</h2>);
+      else if (level === 2) blocks.push(<h3 key={`h-${i}`} className="cs-heading">{body}</h3>);
+      else blocks.push(<h4 key={`h-${i}`} className="cs-label">{body}</h4>);
+      i += 1;
+      continue;
+    }
+    if (trimmed.startsWith("> ")) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && (lines[i] ?? "").trim().startsWith("> ")) {
+        quoteLines.push((lines[i] ?? "").trim().slice(2));
+        i += 1;
+      }
+      blocks.push(
+        <blockquote
+          key={`q-${i}`}
+          style={{
+            margin: 0,
+            paddingLeft: "12px",
+            borderLeft: "3px solid var(--cs-border)",
+            color: "var(--cs-muted)",
+          }}
+        >
+          {renderInlineMarkdown(quoteLines.join(" "))}
+        </blockquote>,
+      );
+      continue;
+    }
+    if (/^[-*]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^[-*]\s+/.test((lines[i] ?? "").trim())) {
+        items.push((lines[i] ?? "").trim().replace(/^[-*]\s+/, ""));
+        i += 1;
+      }
+      blocks.push(
+        <ul key={`ul-${i}`} style={{ margin: 0, paddingLeft: "20px" }}>
+          {items.map((it, idx) => (
+            <li key={idx}>{renderInlineMarkdown(it)}</li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+    const para: string[] = [];
+    while (
+      i < lines.length &&
+      (lines[i] ?? "").trim() !== "" &&
+      !(lines[i] ?? "").trim().startsWith("#") &&
+      !(lines[i] ?? "").trim().startsWith("```") &&
+      !(lines[i] ?? "").trim().startsWith("> ") &&
+      !/^[-*]\s+/.test((lines[i] ?? "").trim())
+    ) {
+      para.push(lines[i] ?? "");
+      i += 1;
+    }
+    blocks.push(
+      <p key={`p-${i}`} style={{ margin: 0, lineHeight: 1.55 }}>
+        {renderInlineMarkdown(para.join(" "))}
+      </p>,
+    );
+  }
+  return (
+    <div className="cs-stack-sm" style={{ padding: "14px 16px", overflow: "auto", maxHeight: "520px" }}>
+      {blocks}
+    </div>
+  );
 }
 
 function isJsonMime(mime: string): boolean {
@@ -76,6 +229,8 @@ export default function MediaPreview({
   const image = isImageMime(mime) || isSvgMime(mime);
   const text = isTextOrJsonMime(mime);
   const json = isJsonMime(mime);
+  const markdown = isMarkdownMime(mime);
+  const csv = isCsvMime(mime);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -102,7 +257,13 @@ export default function MediaPreview({
   }, [html, mime, source.dataBase64, text]);
 
   const mediaSrc = blobUrl ?? source.inlineUrl ?? source.downloadUrl ?? null;
-  const fetchUrl = source.downloadUrl ?? source.inlineUrl ?? null;
+  // Prefer same-origin /api/artifacts/ URL for fetch() to avoid cross-origin S3 CORS failures
+  const pickSameOriginFirst = (a?: string | null, b?: string | null): string | null => {
+    if (a && a.startsWith("/")) return a;
+    if (b && b.startsWith("/")) return b;
+    return a ?? b ?? null;
+  };
+  const fetchUrl = pickSameOriginFirst(source.inlineUrl, source.downloadUrl);
 
   // Fetched text/HTML payload
   const [fetchedText, setFetchedText] = useState<string | null>(null);
@@ -118,12 +279,15 @@ export default function MediaPreview({
   const [loop, setLoop] = useState(false);
   const [zoomActual, setZoomActual] = useState(false);
   const [prettyJson, setPrettyJson] = useState(true);
+  const [renderRichText, setRenderRichText] = useState(true);
   const [wrapText, setWrapText] = useState(true);
+  const [mediaError, setMediaError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   // Reset transient metadata when source changes
   useEffect(() => {
     setRuntimeError(null);
+    setMediaError(null);
     setMediaDuration(null);
     setDimensions(null);
     setPlaybackRate(1);
@@ -143,7 +307,7 @@ export default function MediaPreview({
       setLoadError(null);
       return;
     }
-    const targetUrl = html ? fetchUrl : (source.inlineUrl ?? source.downloadUrl);
+    const targetUrl = fetchUrl;
     if (!targetUrl) {
       setFetchedText(null);
       setLoadError(null);
@@ -273,11 +437,7 @@ export default function MediaPreview({
   };
 
   const handleOpenInTab = () => {
-    if (html && preparedHtml !== null) {
-      openEphemeralTab(new Blob([preparedHtml], { type: "text/html;charset=utf-8" }));
-      return;
-    }
-    if (mediaSrc) {
+    if (!html && mediaSrc) {
       window.open(mediaSrc, "_blank", "noopener,noreferrer");
     }
   };
@@ -403,6 +563,16 @@ export default function MediaPreview({
             </button>
           )}
 
+          {text && (markdown || csv) && (
+            <button
+              type="button"
+              className="cs-btn cs-btn-compact"
+              onClick={() => setRenderRichText((cur) => !cur)}
+            >
+              {renderRichText ? "Raw" : csv ? "Table" : "Rendered"}
+            </button>
+          )}
+
           {text && (
             <>
               <button
@@ -434,7 +604,7 @@ export default function MediaPreview({
             </button>
           )}
 
-          {(html || pdf || video || image) && (html ? preparedHtml !== null : Boolean(mediaSrc)) && (
+          {(pdf || video || image) && Boolean(mediaSrc) && (
             <button type="button" className="cs-btn cs-btn-compact" onClick={handleOpenInTab}>
               Open ↗
             </button>
@@ -473,14 +643,14 @@ export default function MediaPreview({
       )}
 
       <div className="cs-media-stage">
-        {loadError ? (
+        {loadError || mediaError ? (
           <div className="cs-preview-fallback">
-            <div className="cs-meta">{loadError}</div>
+            <div className="cs-meta">{loadError ?? mediaError}</div>
             <div className="cs-empty-actions">
               <button
                 type="button"
                 className="cs-btn cs-btn-compact"
-                onClick={() => setReloadNonce((n) => n + 1)}
+                onClick={() => { setMediaError(null); setReloadNonce((n) => n + 1); }}
               >
                 Retry
               </button>
@@ -535,6 +705,7 @@ export default function MediaPreview({
               loop={loop}
               src={mediaSrc}
               className="cs-media-video"
+              onError={() => setMediaError("Unable to play video preview (unsupported codec or expired URL).")} 
               onLoadedMetadata={(e) => {
                 const el = e.currentTarget;
                 if (Number.isFinite(el.duration) && el.duration > 0) setMediaDuration(el.duration);
@@ -552,6 +723,7 @@ export default function MediaPreview({
               preload="metadata"
               src={mediaSrc}
               className="cs-media-audio"
+              onError={() => setMediaError("Unable to play audio preview (unsupported format or expired URL).")} 
               onLoadedMetadata={(e) => {
                 const el = e.currentTarget;
                 if (Number.isFinite(el.duration) && el.duration > 0) setMediaDuration(el.duration);
@@ -564,6 +736,7 @@ export default function MediaPreview({
               src={mediaSrc}
               alt={source.name}
               className={zoomActual ? "cs-media-img cs-media-img-actual" : "cs-media-img"}
+              onError={() => setMediaError("Unable to load image preview.")} 
               onLoad={(e) => {
                 const el = e.currentTarget;
                 if (el.naturalWidth > 0 && el.naturalHeight > 0) {
@@ -576,6 +749,38 @@ export default function MediaPreview({
           renderedText === null ? (
             <div className="cs-media-loading cs-media-loading-sm" aria-busy="true">
               Loading text preview…
+            </div>
+          ) : markdown && renderRichText ? (
+            <SafeMarkdownView content={renderedText} />
+          ) : csv && renderRichText ? (
+            <div style={{ overflow: "auto", maxHeight: "480px", padding: "8px 12px" }}>
+              {(() => {
+                const rows = parseCsvRows(renderedText);
+                const head = rows[0] ?? [];
+                const body = rows.slice(1);
+                return (
+                  <table className="cs-table" style={{ width: "100%", fontSize: "0.85rem" }}>
+                    {head.length > 0 && (
+                      <thead>
+                        <tr>
+                          {head.map((cell, ci) => (
+                            <th key={ci} scope="col">{cell}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                    )}
+                    <tbody>
+                      {body.map((r, ri) => (
+                        <tr key={ri}>
+                          {r.map((cell, ci) => (
+                            <td key={ci}>{cell}</td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                );
+              })()}
             </div>
           ) : (
             <pre className={`cs-media-pre${wrapText ? "" : " cs-media-pre-nowrap"}`}>

@@ -29,6 +29,7 @@ import {
   friendlyReadinessLabel,
   friendlyShimDescription,
   friendlyShimName,
+  getWebTryBlockReason,
   friendlyTaskName,
   isZeroCredentialShim,
   type ShimCategoryId,
@@ -75,6 +76,7 @@ function readinessText(shim: InstalledShim): string {
 export default function WorkshopPanel({
   canEdit,
   authProtected = false,
+  oauthEnabled = true,
   shims,
   shimPermissions,
   selectedShimId,
@@ -86,6 +88,7 @@ export default function WorkshopPanel({
 }: {
   canEdit: boolean;
   authProtected?: boolean;
+  oauthEnabled?: boolean;
   shims: InstalledShim[];
   shimPermissions: ShimPermissionRule[];
   selectedShimId: string | null;
@@ -361,7 +364,7 @@ export default function WorkshopPanel({
           <div className="cs-rail-head">
             <h1 className="cs-h2">Shims</h1>
             <div className="cs-inline-actions">
-              {canEdit && (
+              {canEdit && oauthEnabled && (
                 <button
                   type="button"
                   className="cs-btn cs-btn-primary cs-btn-compact"
@@ -681,7 +684,24 @@ export default function WorkshopPanel({
                     </div>
                   )}
 
-                  {canEdit ? (
+                  {(() => {
+                    const shimTryBlocked = getWebTryBlockReason(resolvedShim);
+                    if (shimTryBlocked) {
+                      return (
+                        <section className="cs-card-soft cs-stack-sm">
+                          <div className="cs-label cs-mb-0">Run via connected chat client</div>
+                          <p className="cs-meta">{shimTryBlocked}</p>
+                          <div className="cs-chip-row">
+                            {resolvedShim.tasks.map((t) => (
+                              <span key={t.name} className="cs-pill cs-pill-task">
+                                {friendlyTaskName(t.name)}
+                              </span>
+                            ))}
+                          </div>
+                        </section>
+                      );
+                    }
+                    return canEdit ? (
                     selectedPlayground === "playwright" ? (
                       <PlaywrightPlayground
                         layoutMode={layoutMode}
@@ -707,15 +727,20 @@ export default function WorkshopPanel({
                           </span>
                         ))}
                       </div>
-                      {onRequestSignIn && (
+                      {onRequestSignIn ? (
                         <div>
                           <button type="button" className="cs-btn cs-btn-primary" onClick={onRequestSignIn}>
                             Sign in to run shims
                           </button>
                         </div>
-                      )}
+                      ) : !oauthEnabled ? (
+                        <p className="cs-meta">
+                          Read-only preview mode (OAuth off). Connect your MCP client to run this shim.
+                        </p>
+                      ) : null}
                     </section>
-                  )}
+                    );
+                  })()}
 
                   {resolvedShim.tasks.length > 0 && (
                     <details className="cs-disclosure">
@@ -852,8 +877,6 @@ export default function WorkshopPanel({
                                             : opt.id === "open" && selectedEffPerm.min_role === "protected"
                                               ? "member"
                                               : selectedEffPerm.min_role,
-                                        allowAnonymous:
-                                          opt.id === "disabled" ? false : selectedEffPerm.allow_anonymous,
                                         requiredScopes: selectedEffPerm.required_scopes,
                                         notes: selectedEffPerm.notes,
                                       }),
@@ -868,27 +891,6 @@ export default function WorkshopPanel({
 
                           {authProtected && (
                             <>
-                              <button
-                                type="button"
-                                className={`cs-btn ${selectedEffPerm.allow_anonymous ? "cs-btn-ok" : "cs-btn-quiet"}`}
-                                disabled={isPending || selectedEffPerm.access_class === "disabled"}
-                                aria-pressed={selectedEffPerm.allow_anonymous}
-                                onClick={() =>
-                                  runAction(() =>
-                                    updateShimPermissionAction({
-                                      shimName: resolvedShim.shim_name,
-                                      accessClass: selectedEffPerm.access_class,
-                                      minRole: selectedEffPerm.min_role,
-                                      allowAnonymous: !selectedEffPerm.allow_anonymous,
-                                      requiredScopes: selectedEffPerm.required_scopes,
-                                      notes: selectedEffPerm.notes,
-                                    }),
-                                  )
-                                }
-                              >
-                                {selectedEffPerm.allow_anonymous ? "No-auth: On" : "No-auth: Off"}
-                              </button>
-
                               <label className="cs-inline-select">
                                 <span className="cs-meta">Min role</span>
                                 <select
@@ -901,7 +903,6 @@ export default function WorkshopPanel({
                                         shimName: resolvedShim.shim_name,
                                         accessClass: selectedEffPerm.access_class,
                                         minRole: e.target.value as McpRole,
-                                        allowAnonymous: selectedEffPerm.allow_anonymous,
                                         requiredScopes: selectedEffPerm.required_scopes,
                                         notes: selectedEffPerm.notes,
                                       }),

@@ -4,7 +4,7 @@
 // so unknown fields fail fast with a typed repair_hint instead of silently drifting.
 import { z } from "zod";
 
-export const InboxOperation = z.enum(["submit_job", "complete_delegation"]);
+export const InboxOperation = z.enum(["submit_job"]);
 
 export const InputItemSchema = z.object({
   name: z.string().min(1),
@@ -21,33 +21,10 @@ export const SubmitJobPayload = z
   })
   .strict();
 
-export const DelegationOutputSchema = z
-  .object({
-    name: z.string().min(1).max(120),
-    mode: z.enum(["inline", "inline_base64", "s3_key", "artifact_id"]),
-    mime_type: z.string().min(1).default("text/plain"),
-    value: z.string(),
-  })
-  .strict();
-
-export const CompleteDelegationPayload = z
-  .object({
-    job_id: z.string().startsWith("job_"),
-    delegation_token: z.string().min(1),
-    outcome: z.enum(["succeeded", "needs_input", "failed"]).default("succeeded"),
-    missing_inputs: z.array(z.string().min(1).max(160)).max(50).optional(),
-    summary: z.string().max(240).default("Delegation completed"),
-    outputs: z.array(DelegationOutputSchema).default([]),
-  })
-  .strict()
-  .refine((v) => v.outcome !== "succeeded" || v.outputs.length > 0, {
-    message: "At least one output is required when outcome is 'succeeded'",
-  });
-
 export const ShimReadinessSpecSchema = z
   .object({
     strategy: z
-      .enum(["js_ready_hook", "python_ready_hook", "smoke_task", "secrets_check", "bridge_probe", "client_registry"])
+      .enum(["js_ready_hook", "python_ready_hook", "smoke_task", "secrets_check", "bridge_probe"])
       .optional(),
     smoke_task: z.string().min(1).max(80).optional(),
     smoke_params: z.record(z.unknown()).optional(),
@@ -60,7 +37,7 @@ export const UploadShimManifestSchema = z
     schema_version: z.string().min(1).max(20).optional(),
     name: z.string().min(1).max(80).regex(/^[a-z0-9][a-z0-9_/-]*$/i, "Invalid shim name"),
     version: z.string().min(1).max(40).regex(/^[0-9A-Za-z._-]+$/, "Invalid version"),
-    runtime: z.enum(["amplify_js", "python_venv", "aws_bridge", "client_shim"]).default("amplify_js"),
+    runtime: z.enum(["amplify_js", "python_venv", "aws_bridge"]).default("amplify_js"),
     ai_policy: z.enum(["none", "hosted_api", "local_model"]).default("none"),
     cost_class: z.enum(["free", "low", "medium", "high"]).default("free"),
     approval_rule: z.enum(["auto", "operator_required"]).default("auto"),
@@ -68,7 +45,6 @@ export const UploadShimManifestSchema = z
     description: z.string().max(500).optional(),
     readiness: ShimReadinessSpecSchema.optional(),
     aws_bridge: z.record(z.unknown()).optional(),
-    client_protocol: z.record(z.unknown()).optional(),
     packages: z.array(z.string().min(1).max(120)).max(32).optional(),
     network: z.array(z.string().min(1).max(255)).max(32).default([]),
     secrets: z.array(z.string().min(1).max(64)).max(32).default([]),

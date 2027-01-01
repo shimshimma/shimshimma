@@ -100,7 +100,7 @@ function openRouterHeaders(apiKey?: string): Record<string, string> {
   const siteUrl =
     process.env.OPENROUTER_SITE_URL?.trim() ||
     getConfiguredAppOrigin() ||
-    "https://shim.amplify.app";
+    "https://shimshimma.github.io";
   const appName = process.env.OPENROUTER_APP_NAME?.trim() || getAppBrandName();
   const headers: Record<string, string> = {
     "HTTP-Referer": siteUrl,

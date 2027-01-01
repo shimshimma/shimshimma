@@ -4,7 +4,6 @@ import { Fragment, useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
   approveHeldJobAction,
-  delegateTaskAction,
   rejectHeldJobAction,
 } from "@/app/actions";
 import type { LibraryAsset } from "@/core/library";
@@ -17,9 +16,8 @@ import {
   isPreviewableMime,
   isVideoMime,
 } from "@/core/media";
-import type { ClientSummary, RunRecord, RunsSummaryResponse } from "@/core/runs-summary";
+import type { RunRecord, RunsSummaryResponse } from "@/core/runs-summary";
 import {
-  CANONICAL_COMPANIONS,
   classifyShimCategory,
   formatBadgeFromMime,
   formatBytes,
@@ -182,13 +180,6 @@ export default function HomeDesk({
   onRequestSignIn?: () => void;
 }) {
   const router = useRouter();
-  const [targetClientId, setTargetClientId] = useState(runsData.clients[0]?.client_id || "claude");
-  const [actionType, setActionType] = useState<"skill" | "flow" | "prompt">("skill");
-  const [targetAction, setTargetAction] = useState("");
-  const [prompt, setPrompt] = useState("");
-  const [actionInputsJson, setActionInputsJson] = useState("");
-  const [composerOpen, setComposerOpen] = useState(false);
-  const [composerFeedback, setComposerFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const [heldFeedback, setHeldFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const [subView, setSubView] = useState<RunsSubView>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -227,25 +218,6 @@ export default function HomeDesk({
   );
 
   const attentionCount = (runsData.counts.failed ?? 0) + (runsData.counts.expired ?? 0);
-
-  const connectedById = useMemo(() => {
-    const map = new Map<string, ClientSummary>();
-    for (const c of runsData.clients) map.set(c.client_id.toLowerCase(), c);
-    return map;
-  }, [runsData.clients]);
-
-  const companionOptions = useMemo(() => {
-    const seen = new Set<string>(CANONICAL_COMPANIONS.map((c) => c.id));
-    const list: Array<{ id: string; label: string }> = [...CANONICAL_COMPANIONS];
-    for (const client of runsData.clients) {
-      const key = client.client_id.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        list.push({ id: client.client_id, label: friendlyClientName(client.client_id) });
-      }
-    }
-    return list;
-  }, [runsData.clients]);
 
   const availableClients = useMemo(() => {
     if (!canEdit) return [];
@@ -324,29 +296,6 @@ export default function HomeDesk({
     setClientFilter("all");
     setToolFilter("all");
     if (subView !== "all") setSubView("all");
-  };
-
-  const handleSend = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canEdit) return;
-    setComposerFeedback(null);
-    startTransition(async () => {
-      const res = await delegateTaskAction({
-        targetClientId,
-        actionType,
-        targetAction: actionType === "prompt" ? undefined : targetAction.trim() || undefined,
-        actionInputsJson: actionInputsJson.trim() || undefined,
-        prompt,
-      });
-      setComposerFeedback(res);
-      if (res.ok) {
-        setPrompt("");
-        setTargetAction("");
-        setActionInputsJson("");
-        notifyStudioRefresh();
-        router.refresh();
-      }
-    });
   };
 
   const colCount = canEdit ? 6 : 4;
@@ -489,107 +438,6 @@ export default function HomeDesk({
           </span>
         </button>
       </section>
-
-      {/* On-demand Handoff Composer (Operator-only) */}
-      {canEdit && composerOpen && (
-        <section className="cs-section-tight" aria-label="Send task to assistant">
-          <form className="cs-composer" onSubmit={handleSend}>
-            <div className="cs-chip-row cs-mb-sm">
-              <span className="cs-meta">Target</span>
-              {companionOptions.map((c) => {
-                const profile = connectedById.get(c.id.toLowerCase());
-                const consumerOnly = Boolean(profile && !profile.accepts_delegations);
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    className="cs-companion-chip"
-                    disabled={consumerOnly}
-                    title={
-                      consumerOnly
-                        ? `${c.label} is request-only (update role in Settings → Connections)`
-                        : undefined
-                    }
-                    aria-pressed={targetClientId === c.id}
-                    onClick={() => setTargetClientId(c.id)}
-                  >
-                    {c.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="cs-composer-grid">
-              <select
-                className="cs-select"
-                aria-label="Delegation action type"
-                value={actionType}
-                onChange={(e) => setActionType(e.target.value as "skill" | "flow" | "prompt")}
-              >
-                <option value="skill">Run a skill</option>
-                <option value="flow">Run a Quick flow</option>
-                <option value="prompt">Send a prompt</option>
-              </select>
-              {actionType !== "prompt" ? (
-                <input
-                  className="cs-input"
-                  aria-label="Skill or flow name"
-                  value={targetAction}
-                  onChange={(e) => setTargetAction(e.target.value)}
-                  placeholder={
-                    actionType === "flow"
-                      ? "Flow name (e.g. Weekly Digest)"
-                      : "Skill name (e.g. research-brief)"
-                  }
-                />
-              ) : (
-                <div className="cs-composer-spacer" />
-              )}
-            </div>
-
-            <textarea
-              className="cs-textarea cs-mb-sm"
-              rows={2}
-              aria-label="Task instructions"
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Describe the task, including any exact URLs, inputs, or constraints…"
-            />
-
-            <div className="cs-composer-foot">
-              <details className="cs-disclosure cs-disclosure-inline">
-                <summary>Structured inputs (JSON)</summary>
-                <textarea
-                  className="cs-textarea cs-textarea-mono"
-                  rows={2}
-                  aria-label="Structured inputs JSON"
-                  value={actionInputsJson}
-                  onChange={(e) => setActionInputsJson(e.target.value)}
-                  placeholder='{"topic": "Release summary"}'
-                />
-              </details>
-
-              <button
-                type="submit"
-                className="cs-btn cs-btn-primary"
-                disabled={isPending || !prompt.trim()}
-              >
-                {isPending ? "Sending…" : "Send task"}
-              </button>
-            </div>
-
-            {composerFeedback && (
-              <div
-                role="status"
-                aria-live="polite"
-                className={`cs-feedback cs-mt-sm ${composerFeedback.ok ? "cs-feedback-ok" : "cs-feedback-err"}`}
-              >
-                {composerFeedback.message}
-              </div>
-            )}
-          </form>
-        </section>
-      )}
 
       {/* Waiting on You (Held Approvals) with dedicated inline status feedback */}
       {canEdit && (runsData.held_jobs.length > 0 || heldFeedback) && (

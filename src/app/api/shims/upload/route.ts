@@ -10,6 +10,7 @@ import {
   validateShimSecretsPolicy,
 } from "@/runtime/js-runner";
 import { isOperatorPasswordAuthEnabled, isRequestOperatorAuthorized } from "@/core/operator-auth";
+import { isMcpOAuthEnabled } from "@/mcp/auth";
 import type { ShimManifestLike } from "@/runtime/hash";
 import {
   ShimLifecycleError,
@@ -44,6 +45,16 @@ function isSameOriginIfPresent(request: Request): boolean {
 
 export async function POST(request: Request) {
   try {
+    if (!isMcpOAuthEnabled()) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Shim uploads are disabled when OAuth is off. Create from a server template or manage shims directly at the DB & S3 level via ./setup.sh (create-shim, install-shim, clone-shim).",
+        },
+        { status: 403, headers: { "Cache-Control": "no-store" } },
+      );
+    }
     if (!isSameOriginIfPresent(request)) {
       return NextResponse.json(
         { ok: false, error: "Cross-origin upload rejected." },

@@ -33,7 +33,7 @@ describe("envelope-normalizer", () => {
       idempotency_key: "not-a-uuid",
       operation: "submit_job",
       payload: {
-        shim: "delegate",
+        shim: "playwright",
         version: "1.0.0",
         task: "delegate_task",
         inputs: {
@@ -112,8 +112,7 @@ describe("envelope-normalizer", () => {
 
 describe("ui-labels", () => {
   it("maps internal shim, task, client, state, and readiness IDs to plain English", () => {
-    assert.equal(friendlyShimName("delegate@1.0.0"), "Delegate");
-    assert.equal(friendlyShimName("claymation@1.0.0"), "Claymation 3D");
+        assert.equal(friendlyShimName("claymation@1.0.0"), "Claymation 3D");
     assert.equal(friendlyShimName("amplify-knowledge-base"), "Amplify Knowledge Base");
     assert.equal(friendlyShimName("openrouter"), "OpenRouter");
     assert.equal(friendlyShimName("custom-helper@1.0.0"), "Custom Helper");

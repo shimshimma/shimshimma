@@ -35,7 +35,7 @@ function safeDecodeURIComponent(raw: string): string {
   }
 }
 
-async function parseTokenParams(request: Request): Promise<Record<string, string>> {
+export async function parseTokenParams(request: Request): Promise<Record<string, string>> {
   const ct = request.headers.get("content-type")?.toLowerCase() ?? "";
   const out: Record<string, string> = {};
   if (ct.includes("application/json")) {
@@ -53,13 +53,17 @@ async function parseTokenParams(request: Request): Promise<Record<string, string
 
   const authHeader = request.headers.get("authorization") ?? "";
   const basicMatch = authHeader.match(/^Basic\s+([A-Za-z0-9+/=]+)$/i);
-  if (basicMatch?.[1] && !out.client_id) {
+  if (basicMatch?.[1]) {
     const decoded = Buffer.from(basicMatch[1], "base64").toString("utf-8");
     const sep = decoded.indexOf(":");
     if (sep >= 0) {
-      out.client_id = safeDecodeURIComponent(decoded.slice(0, sep));
-      if (!out.client_secret) {
-        out.client_secret = safeDecodeURIComponent(decoded.slice(sep + 1));
+      const basicId = safeDecodeURIComponent(decoded.slice(0, sep));
+      const basicSecret = safeDecodeURIComponent(decoded.slice(sep + 1));
+      if (!out.client_id && basicId) {
+        out.client_id = basicId;
+      }
+      if (!out.client_secret && basicSecret) {
+        out.client_secret = basicSecret;
       }
     }
   }

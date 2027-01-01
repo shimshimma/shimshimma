@@ -24,9 +24,9 @@ describe("task-pace 3-tier execution model", () => {
     assert.equal(mediumClaymation.pace, "medium");
 
     const laterDelegate = classifyTaskPace({
-      shimName: "delegate",
-      taskName: "delegate_task",
-      runtime: "client_shim",
+      shimName: "youtube-upload",
+      taskName: "upload_video",
+      approvalRule: "operator_required",
     });
     assert.equal(laterDelegate.pace, "later");
     assert.equal(friendlyPaceLabel(laterDelegate.pace), "Come back later");

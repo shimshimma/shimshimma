@@ -16,7 +16,7 @@ import {
   isAmplifyRelayConfigured,
 } from "@/core/app-config";
 import { isBedrockConfigured, isPollyBridgeConfigured } from "@/aws/bridge";
-import { isPostgresConfigured, isUsingAiStudioStore } from "@/aws/db";
+import { isPostgresConfigured, isUsingMemoryStore } from "@/aws/db";
 import { isMcpAuthRequired, isMcpOpenAccessEnabled } from "@/mcp/auth";
 import { detectMissingShimEnvVars } from "@/runtime/store";
 import {
@@ -89,7 +89,7 @@ describe("Amplify Gen 3 configuration & runtime parity", () => {
         assert.equal(isAmplifyRelayConfigured(), true);
         assert.equal(hasPostgresEnvConfig(), true);
         assert.equal(isPostgresConfigured(), true);
-        assert.equal(isUsingAiStudioStore(), false);
+        assert.equal(isUsingMemoryStore(), false);
         assert.equal(getStorageBackendLabel(), "postgres");
         assert.equal(getAppName(), "shim");
         assert.equal(getAppEnvironment(), "production");
@@ -123,7 +123,7 @@ describe("Amplify Gen 3 configuration & runtime parity", () => {
       () => {
         assert.equal(getRuntimeMode(), "local");
         assert.equal(hasPostgresEnvConfig(), false);
-        assert.equal(isUsingAiStudioStore(), true);
+        assert.equal(isUsingMemoryStore(), true);
         assert.equal(getStorageBackendLabel(), "memory");
         assert.equal(isMcpOpenAccessEnabled(), true);
       },
@@ -142,7 +142,7 @@ describe("Amplify Gen 3 configuration & runtime parity", () => {
       () => {
         assert.equal(hasPostgresEnvConfig(), true);
         assert.equal(isPostgresConfigured(), true);
-        assert.equal(isUsingAiStudioStore(), false);
+        assert.equal(isUsingMemoryStore(), false);
         assert.equal(getStorageBackendLabel(), "postgres");
       },
     );
@@ -194,7 +194,7 @@ describe("Missing environment key detection & AWS/YouTube bridge helpers", () =>
         assert.equal(isPollyBridgeConfigured(), false);
 
         // Zero-credential shims need no keys
-        for (const zeroSlug of ["amplify-knowledge-base", "delegate", "playwright"]) {
+        for (const zeroSlug of ["amplify-knowledge-base", "playwright"]) {
           assert.equal(isZeroCredentialShim(zeroSlug), true);
           assert.deepEqual(detectMissingShimEnvVars(zeroSlug), []);
         }
