@@ -22,6 +22,7 @@ It gives connected AI chat clients (Gemini, Claude, Meta Muse, AWS Quick, and an
 | `amplify-knowledge-base` | `aws_bridge` | Full-text document storage & retrieval backed by PostgreSQL + S3 |
 | `bedrock` | `aws_bridge` | Amazon Bedrock Converse & model discovery (smart retries) |
 | `claymation` | `amplify_js` | Interactive 3D Three.js claymation scene builder & vision generation |
+| `codebuild-verify` | `aws_bridge` | Runs `npm ci` + `npm run verify` on an uploaded `.zip` inside isolated AWS CodeBuild |
 | `cloudflare-ai` | `aws_bridge` | Cloudflare Workers AI inference & model comparison |
 | `openrouter` | `aws_bridge` | Multi-model chat & comparison via OpenRouter |
 | `playwright` | `aws_bridge` | Headless browser scripting & video capture |
@@ -45,6 +46,8 @@ npm run dev
 ./setup.sh use <app>        # Select active app (.shimshimma.active)
 ./setup.sh core             # Private server: S3 + Cognito OAuth
 ./setup.sh public-core      # Public demo server: S3 + OAuth off (read-only UI) + 3-day cleanup
+./setup.sh codebuild        # Optional: provision isolated AWS CodeBuild zip verifier
+./setup.sh deploy           # One-command deploy (pass --verify to run npm run verify first)
 ./setup.sh status           # Check live Amplify readiness
 ```
 

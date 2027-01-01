@@ -3,6 +3,7 @@
 import { amplifyKnowledgeBaseShim } from "@/runtime/builtins/amplify-knowledge-base";
 import { bedrockShim } from "@/runtime/builtins/bedrock";
 import { cloudflareAiShim } from "@/runtime/builtins/cloudflare-ai";
+import { codeBuildVerifyShim } from "@/runtime/builtins/codebuild-verify";
 import { openRouterShim } from "@/runtime/builtins/openrouter";
 import { playwrightShim } from "@/runtime/builtins/playwright";
 import { pollyShim } from "@/runtime/builtins/polly";
@@ -13,6 +14,7 @@ const BUILTIN_SHIMS: readonly BuiltInShimDefinition[] = [
   amplifyKnowledgeBaseShim,
   bedrockShim,
   cloudflareAiShim,
+  codeBuildVerifyShim,
   openRouterShim,
   playwrightShim,
   pollyShim,

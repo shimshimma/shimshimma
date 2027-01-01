@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -22,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:17
         env:
           POSTGRES_USER: shimshimma
           POSTGRES_PASSWORD: ci_password
@@ -48,16 +49,16 @@ jobs:
             echo "Applying $f"
             psql -v ON_ERROR_STOP=1 -f "$f"
           done
-      - name: Verify RLS enabled on all public tables & delegate passthrough manifest
+      - name: Verify RLS enabled on all public tables & built-in seeds
         run: |
           UNPROTECTED=$(psql -tAc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND rowsecurity = false;")
           if [ "$UNPROTECTED" != "0" ]; then
             echo "FAIL: Found $UNPROTECTED public table(s) without RLS enabled"
             exit 1
           fi
-          HAS_PASSTHROUGH=$(psql -tAc "SELECT (manifest_json->'client_protocol' ? 'passthrough_policy')::text FROM public.shim_versions WHERE shim_version_id = 'delegate@1.0.0';")
-          if [ "$HAS_PASSTHROUGH" != "true" ]; then
-            echo "FAIL: delegate@1.0.0 is missing client_protocol.passthrough_policy"
+          HAS_CB=$(psql -tAc "SELECT count(*) FROM public.shim_versions WHERE shim_version_id = 'codebuild-verify@1.0.0' AND status = 'published';")
+          if [ "$HAS_CB" != "1" ]; then
+            echo "FAIL: codebuild-verify@1.0.0 seed missing"
             exit 1
           fi
-          echo "PASS: All public tables have RLS enabled and delegate@1.0.0 passthrough manifest applied."
+          echo "PASS: All public tables have RLS enabled and built-in seeds verified."

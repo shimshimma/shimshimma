@@ -20,6 +20,7 @@ const MEDIUM_TASKS = new Set([
   "cloudflare-ai:compare_models",
   "claymation:generate_model",
   "bedrock:compare_models",
+  "codebuild-verify:verify_zip",
   "youtube-upload:upload_video",
   // Legacy slug fallback
   "cloudflare-workers:compare_models",
@@ -48,8 +49,7 @@ export function classifyTaskPace(args: {
 
   if (
     explicit === "later" ||
-    args.approvalRule === "operator_required" ||
-    baseShim === "delegate"
+    args.approvalRule === "operator_required"
   ) {
     return {
       pace: "later",

@@ -78,4 +78,16 @@ export const MANAGED_SECRET_DEFINITIONS: readonly ManagedSecretDefinition[] = [
     label: "Bedrock Bridge Secret Access Key",
     description: "Optional narrow IAM secret key for Amazon Bedrock.",
   },
+  {
+    name: "CODEBUILD_BRIDGE_ACCESS_KEY_ID",
+    group: "AWS Bridges",
+    label: "CodeBuild Bridge Access Key ID",
+    description: "Optional narrow IAM access key for AWS CodeBuild verification (if not using Amplify IAM role).",
+  },
+  {
+    name: "CODEBUILD_BRIDGE_SECRET_ACCESS_KEY",
+    group: "AWS Bridges",
+    label: "CodeBuild Bridge Secret Access Key",
+    description: "Optional narrow IAM secret key for AWS CodeBuild verification.",
+  },
 ] as const;

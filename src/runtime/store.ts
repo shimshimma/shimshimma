@@ -7,6 +7,7 @@ import { pool } from "@/aws/db";
 import { getResolvedSecretSync, hydrateAppSecretsCache } from "@/core/secrets-store";
 import { classifyShimCategory, friendlyShimCategoryLabel, type ShimCategoryId } from "@/core/ui-labels";
 import { getMissingCloudflareEnvVars } from "@/runtime/engines/cloudflare";
+import { getMissingCodeBuildVars } from "@/runtime/engines/codebuild";
 import { isOpenRouterConfigured } from "@/runtime/engines/openrouter";
 import { getMissingYouTubeEnvVars } from "@/runtime/engines/youtube";
 
@@ -30,6 +31,10 @@ export function detectMissingShimEnvVars(shimName: string, declaredSecrets: stri
   } else if (base === "polly" && !isPollyBridgeConfigured()) {
     missing.add("POLLY_BRIDGE_ACCESS_KEY_ID");
     missing.add("POLLY_BRIDGE_SECRET_ACCESS_KEY");
+  } else if (base === "codebuild-verify") {
+    for (const key of getMissingCodeBuildVars()) {
+      missing.add(key);
+    }
   } else if (base === "youtube-upload") {
     for (const key of getMissingYouTubeEnvVars()) {
       missing.add(key);

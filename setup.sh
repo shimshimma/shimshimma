@@ -53,6 +53,28 @@ save_app_prefix() {
   printf '%s\n' "${prefix}" > "${ACTIVE_APP_FILE}"
 }
 
+
+auto_detect_single_amplify_app() {
+  if ! command -v aws >/dev/null 2>&1; then
+    return
+  fi
+  local region="${CLI_AWS_REGION:-${AWS_REGION:-us-east-1}}"
+  local raw
+  raw="$(aws amplify list-apps --region "${region}" --query 'apps[*].name' --output text 2>/dev/null || true)"
+  [[ -z "${raw}" || "${raw}" == "None" ]] && return
+  local count=0
+  local only_app=""
+  local token
+  for token in ${raw}; do
+    [[ -z "${token}" || "${token}" == "None" ]] && continue
+    count=$((count + 1))
+    only_app="${token}"
+  done
+  if [[ "${count}" -eq 1 && -n "${only_app}" ]]; then
+    printf '%s' "${only_app}"
+  fi
+}
+
 usage() {
   cat <<'EOF'
 Shim Shimma — AWS Setup CLI (./setup.sh)
@@ -62,7 +84,8 @@ Usage:
 
 Subcommands:
   servers        Discover and list all Amplify servers in your AWS account (alias: list-servers)
-  use <app>      Switch the active Amplify server (saved in .shimshimma.active; no hardcoded defaults)
+  use <app>      Switch the active Amplify server (saved in .shimshimma.active; auto-selected if only 1 app exists)
+  deploy         Deploy the active Amplify server (`aws amplifygen3 deploy`; pass --verify to run npm run verify first)
   core           Private server baseline: runs 's3' then 'cognito'
   public-core    Public demo baseline: runs 's3' + MCP_OAUTH_ENABLED=false + RUN_RETENTION_DAYS=3 (no Cognito)
   s3             Create/reuse encrypted TLS-only S3 bucket & connect Amplify S3 integration
@@ -72,6 +95,7 @@ Subcommands:
   cognito-user   Add/update an OAuth user in an existing Cognito pool with a permanent password
                  (alias: add-user; auto-creates missing group(s))
   bedrock        Connect Amplify first-party Bedrock integration (no static IAM keys) and probe access
+  codebuild      Create/reuse isolated AWS CodeBuild project (<app>-verify) for zip verification
   cloudflare     Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets (+ optional default model)
   polly          Enable Polly with the Amplify execution role (or explicitly create IAM user keys)
   openrouter     Set OPENROUTER_API_KEY (secret) and optional OPENROUTER_DEFAULT_MODEL
@@ -89,6 +113,7 @@ Global options:
   --region <region>     AWS region (default: us-east-1)
   --origin <https://..> Public app origin with no trailing slash (default: https://<app>.amplify.app)
   --config <file>       Source a local KEY=VALUE file (e.g. setup.local.env, gitignored)
+  --verify              Run `npm run verify` locally before deploying (for 'deploy')
   --dry-run             Print every AWS/Amplify command without mutating anything
   --non-interactive     Never prompt; require values via flags, env vars, or --config
   -h, --help            Show this help message
@@ -173,6 +198,8 @@ DRY_RUN=0
 NON_INTERACTIVE=0
 IAM_ROLE_MODE=1
 REPLACE_GROUPS=0
+RUN_VERIFY=0
+SINGLE_SERVER_AUTO=0
 
 CLI_APP_PREFIX=""
 CLI_APP_NAME=""
@@ -188,7 +215,7 @@ CLI_USER_GROUP=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    servers|list-servers|core|public-core|s3|cognito|cognito-user|add-user|bedrock|cloudflare|polly|openrouter|youtube|schedule-cleanup|status)
+    servers|list-servers|deploy|core|public-core|s3|cognito|cognito-user|add-user|bedrock|codebuild|cloudflare|polly|openrouter|youtube|schedule-cleanup|status)
       if [[ -n "${COMMAND}" ]]; then
         echo "Error: Unexpected extra command '$1' (already saw '${COMMAND}')." >&2
         exit 1
@@ -229,6 +256,7 @@ while [[ $# -gt 0 ]]; do
     --replace-groups) REPLACE_GROUPS=1; shift ;;
     --iam-role) IAM_ROLE_MODE=1; shift ;;
     --iam-user-keys) IAM_ROLE_MODE=0; shift ;;
+    --verify) RUN_VERIFY=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --non-interactive) NON_INTERACTIVE=1; shift ;;
     -h|--help|help)
@@ -259,6 +287,14 @@ fi
 SAVED_PREFIX="$(read_saved_prefix)"
 APP_PREFIX="${CLI_APP_PREFIX:-${CLI_APP_NAME:-${APP_PREFIX:-${SAVED_PREFIX:-}}}}"
 if [[ "${COMMAND}" != "servers" ]]; then
+  if [[ -z "${APP_PREFIX}" ]]; then
+    detected_single="$(auto_detect_single_amplify_app)"
+    if [[ -n "${detected_single}" ]]; then
+      APP_PREFIX="${detected_single}"
+      SINGLE_SERVER_AUTO=1
+      printf 'Auto-selected the only Amplify server in %s: %s\n' "${CLI_AWS_REGION:-${AWS_REGION:-us-east-1}}" "${APP_PREFIX}"
+    fi
+  fi
   if [[ -z "${APP_PREFIX}" && "${NON_INTERACTIVE}" -eq 0 ]]; then
     default_prefix="$(read_default_app_name)"
     if [[ -n "${default_prefix}" ]]; then
@@ -425,7 +461,7 @@ EOF
 setup_s3() {
   log_step "Setting up Amazon S3 (${APP_NAME} / ${AMPLIFY_ENV} / ${AWS_REGION})"
   local bucket="${S3_BUCKET_NAME:-${APP_NAME}-uploads-${AWS_ACCOUNT_ID}}"
-  if [[ "${NON_INTERACTIVE}" -eq 0 && -z "${S3_BUCKET_NAME}" ]]; then
+  if [[ "${NON_INTERACTIVE}" -eq 0 && "${SINGLE_SERVER_AUTO}" -eq 0 && -z "${S3_BUCKET_NAME}" ]]; then
     local typed=""
     read -r -p "S3 bucket name [${bucket}]: " typed
     bucket="${typed:-${bucket}}"
@@ -925,7 +961,9 @@ show_status() {
     ok_cognito=1
   fi
   has_var MCP_OAUTH_SECRET && ok_oauth=1
+  local ok_codebuild=0
   has_var BEDROCK_REGION && ok_bedrock=1
+  has_var CODEBUILD_PROJECT_NAME && ok_codebuild=1
   if has_var CLOUDFLARE_API_TOKEN && has_var CLOUDFLARE_ACCOUNT_ID; then
     ok_cloudflare=1
   fi
@@ -947,6 +985,7 @@ show_status() {
   report_line "playwright" "1" "No AWS keys required"
   report_line "amplify-knowledge-base" "1" "Uses Postgres (+ S3 if configured)"
   report_line "bedrock" "${ok_bedrock}" "BEDROCK_REGION (./setup.sh bedrock)"
+  report_line "codebuild-verify" "${ok_codebuild}" "CODEBUILD_PROJECT_NAME (./setup.sh codebuild)"
   report_line "cloudflare-ai" "${ok_cloudflare}" "CLOUDFLARE_API_TOKEN/ACCOUNT_ID (./setup.sh cloudflare)"
   report_line "polly" "${ok_polly}" "POLLY_USE_IAM_ROLE or bridge keys (./setup.sh polly)"
   report_line "openrouter" "${ok_openrouter}" "OPENROUTER_API_KEY (./setup.sh openrouter)"
@@ -1081,6 +1120,93 @@ setup_public_core() {
   printf '  Runtime autofills AMPLIFY_APP_NAME (%s), Postgres, and S3 automatically on deploy.\n' "${APP_NAME}"
 }
 
+
+setup_deploy() {
+  log_step "Deploying ${APP_NAME} (${AMPLIFY_ENV} / ${AWS_REGION})"
+  if [[ "${RUN_VERIFY}" -eq 1 ]]; then
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+      print_cmd npm run verify
+    else
+      (cd "${ROOT_DIR}" && npm run verify)
+    fi
+  fi
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    print_cmd aws amplifygen3 deploy --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}"
+    return
+  fi
+  (cd "${ROOT_DIR}" && aws amplifygen3 deploy --app "${APP_NAME}" -e "${AMPLIFY_ENV}" --region "${AWS_REGION}")
+  printf '  Deployed %s -> %s\n' "${APP_NAME}" "${APP_ORIGIN}"
+}
+
+setup_codebuild() {
+  log_step "Setting up AWS CodeBuild zip verifier (${APP_NAME} / ${AMPLIFY_ENV} / ${AWS_REGION})"
+  local project_name="${CODEBUILD_PROJECT_NAME:-${APP_NAME}-verify}"
+  local role_name="${APP_NAME}-codebuild-service-role"
+  local bucket="${S3_BUCKET_NAME:-${APP_NAME}-uploads-${AWS_ACCOUNT_ID}}"
+  local cb_iam_user="${APP_NAME}-codebuild-bridge"
+
+  local trust_policy='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"codebuild.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+  local service_policy="{"Version":"2012-10-17","Statement":[{"Sid":"ReadUploadedZipsOnly","Effect":"Allow","Action":["s3:GetObject","s3:GetObjectVersion"],"Resource":"arn:aws:s3:::${bucket}/uploads/*"},{"Sid":"WriteBuildLogs","Effect":"Allow","Action":["logs:CreateLogGroup","logs:CreateLogStream","logs:PutLogEvents"],"Resource":"arn:aws:logs:${AWS_REGION}:${AWS_ACCOUNT_ID}:log-group:/aws/codebuild/${project_name}:*"}]}"
+  local caller_policy="{"Version":"2012-10-17","Statement":[{"Sid":"RunCodeBuildVerify","Effect":"Allow","Action":["codebuild:StartBuild","codebuild:BatchGetBuilds"],"Resource":"arn:aws:codebuild:${AWS_REGION}:${AWS_ACCOUNT_ID}:project/${project_name}"},{"Sid":"ReadVerifyLogs","Effect":"Allow","Action":["logs:GetLogEvents"],"Resource":"arn:aws:logs:${AWS_REGION}:${AWS_ACCOUNT_ID}:log-group:/aws/codebuild/${project_name}:*"}]}"
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    print_cmd aws iam create-role --role-name "${role_name}" --assume-role-policy-document "${trust_policy}"
+    print_cmd aws iam put-role-policy --role-name "${role_name}" --policy-name "${project_name}-policy" --policy-document "${service_policy}"
+    print_cmd aws codebuild create-project --region "${AWS_REGION}" --name "${project_name}" --source "type=S3,location=${bucket}/uploads/" --artifacts "type=NO_ARTIFACTS" --environment "type=LINUX_CONTAINER,image=aws/codebuild/standard:7.0,computeType=BUILD_GENERAL1_SMALL" --service-role "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${role_name}" --timeout-in-minutes 10
+    set_amplify_var CODEBUILD_PROJECT_NAME "${project_name}"
+    if [[ "${IAM_ROLE_MODE}" -eq 1 ]]; then
+      set_amplify_var CODEBUILD_USE_IAM_ROLE "true"
+    else
+      print_cmd aws iam create-user --user-name "${cb_iam_user}"
+      print_cmd aws iam put-user-policy --user-name "${cb_iam_user}" --policy-name "${project_name}-caller" --policy-document "${caller_policy}"
+      set_amplify_secret CODEBUILD_BRIDGE_ACCESS_KEY_ID "<ACCESS_KEY_ID>"
+      set_amplify_secret CODEBUILD_BRIDGE_SECRET_ACCESS_KEY "<SECRET_ACCESS_KEY>"
+    fi
+    return
+  fi
+
+  local role_arn
+  role_arn="$(aws iam get-role --role-name "${role_name}" --query 'Role.Arn' --output text 2>/dev/null || true)"
+  if [[ -z "${role_arn}" || "${role_arn}" == "None" ]]; then
+    role_arn="$(aws iam create-role --role-name "${role_name}" --assume-role-policy-document "${trust_policy}" --query 'Role.Arn' --output text)"
+    printf '  Created CodeBuild service role: %s\n' "${role_name}"
+    sleep 5
+  fi
+  aws iam put-role-policy --role-name "${role_name}" --policy-name "${project_name}-policy" --policy-document "${service_policy}" >/dev/null
+
+  local existing_proj
+  existing_proj="$(aws codebuild batch-get-projects --region "${AWS_REGION}" --names "${project_name}" --query 'projects[0].name' --output text 2>/dev/null || true)"
+  if [[ -z "${existing_proj}" || "${existing_proj}" == "None" ]]; then
+    aws codebuild create-project --region "${AWS_REGION}" \
+      --name "${project_name}" \
+      --source "type=S3,location=${bucket}/uploads/" \
+      --artifacts "type=NO_ARTIFACTS" \
+      --environment "type=LINUX_CONTAINER,image=aws/codebuild/standard:7.0,computeType=BUILD_GENERAL1_SMALL" \
+      --service-role "${role_arn}" \
+      --timeout-in-minutes 10 >/dev/null
+    printf '  Created CodeBuild project: %s (BUILD_GENERAL1_SMALL, Node 22)\n' "${project_name}"
+  else
+    printf '  Reusing existing CodeBuild project: %s\n' "${project_name}"
+  fi
+
+  set_amplify_var CODEBUILD_PROJECT_NAME "${project_name}"
+  if [[ "${IAM_ROLE_MODE}" -eq 1 ]]; then
+    set_amplify_var CODEBUILD_USE_IAM_ROLE "true"
+    printf '  Enabled CODEBUILD_USE_IAM_ROLE=true (attach codebuild:StartBuild/BatchGetBuilds + logs:GetLogEvents to Amplify role if needed).\n'
+  else
+    if ! aws iam get-user --user-name "${cb_iam_user}" >/dev/null 2>&1; then
+      aws iam create-user --user-name "${cb_iam_user}" >/dev/null
+    fi
+    aws iam put-user-policy --user-name "${cb_iam_user}" --policy-name "${project_name}-caller" --policy-document "${caller_policy}" >/dev/null
+    local key_pair
+    key_pair="$(aws iam create-access-key --user-name "${cb_iam_user}" --query '[AccessKey.AccessKeyId,AccessKey.SecretAccessKey]' --output text)"
+    local access_key_id secret_access_key
+    read -r access_key_id secret_access_key <<< "${key_pair}"
+    set_amplify_secret CODEBUILD_BRIDGE_ACCESS_KEY_ID "${access_key_id}"
+    set_amplify_secret CODEBUILD_BRIDGE_SECRET_ACCESS_KEY "${secret_access_key}"
+  fi
+}
+
 # --- Dispatch ---
 
 ensure_aws_session
@@ -1109,8 +1235,15 @@ case "${COMMAND}" in
   cognito-user)
     setup_cognito_user
     ;;
+  deploy)
+    setup_deploy
+    ;;
   bedrock)
     setup_bedrock
+    print_deploy_reminder
+    ;;
+  codebuild)
+    setup_codebuild
     print_deploy_reminder
     ;;
   cloudflare)

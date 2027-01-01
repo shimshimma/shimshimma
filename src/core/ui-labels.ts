@@ -86,6 +86,7 @@ export const SHIM_CATEGORIES: readonly ShimCategoryMeta[] = [
 const SHIM_CATEGORY_MAP: Record<string, ShimCategoryId> = {
   playwright: "web_research",
   "amplify-knowledge-base": "web_research",
+  "codebuild-verify": "web_research",
   claymation: "documents_media",
   polly: "documents_media",
   "youtube-upload": "documents_media",
@@ -215,6 +216,7 @@ export const FRIENDLY_SHIM_NAMES: Record<string, string> = {
   cloudflare: "Cloudflare AI",
   "workers-ai": "Cloudflare AI",
   claymation: "Claymation 3D",
+  "codebuild-verify": "CodeBuild Verify",
   "example-mjs-shim": "Starter Template",
   "example-python-shim": "Python Starter Template",
   "hello-python": "Hello Python",
