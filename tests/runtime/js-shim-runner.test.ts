@@ -97,6 +97,32 @@ describe("js-shim-runner", () => {
     assert.ok(capturedRequest && typeof capturedRequest === "object");
   });
 
+  it("preserves ticket yields across the VM boundary when error identity differs", async () => {
+    const ticketYield = {
+      name: "ShimAiTicketYield",
+      message: "Shim execution yielded an AI ticket.",
+      ticket: {
+        ticket_id: "tkt_vm_boundary_1",
+        model_hint: "chat_bot",
+        required_format: "json",
+        messages: [{ role: "user", content: "Return JSON." }],
+        step_index: 1,
+      },
+    };
+    await assert.rejects(
+      runJsShimInAmplify({
+        sourceCode: `export async function run(input, ctx) { await ctx.request_ai({ messages: [{ role: "user", content: "Return JSON." }] }); return { status: "succeeded", outputs: [] }; }`,
+        entrypoint: "index.mjs",
+        manifest: { network: [], secrets: [] },
+        task: "create_scene",
+        params: {},
+        aiMode: "custom_ai",
+        aiRequest: async () => { throw ticketYield; },
+      }),
+      (error) => error === ticketYield,
+    );
+  });
+
   it("blocks host-realm Object.constructor escape to process", async () => {
     const sourceCode = `
       export async function run() {

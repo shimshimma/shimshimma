@@ -66,6 +66,13 @@ import {
 } from "@/mcp/policy";
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
+const MCP_INLINE_MEDIA_MAX_BYTES = 1024 * 1024;
+
+type McpContentBlock =
+  | { type: "text"; text: string }
+  | { type: "image" | "audio"; data: string; mimeType: string }
+  | { type: "resource_link"; uri: string; name: string; mimeType: string; description: string }
+  | { type: "resource"; resource: { uri: string; mimeType: string; blob: string } };
 
 export interface McpToolDefinition {
   name: string;
@@ -84,7 +91,7 @@ export const MCP_SERVER_INSTRUCTIONS = [
   "2. Bare 'shimshimma', 'check shimshimma', 'down', or a scheduled tick: call list_tasks (or its shortcut down) first. For each pending delegation, call get_task(job_id), run the real native prompt/skill/flow verbatim (never simulate remote skills locally), and call complete_task(job_id, outcome, summary, output) or missing_inputs if outcome is 'needs_input'. Share finished requests; if nothing is waiting, say 'All caught up — nothing waiting right now.' (or exit silently on a scheduled tick).",
   "3. Canonical client_id families: claude, gemini, muse, quick (AWS Quick), copilot, codex, antigravity. Connected instances append a two-word alias (e.g. gemini-fuzzy-ferret) so multiple sessions can claim delegated work exclusively.",
   "4. Run shims (3 task paces): call list_tools to inspect schemas, readiness, and pace. Fast (<15s) returns inline; Medium (1–2 min) polls get_result(job_id, wait_seconds: 25); Come back later (delegated or held for operator approval — never self-approve) tells the user calmly and checks later with get_result(job_id).",
-  "4a. AI routing is explicit per AI-capable task. Use step_run(config={shim, task, inputs, ai_mode:'api'}) to use the shim's native provider/API. Use ai_mode:'custom_ai' to receive a ticket, answer it with the connected chat model, then immediately call step_run(run_id, step_token, output); repeat until DONE. Never add mailbox/proxy instructions to API-mode requests.",
+  "4a. AI-capable tasks use the connected chat model by default. Call submit_task normally or step_run without ai_mode to use custom_ai tickets; answer each ticket with this connected chat model and immediately resume step_run until DONE. Use ai_mode:'api' only when the user asks for the shim's native provider/API. Never add mailbox/proxy instructions to API-mode requests.",
   "5. S3 uploads: call upload_file with inline content/content_base64 (up to 10 MB) or mode 'presigned_url' for large files, then pass artifact_id or s3_key into submit_task or complete_task (via s3_key / outputs[{ mode: 's3_key', value: s3_key }]).",
   "6. Cross-chat skills & AWS Quick flows: pure passthrough — never simulate locally. Call submit_task with shim 'delegate', task 'delegate_task' (or 'delegate_fanout'), execution_mode 'passthrough', action_type ('skill' or 'flow'), exact target_action, verbatim action_inputs, and a self-contained prompt. Never fabricate missing values or leave placeholders. On AWS Quick ('quick'), run flows via a background task with exact values verbatim.",
   "7. Step-up auth & scheduled checks: public shims work without OAuth; protected shims trigger OAuth sign-in automatically. Only when asked, configure your chat client's native scheduler every 5–15 min (min 2 min) to check list_tasks.",
@@ -259,7 +266,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
     name: "step_run",
     description:
-      "Run an AI-capable shim in API mode (the shim's native provider) or custom_ai mode (durable MCP tickets completed by the connected chat model). Resume custom_ai runs with run_id, step_token, and output until DONE.",
+      "Run an AI-capable shim with the connected chat model by default (durable custom_ai tickets). Set ai_mode:'api' only when the user asks for the shim's native provider. Resume custom_ai runs with run_id, step_token, and output until DONE.",
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
@@ -276,10 +283,10 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
             version: { type: "string" },
             task: { type: "string" },
             inputs: { type: "object" },
-            ai_mode: { type: "string", enum: ["api", "custom_ai"], default: "api" },
+            ai_mode: { type: "string", enum: ["api", "custom_ai"], default: "custom_ai", description: "Defaults to custom_ai when supported. Choose api only when the user requests the shim's native provider." },
             namespace: { type: "string" },
           },
-          required: ["shim", "task", "inputs", "ai_mode"],
+          required: ["shim", "task", "inputs"],
         },
       },
     },
@@ -287,7 +294,7 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
     name: "submit_task",
     description:
-      "Submit a shim request with automatic 3-pace execution: 'fast' (returns inline), 'medium' (1–2 min; returns running + job_id if longer), or 'later' (async delegations / approval-gated jobs). Existing approval rules apply.",
+      "Submit a shim request with automatic 3-pace execution: 'fast' (returns inline), 'medium' (1–2 min; returns running + job_id if longer), or 'later' (async delegations / approval-gated jobs). Image, audio, and video artifacts up to 1 MiB are returned as embedded MCP media content when supported; larger artifacts include a resource link and download metadata. AI-capable tasks default to the connected chat model; set ai_mode:'api' only when the user requests the shim's native provider. Existing approval rules apply.",
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
@@ -309,6 +316,12 @@ export const MCP_TOOL_DEFINITIONS: McpToolDefinition[] = [
         inputs: {
           type: "object",
           description: "Task input object matching the task's input_schema.",
+        },
+        ai_mode: {
+          type: "string",
+          enum: ["api", "custom_ai"],
+          default: "custom_ai",
+          description: "For AI-capable tasks, defaults to the connected chat model (custom_ai). Set to api only when the user requests the shim's native provider. Omit for non-AI tasks.",
         },
         mode: {
           type: "string",
@@ -775,13 +788,73 @@ async function claimFamilyDelegatedTasks(
 }
 
 function toolOk(payload: Record<string, unknown>): {
-  content: Array<{ type: "text"; text: string }>;
+  content: McpContentBlock[];
   isError: false;
 } {
   return {
     content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
     isError: false,
   };
+}
+
+async function toolOkWithInlineMedia(
+  payload: Record<string, unknown>,
+  tenantId: string,
+  artifactId: string | null,
+  downloadUrl: string | null,
+) {
+  if (!artifactId) return toolOk(payload);
+  try {
+    const result = await pool.query<{ mime_type: string; byte_size: string; data_base64: string | null }>(
+      `SELECT a.mime_type, a.byte_size::text,
+              CASE WHEN a.byte_size <= $3 THEN b.data_base64 ELSE NULL END AS data_base64
+       FROM public.artifacts a
+       LEFT JOIN public.artifact_blobs b ON b.artifact_id = a.artifact_id AND b.tenant_id = a.tenant_id
+       WHERE a.artifact_id = $1 AND a.tenant_id = $2
+         AND (a.mime_type LIKE 'image/%' OR a.mime_type LIKE 'audio/%' OR a.mime_type LIKE 'video/%')
+       LIMIT 1`,
+      [artifactId, tenantId, MCP_INLINE_MEDIA_MAX_BYTES],
+    );
+    const audio = result.rows[0];
+    if (!audio) return toolOk(payload);
+    const mediaName = `${artifactId}${audio.mime_type.startsWith("image/") ? ".image" : audio.mime_type.startsWith("audio/") ? ".audio" : ".video"}`;
+    const mediaBlock: McpContentBlock | null = audio.data_base64 && (!audio.mime_type.startsWith("video/") || downloadUrl)
+      ? audio.mime_type.startsWith("image/")
+        ? { type: "image", data: audio.data_base64, mimeType: audio.mime_type }
+        : audio.mime_type.startsWith("audio/")
+          ? { type: "audio", data: audio.data_base64, mimeType: audio.mime_type }
+          : { type: "resource", resource: { uri: downloadUrl!, mimeType: audio.mime_type, blob: audio.data_base64 } }
+      : downloadUrl
+        ? { type: "resource_link", uri: downloadUrl, name: mediaName, mimeType: audio.mime_type, description: `Open or download ${audio.mime_type} artifact (${audio.byte_size} bytes).` }
+        : null;
+    if (!mediaBlock) return toolOk(payload);
+    return {
+      content: [
+        { type: "text" as const, text: JSON.stringify(payload, null, 2) },
+        mediaBlock,
+      ],
+      isError: false as const,
+    };
+  } catch {
+    // Keep the normal artifact response available when inline media lookup is unavailable.
+    return toolOk(payload);
+  }
+}
+
+async function toolOkWithPayloadMedia(payload: Record<string, unknown>, tenantId: string, origin: string) {
+  const result = payload.result && typeof payload.result === "object" && !Array.isArray(payload.result)
+    ? payload.result as Record<string, unknown>
+    : {};
+  const artifactId = typeof result.artifact_id === "string" && result.artifact_id.startsWith("art_")
+    ? result.artifact_id
+    : null;
+  const rawUrl = typeof payload.download_url === "string"
+    ? payload.download_url
+    : typeof result.download_url === "string" ? result.download_url : null;
+  const downloadUrl = rawUrl?.startsWith("http")
+    ? rawUrl
+    : artifactId ? makeDownloadUrl(origin, artifactId) : null;
+  return toolOkWithInlineMedia(payload, tenantId, artifactId, downloadUrl);
 }
 
 function toolErr(
@@ -1300,23 +1373,12 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
       : {};
     const shimName = typeof config.shim === "string" ? config.shim.trim() : "";
     const taskName = typeof config.task === "string" ? config.task.trim() : "";
-    const aiMode = config.ai_mode === "custom_ai" ? "custom_ai" : config.ai_mode === "api" ? "api" : null;
+    const requestedAiMode = config.ai_mode === "custom_ai" ? "custom_ai" : config.ai_mode === "api" ? "api" : null;
     const inputs = config.inputs && typeof config.inputs === "object" && !Array.isArray(config.inputs)
       ? config.inputs as Record<string, unknown>
       : {};
-    if (!shimName || !taskName || !aiMode) {
-      return toolErr("config.shim, config.task, config.inputs, and config.ai_mode ('api' or 'custom_ai') are required.", "INVALID_INPUT");
-    }
-    if (aiMode === "api") {
-      // Keep the provider path on the exact same policy, pace, and approval pipeline as submit_task.
-      const submitted = await handleSubmitTask({ shim: shimName, task: taskName, inputs, version: config.version, namespace: config.namespace }, ctx);
-      if (submitted.isError) return submitted;
-      try {
-        const payload = JSON.parse(submitted.content[0]?.text ?? "{}") as Record<string, unknown>;
-        return toolOk({ ...payload, ai_mode: "api", status: payload.state === "running" ? "RUNNING" : "DONE" });
-      } catch {
-        return submitted;
-      }
+    if (!shimName || !taskName) {
+      return toolErr("config.shim and config.task are required.", "INVALID_INPUT");
     }
 
     const meta = await resolveShimMetaForPace(tenantId, shimName);
@@ -1339,6 +1401,23 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
     const tasks = Array.isArray(shim.manifest_json.tasks) ? shim.manifest_json.tasks : [];
     const task = tasks.find((item) => item && typeof item === "object" && (item as Record<string, unknown>).name === taskName) as Record<string, unknown> | undefined;
     const aiModes = Array.isArray(task?.ai_modes) ? task.ai_modes : [];
+    const aiMode = requestedAiMode ?? (aiModes.includes("custom_ai") ? "custom_ai" : "api");
+    if (aiMode === "api") {
+      // Keep the provider path on the exact same policy, pace, and approval pipeline as submit_task.
+      const submitted = await handleSubmitTask({ shim: shimName, task: taskName, inputs, version: config.version, namespace: config.namespace }, ctx);
+      if (submitted.isError) return submitted;
+      try {
+        const contentText = submitted.content.find((item) => item.type === "text");
+        const payload = JSON.parse(contentText?.text ?? "{}") as Record<string, unknown>;
+        return await toolOkWithPayloadMedia(
+          { ...payload, ai_mode: "api", status: payload.state === "running" ? "RUNNING" : "DONE" },
+          tenantId,
+          ctx.origin,
+        );
+      } catch {
+        return submitted;
+      }
+    }
     if (!aiModes.includes("custom_ai")) {
       return toolErr(`Task '${shimName}:${taskName}' does not declare custom_ai routing. Use its API mode or choose an AI-capable task.`, "AI_MODE_UNSUPPORTED");
     }
@@ -1394,7 +1473,7 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
     });
     if (ticket) await appendIocDelta(newRunId, stepToken, "ticket_issued", { ticket_id: ticket.ticket_id, model_hint: ticket.model_hint });
     else await appendIocDelta(newRunId, null, processed.httpStatus >= 400 ? "failed" : "complete", { job_id: jobId });
-    return toolOk(response);
+    return await toolOkWithPayloadMedia(response, tenantId, ctx.origin);
   }
 
   const stepToken = typeof args.step_token === "string" ? args.step_token.trim() : "";
@@ -1418,10 +1497,12 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
     grantedScopes: authzCtx.grantedScopes,
   });
   if (!authz.allowed) return toolErr(`${authz.message} ${authz.hint}`, authz.code, { requiresAuth: authz.requiresAuth });
-  if (loaded.status === "DONE" || loaded.status === "FAILED") return toolOk(loaded.response_json ?? { run_id: runId, status: loaded.status });
+  if (loaded.status === "DONE" || loaded.status === "FAILED") {
+    return await toolOkWithPayloadMedia(loaded.response_json ?? { run_id: runId, status: loaded.status }, tenantId, ctx.origin);
+  }
   const resumeAfterInterruptedStep = loaded.status === "RUNNING" && loaded.processed_tokens.includes(stepToken);
   if (loaded.processed_tokens.includes(stepToken) && !resumeAfterInterruptedStep) {
-    return toolOk({ ...(loaded.response_json ?? {}), idempotent_replay: true });
+    return await toolOkWithPayloadMedia({ ...(loaded.response_json ?? {}), idempotent_replay: true }, tenantId, ctx.origin);
   }
   if (!resumeAfterInterruptedStep && (loaded.status !== "WAITING_AI" || loaded.step_token !== stepToken)) {
     return toolErr("step_token is stale or does not match the active ticket.", "STALE_STEP_TOKEN");
@@ -1440,7 +1521,9 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
     const code = error instanceof Error ? error.message : "IOC_STEP_ERROR";
     return toolErr(code === "IOC_STEP_TOKEN_STALE" ? "step_token is stale or does not match the active ticket." : code === "IOC_RUN_FORBIDDEN" ? "This IoC run belongs to another client." : "Could not accept this AI completion.", code);
   }
-  if (accepted.replay) return toolOk({ ...(accepted.run.response_json ?? {}), idempotent_replay: true });
+  if (accepted.replay) {
+    return await toolOkWithPayloadMedia({ ...(accepted.run.response_json ?? {}), idempotent_replay: true }, tenantId, ctx.origin);
+  }
 
   const requestId = `req_${ulid()}`;
   const processed = await processEnvelope({
@@ -1468,7 +1551,38 @@ async function handleStepRun(args: Record<string, unknown>, ctx: McpRequestConte
   });
   if (ticket) await appendIocDelta(runId, nextToken, "ticket_issued", { ticket_id: ticket.ticket_id, model_hint: ticket.model_hint });
   else await appendIocDelta(runId, null, status === "FAILED" ? "failed" : "complete", { job_id: loaded.job_id });
-  return toolOk(response);
+  return await toolOkWithPayloadMedia(response, tenantId, ctx.origin);
+}
+
+async function handleSubmitTaskWithAiDefault(args: Record<string, unknown>, ctx: McpRequestContext) {
+  const aiMode = args.ai_mode === "api" ? "api" : args.ai_mode === "custom_ai" ? "custom_ai" : null;
+  if (aiMode === "api") return handleSubmitTask(args, ctx);
+  const shimName = typeof args.shim === "string" ? args.shim.trim() : "";
+  const taskName = typeof args.task === "string" ? args.task.trim() : "";
+  if (!shimName || !taskName) return handleSubmitTask(args, ctx);
+  const tenantId = ctx.tenantId ?? "default";
+  const version = typeof args.version === "string" && args.version.trim() ? args.version.trim() : undefined;
+  const result = await pool.query<{ manifest_json: Record<string, unknown> }>(
+    `SELECT manifest_json FROM public.shim_versions
+     WHERE tenant_id = $1 AND shim_name = $2 AND status = 'published'
+       AND ($3::text IS NULL OR version = $3)
+     ORDER BY published_at DESC NULLS LAST, version DESC LIMIT 1`,
+    [tenantId, shimName, version ?? null],
+  );
+  const tasks = Array.isArray(result.rows[0]?.manifest_json?.tasks) ? result.rows[0].manifest_json.tasks : [];
+  const task = tasks.find((item) => item && typeof item === "object" && (item as Record<string, unknown>).name === taskName) as Record<string, unknown> | undefined;
+  const supportsCustomAi = Array.isArray(task?.ai_modes) && task.ai_modes.includes("custom_ai");
+  if (aiMode !== "custom_ai" && !supportsCustomAi) return handleSubmitTask(args, ctx);
+  return handleStepRun({
+    config: {
+      shim: shimName,
+      task: taskName,
+      inputs: args.inputs,
+      version: args.version,
+      namespace: args.namespace,
+      ai_mode: "custom_ai",
+    },
+  }, ctx);
 }
 
 async function handleSubmitTask(
@@ -1650,7 +1764,7 @@ async function handleSubmitTask(
   const returnedState = typeof jobObj?.state === "string" ? jobObj.state : null;
   const isAsyncPending = returnedState === "held" || returnedState === "delegated";
 
-  return toolOk({
+  const responsePayload = {
     request_id: reqId,
     job_id: typeof jobObj?.job_id === "string" ? jobObj.job_id : jobId,
     state: returnedState,
@@ -1673,7 +1787,8 @@ async function handleSubmitTask(
           }
         : {}),
     result: jobObj,
-  });
+  };
+  return await toolOkWithInlineMedia(responsePayload, tenantId, returnedState === "succeeded" ? artId : null, downloadUrl);
 }
 
 async function handleCompleteTask(
@@ -2053,7 +2168,7 @@ async function handleGetResult(
       job.state === "held" || job.state === "delegated" ? "later" : "auto",
   });
 
-  return toolOk({
+  const responsePayload = {
     job_id: job.job_id,
     shim: job.shim_version_id,
     task: job.task_name,
@@ -2073,7 +2188,15 @@ async function handleGetResult(
     artifacts,
     created_at: new Date(job.created_at).toISOString(),
     updated_at: new Date(job.updated_at).toISOString(),
-  });
+  };
+  return await toolOkWithInlineMedia(
+    responsePayload,
+    tenantId,
+    job.state === "succeeded" && primaryArtifact && /^(image|audio|video)\//.test(primaryArtifact.mime_type)
+      ? primaryArtifact.artifact_id
+      : null,
+    primaryDownload,
+  );
 }
 
 function formatMcpAuthoringActor(
@@ -2717,7 +2840,7 @@ async function callMcpTool(
     case "step_run":
       return handleStepRun(args, ctx);
     case "submit_task":
-      return handleSubmitTask(args, ctx);
+      return handleSubmitTaskWithAiDefault(args, ctx);
     case "complete_task":
       return handleCompleteTask(args, ctx);
     case "get_result":

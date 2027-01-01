@@ -72,12 +72,16 @@ Do **not** re-introduce any of the following:
 
 ### AI routing and resumable tickets
 
-AI-capable tasks advertise `ai_modes` in their manifest. `step_run` has two routes:
+AI-capable tasks advertise `ai_modes` in their manifest. Both `submit_task` and `step_run` default to the connected chat model for tasks that declare `custom_ai`; clients do not need to pass a mode. `ai_mode: "api"` is an explicit opt-in to the shim's native provider, used when the user asks for that provider or a specific provider model. Tasks without `custom_ai` keep their native behavior.
 
 - `ai_mode: "api"` delegates to `submit_task`, preserving the shim's existing provider credentials, endpoint, and request format. It adds no mailbox instructions to the provider prompt.
 - `ai_mode: "custom_ai"` runs the shim until its next model call, stores the ticket and checkpoint in Postgres, and returns `NEEDS_AI` with a one-use `step_token`. The connected MCP client supplies its completion to `step_run(run_id, step_token, output)`. The shim is replayed with saved answers; it may issue another ticket or finish with the normal shim result.
 
+- Omitting `ai_mode` selects `custom_ai` whenever the task supports it. This applies to `submit_task` as well as `step_run`, so AI tasks in templates and clients use the connected model by default.
+
 Tickets and answer deltas are tenant- and client-scoped. Repeated step tokens replay the last response, and terminal runs are immutable from the MCP interface. Current custom-AI tasks are OpenRouter and Bedrock `ask_model` / `compare_models`, Cloudflare `ask_model` / `compare_models`, and Claymation `generate_model`.
+
+MCP results for media artifacts up to 1 MiB include embedded `image` or `audio` content blocks when the bytes are available in the artifact store; small video artifacts use embedded resource content. Larger media gets a `resource_link` plus the normal JSON download metadata.
 
 ## 3-Pace Task Model (`src/core/task-pace.ts`)
 

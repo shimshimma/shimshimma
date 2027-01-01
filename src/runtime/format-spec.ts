@@ -149,7 +149,7 @@ export function renderShimFormatMarkdown(): string {
     "## Exported Entrypoint Functions",
     "- `export async function ready(ctx)` — returns `{ ready, summary, checks }`.",
     "- `export async function run(input, ctx)` — receives `{ task, params }` and returns `{ status, summary, outputs }`.",
-    "- AI-capable tasks may declare `ai_modes: ['api', 'custom_ai']`. API mode keeps the shim's native provider request. Custom AI mode calls `await ctx.request_ai({ model, messages, required_format }, nativeApiCall)`; ShimShimma persists and returns a resumable MCP ticket, then replays the shim with the submitted completion.",
+    "- AI-capable tasks may declare `ai_modes: ['api', 'custom_ai']`. MCP calls default to `custom_ai` when supported, using the connected chat model through a resumable ticket; `ai_mode: 'api'` explicitly selects the shim's native provider when the user requests it. Custom AI mode calls `await ctx.request_ai({ model, messages, required_format }, nativeApiCall)`; ShimShimma persists and returns a resumable MCP ticket, then replays the shim with the submitted completion.",
     "",
     "## Structured Logging (`ctx.logger`)",
     "Always instrument `ready(ctx)` and `run(input, ctx)` with multi-level structured logging.",

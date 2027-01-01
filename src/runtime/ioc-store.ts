@@ -50,7 +50,7 @@ export async function createIocRun(args: {
   await pool.query(
     `INSERT INTO public.ioc_runs
        (run_id, tenant_id, client_id, job_id, shim_name, shim_version_id,
-         task_name, namespace, ai_mode, status, step_token, resume_lease_until, input_json,
+         task_name, namespace, ai_mode, status, step_token, input_json,
         ticket_json, response_json)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb,$14::jsonb)`,
     [

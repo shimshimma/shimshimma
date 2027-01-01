@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 import vm from "node:vm";
 import { emitLog, logDebug, logError, logInfo, logWarn, sanitizeLogValue, type LogLevel } from "@/core/logger";
 import { assertSafeRemoteUrl, isBlockedHostname, pinnedFetch } from "@/core/net-guard";
-import { ShimAiTicketYield } from "@/runtime/types";
+import { isShimAiTicketYield } from "@/runtime/types";
 
 const MAX_JS_SHIM_SOURCE_BYTES = 512 * 1024;
 const PRECOMPILED_CACHE_MAX = 64;
@@ -856,7 +856,7 @@ export async function runJsShimInAmplify(args: {
     });
     return { status, summary, outputs, metrics, logs };
   } catch (err) {
-    if (err instanceof ShimAiTicketYield) throw err;
+    if (isShimAiTicketYield(err)) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     logError("shim.js.exec.failed", err, {
       component: "shim.sandbox",

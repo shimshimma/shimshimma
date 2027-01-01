@@ -554,6 +554,42 @@ describe("mcp streamable http json-rpc server", () => {
           updated_at: new Date().toISOString(),
         },
       ],
+      [
+        "job_audio_1",
+        {
+          job_id: "job_audio_1",
+          parent_job_id: null,
+          tenant_id: "default",
+          namespace: "demo",
+          client_id: "claude",
+          target_client_id: null,
+          shim_version_id: "polly@1.0.0",
+          task_name: "synthesize",
+          state: "succeeded",
+          input_json: { inputs: [] },
+          result_json: { summary: "Polly MP3 ready", artifact_id: "art_audio_test" },
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      ],
+      ...["image", "video"].map((kind) => [
+        `job_${kind}_1`,
+        {
+          job_id: `job_${kind}_1`,
+          parent_job_id: null,
+          tenant_id: "default",
+          namespace: "demo",
+          client_id: "claude",
+          target_client_id: null,
+          shim_version_id: kind === "image" ? "cloudflare-ai@1.0.0" : "claymation@1.0.0",
+          task_name: kind === "image" ? "run_model" : "render_model",
+          state: "succeeded",
+          input_json: { inputs: [] },
+          result_json: { summary: `${kind} ready`, artifact_id: `art_${kind}_test` },
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      ] as [string, Record<string, unknown>]),
     ]);
 
     const fakeQuery = async (sql: string, params?: unknown[]) => {
@@ -600,7 +636,24 @@ describe("mcp streamable http json-rpc server", () => {
       if (sql.includes("INSERT INTO public.artifacts") || sql.includes("INSERT INTO public.artifact_blobs")) {
         return { rows: [] };
       }
+      if (sql.includes("JOIN public.artifact_blobs")) {
+        const artifactId = params?.[0];
+        if (artifactId === "art_image_test") return { rows: [{ mime_type: "image/png", byte_size: "5", data_base64: "iVBORw==" }] };
+        if (artifactId === "art_video_test") return { rows: [{ mime_type: "video/mp4", byte_size: "5", data_base64: "AAAAAA==" }] };
+        return { rows: [{ mime_type: "audio/mpeg", byte_size: "5", data_base64: "SUQzAA==" }] };
+      }
       if (sql.includes("FROM public.artifacts")) {
+        const artifactJobs: Record<string, { artifact_id: string; mime_type: string }> = {
+          job_audio_1: { artifact_id: "art_audio_test", mime_type: "audio/mpeg" },
+          job_image_1: { artifact_id: "art_image_test", mime_type: "image/png" },
+          job_video_1: { artifact_id: "art_video_test", mime_type: "video/mp4" },
+        };
+        const media = typeof params?.[1] === "string" ? artifactJobs[params[1]] : undefined;
+        if (media) {
+          return {
+            rows: [{ ...media, byte_size: "5" }],
+          };
+        }
         return {
           rows: [
             {
@@ -754,6 +807,40 @@ describe("mcp streamable http json-rpc server", () => {
       const resultPayload = JSON.parse(resultText) as { state: string; download_url?: string };
       assert.equal(resultPayload.state, "succeeded");
       assert.ok(resultPayload.download_url?.startsWith("https://shim.amplify.app/api/artifacts/art_01MCPTEST/download"));
+
+      const audioRes = await handleMcpJsonRpcMessage(
+        {
+          jsonrpc: "2.0",
+          id: 61,
+          method: "tools/call",
+          params: { name: "get_result", arguments: { job_id: "job_audio_1" } },
+        },
+        ctx,
+      );
+      const audioContent = (audioRes.body?.result as { content: Array<Record<string, unknown>> }).content;
+      assert.equal(audioContent[1]?.type, "audio");
+      assert.equal(audioContent[1]?.mimeType, "audio/mpeg");
+      assert.equal(audioContent[1]?.data, "SUQzAA==");
+
+      for (const kind of ["image", "video"] as const) {
+        const mediaRes = await handleMcpJsonRpcMessage(
+          {
+            jsonrpc: "2.0",
+            id: 62,
+            method: "tools/call",
+            params: { name: "get_result", arguments: { job_id: `job_${kind}_1` } },
+          },
+          ctx,
+        );
+        const mediaContent = (mediaRes.body?.result as { content: Array<Record<string, unknown>> }).content;
+        if (kind === "image") {
+          assert.equal(mediaContent[1]?.type, "image");
+          assert.equal(mediaContent[1]?.mimeType, "image/png");
+        } else {
+          assert.equal(mediaContent[1]?.type, "resource");
+          assert.equal((mediaContent[1]?.resource as Record<string, unknown>).mimeType, "video/mp4");
+        }
+      }
 
       // 7. upload_file inline stores artifact and returns artifact_id + download_url
       const uploadRes = await handleMcpJsonRpcMessage(

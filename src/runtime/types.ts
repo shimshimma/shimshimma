@@ -425,6 +425,19 @@ export class ShimAiTicketYield extends Error {
   }
 }
 
+/** Recognize ticket yields across VM/module boundaries where instanceof can fail. */
+export function isShimAiTicketYield(value: unknown): value is ShimAiTicketYield {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as { name?: unknown; ticket?: unknown };
+  if (candidate.name !== "ShimAiTicketYield" || !candidate.ticket || typeof candidate.ticket !== "object") return false;
+  const ticket = candidate.ticket as Record<string, unknown>;
+  return typeof ticket.ticket_id === "string"
+    && typeof ticket.model_hint === "string"
+    && (ticket.required_format === "text" || ticket.required_format === "json")
+    && Array.isArray(ticket.messages)
+    && typeof ticket.step_index === "number";
+}
+
 export interface BuiltInShimDefinition {
   readonly name: string;
   readonly tasks: readonly string[];

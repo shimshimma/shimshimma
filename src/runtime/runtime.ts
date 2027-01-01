@@ -35,6 +35,7 @@ import {
   type ShimExecutionContext,
   type ShimAiTicket,
   ShimAiTicketYield,
+  isShimAiTicketYield,
   type ShimManifestShape,
   type ShimQuarantineInfo,
   type ShimTaskOutcome,
@@ -671,7 +672,7 @@ export async function executeBuiltInShim(args: {
         `${args.shimVersionId}:${args.taskName}`,
       );
     } catch (err) {
-      if (!(err instanceof ShimAiTicketYield)) throw err;
+      if (!isShimAiTicketYield(err)) throw err;
       const durationMs = Math.max(0, Date.now() - startedAt);
       const ticketResult = {
         summary: "Waiting for the connected chat model to complete this AI step.",
@@ -1238,7 +1239,7 @@ export async function executeDynamicJsShim(args: {
       },
     });
   } catch (err) {
-    if (!(err instanceof ShimAiTicketYield)) throw err;
+    if (!isShimAiTicketYield(err)) throw err;
     const ticketResult = {
       summary: "Waiting for the connected chat model to complete this AI step.",
       ai_mode: "custom_ai",
