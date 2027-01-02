@@ -23,6 +23,7 @@
   "dependencies": {
     "@aws-amplifygen3/db-js": "latest",
     "@aws-sdk/client-bedrock": "^3.1197.0",
+    "@aws-sdk/client-bedrock-agentcore": "^3.1200.0",
     "@aws-sdk/client-bedrock-runtime": "^3.1197.0",
     "@aws-sdk/client-cloudwatch-logs": "^3.900.0",
     "@aws-sdk/client-codebuild": "^3.900.0",

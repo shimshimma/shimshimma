@@ -59,7 +59,7 @@ function buildOpenAiCompletionPayload(model: string, content: string): Record<st
   };
 }
 
-function shouldRouteExternally(requestedModel: string, routing?: IocRoutingConfig): string | null {
+export function shouldRouteExternally(requestedModel: string, routing?: IocRoutingConfig): string | null {
   const ext = routing?.external_rollout_model?.trim();
   if (!ext) return null;
   const normalized = requestedModel.trim().toLowerCase();
@@ -77,7 +77,7 @@ function shouldRouteExternally(requestedModel: string, routing?: IocRoutingConfi
   return null;
 }
 
-async function executeExternalRollout(
+export async function executeExternalRollout(
   model: string,
   messages: Array<{ role: string; content: unknown }>,
 ): Promise<string> {

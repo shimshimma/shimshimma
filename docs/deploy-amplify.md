@@ -9,6 +9,7 @@
 ./setup.sh use shimma               # Switches active app (.shimshimma.active)
 ./setup.sh public-core              # S3 + MCP_OAUTH_ENABLED=false + 3-day cleanup (no Cognito)
 ./setup.sh codebuild                # Provision isolated AWS CodeBuild zip verifier
+./setup.sh agentcore                # Provision PUBLIC Bedrock AgentCore Code Interpreter for python_venv shims
 ./setup.sh deploy                   # One-command deploy (auto-selects if you only have 1 Amplify app)
 ./setup.sh clone-shim claymation@1.0.0 --from shim
 ```

@@ -26,6 +26,7 @@ import {
   isMcpOpenAccessEnabled,
 } from "@/mcp/auth";
 import { isCognitoJwtConfigured, isCognitoOAuthConfigured } from "@/aws/cognito";
+import { getAgentCoreInterpreterId, isAgentCorePythonConfigured } from "@/runtime/engines/agentcore-python";
 import { isCloudflareConfigured } from "@/runtime/engines/cloudflare";
 import { isOpenRouterConfigured } from "@/runtime/engines/openrouter";
 import { getOperatorAuthStatus } from "@/core/operator-auth";
@@ -408,6 +409,8 @@ export function buildWorkspaceChecks(opts: {
   const openrouterConfigured = isOpenRouterConfigured();
   const operatorAuth = getOperatorAuthStatus();
   const playwrightStatus = getPlaywrightConfigStatus();
+  const agentCoreConfigured = isAgentCorePythonConfigured();
+  const agentCoreId = getAgentCoreInterpreterId();
   const s3BackupConfigured = isS3BackupConfigured();
   const mockAwsBridge = process.env.MOCK_AWS_BRIDGE === "true";
 
@@ -541,6 +544,19 @@ export function buildWorkspaceChecks(opts: {
       label: "Playwright",
       ok: playwrightStatus.ok,
       detail: playwrightStatus.ok ? "Ready to record webpages" : "Browser not found in this environment",
+    },
+    {
+      label: "Python runtime (AgentCore)",
+      ok: agentCoreConfigured,
+      optional: true,
+      detail: mockAwsBridge && agentCoreConfigured
+        ? `Test mode (${agentCoreId})`
+        : agentCoreConfigured
+          ? `Ready (${agentCoreId})`
+          : localMode
+            ? "Local python3/venv fallback (set AGENTCORE_CODE_INTERPRETER_ID for AWS microVMs)"
+            : "Run './setup.sh agentcore' to enable python_venv shims on Amplify",
+      setupCmd: agentCoreConfigured || localMode ? undefined : maybeCmd("./setup.sh agentcore"),
     },
   ];
 

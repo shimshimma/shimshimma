@@ -12,7 +12,7 @@ ShimShimma is a self-contained **Next.js 15 App Router** application deployed on
 ## Shim Runtimes
 
 1. **`amplify_js` (`src/runtime/js-runner.ts`):** Executes `.mjs` / `.js` shims inside `node:vm` with strict secret allowlisting, outbound host allowlisting, secret log scrubbing, and structured `ctx.logger.*`.
-2. **`python_venv` (`src/runtime/python-runner.ts`):** Executes `.py` shims inside per-shim content-hashed virtualenvs (`uv` preferred, `python3 -m venv` fallback). Each shim version + package set gets an isolated venv (`venv_<sha256>`), minimal subprocess env (no host DB/OAuth leakage), and automatic `OPENAI_BASE_URL` / `OPENAI_API_KEY` pointing at the per-run IoC Mailbox Proxy.
+2. **`python_venv` (`src/runtime/python-runner.ts`, `src/runtime/engines/agentcore-python.ts`):** Executes `.py` shims inside isolated virtualenvs — via **Amazon Bedrock AgentCore Code Interpreter** (Strands Agents' code runner, `networkMode: "PUBLIC"` for PyPI `pip` installs, warm session caching) when `AGENTCORE_CODE_INTERPRETER_ID` is configured on AWS Amplify Gen 3, or local `uv` / `python3 -m venv` in dev. An embedded localhost OpenAI proxy keeps Shim IoC (`chat_bot` tickets + Amplify-side external rollouts) working identically in both modes without exposing provider API keys to the remote microVM.
 3. **`aws_bridge` (`src/runtime/registry.ts` + `src/runtime/builtins/*.ts`):** Built-in TypeScript shims (`amplify-knowledge-base`, `bedrock`, `cloudflare-ai`, `openrouter`, `playwright`, `polly`, `youtube-upload`).
 
 ## Shim Inversion of Control (IoC)

@@ -96,6 +96,7 @@ Subcommands:
                  (alias: add-user; auto-creates missing group(s))
   bedrock        Connect Amplify first-party Bedrock integration (no static IAM keys) and probe access
   codebuild      Create/reuse isolated AWS CodeBuild project (<app>-verify) for zip verification
+  agentcore      Create/reuse PUBLIC Bedrock AgentCore Code Interpreter for python_venv shims
   cloudflare     Set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets (+ optional default model)
   polly          Enable Polly with the Amplify execution role (or explicitly create IAM user keys)
   openrouter     Set OPENROUTER_API_KEY (secret) and optional OPENROUTER_DEFAULT_MODEL
@@ -215,7 +216,7 @@ CLI_USER_GROUP=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    servers|list-servers|deploy|core|public-core|s3|cognito|cognito-user|add-user|bedrock|codebuild|cloudflare|polly|openrouter|youtube|schedule-cleanup|status)
+    servers|list-servers|deploy|core|public-core|s3|cognito|cognito-user|add-user|bedrock|codebuild|agentcore|cloudflare|polly|openrouter|youtube|schedule-cleanup|status)
       if [[ -n "${COMMAND}" ]]; then
         echo "Error: Unexpected extra command '$1' (already saw '${COMMAND}')." >&2
         exit 1
@@ -961,9 +962,10 @@ show_status() {
     ok_cognito=1
   fi
   has_var MCP_OAUTH_SECRET && ok_oauth=1
-  local ok_codebuild=0
+  local ok_codebuild=0 ok_agentcore=0
   has_var BEDROCK_REGION && ok_bedrock=1
   has_var CODEBUILD_PROJECT_NAME && ok_codebuild=1
+  has_var AGENTCORE_CODE_INTERPRETER_ID && ok_agentcore=1
   if has_var CLOUDFLARE_API_TOKEN && has_var CLOUDFLARE_ACCOUNT_ID; then
     ok_cloudflare=1
   fi
@@ -986,6 +988,7 @@ show_status() {
   report_line "amplify-knowledge-base" "1" "Uses Postgres (+ S3 if configured)"
   report_line "bedrock" "${ok_bedrock}" "BEDROCK_REGION (./setup.sh bedrock)"
   report_line "codebuild-verify" "${ok_codebuild}" "CODEBUILD_PROJECT_NAME (./setup.sh codebuild)"
+  report_line "python_venv (AgentCore)" "${ok_agentcore}" "AGENTCORE_CODE_INTERPRETER_ID (./setup.sh agentcore)"
   report_line "cloudflare-ai" "${ok_cloudflare}" "CLOUDFLARE_API_TOKEN/ACCOUNT_ID (./setup.sh cloudflare)"
   report_line "polly" "${ok_polly}" "POLLY_USE_IAM_ROLE or bridge keys (./setup.sh polly)"
   report_line "openrouter" "${ok_openrouter}" "OPENROUTER_API_KEY (./setup.sh openrouter)"
@@ -1207,6 +1210,85 @@ setup_codebuild() {
   fi
 }
 
+setup_agentcore() {
+  log_step "Setting up Bedrock AgentCore Code Interpreter (${APP_NAME} / ${AMPLIFY_ENV} / ${AWS_REGION})"
+  # AgentCore interpreter names match [a-zA-Z][a-zA-Z0-9_]{0,47}
+  local safe_app
+  safe_app="$(printf '%s' "${APP_NAME}" | tr '-' '_' | sed 's/[^a-zA-Z0-9_]//g')"
+  [[ -z "${safe_app}" ]] && safe_app="shimshimma"
+  local interp_name="${AGENTCORE_INTERPRETER_NAME:-${safe_app}_python_public}"
+  interp_name="${interp_name:0:48}"
+  local role_name="${APP_NAME}-agentcore-code-role"
+  local bridge_user="${APP_NAME}-agentcore-bridge"
+
+  local trust_policy="{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"bedrock-agentcore.amazonaws.com\"},\"Action\":\"sts:AssumeRole\",\"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"${AWS_ACCOUNT_ID}\"}}}]}"
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    print_cmd aws iam create-role --role-name "${role_name}" --assume-role-policy-document "${trust_policy}"
+    print_cmd aws bedrock-agentcore-control create-code-interpreter --region "${AWS_REGION}" --name "${interp_name}" --execution-role-arn "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${role_name}" --network-configuration '{"networkMode":"PUBLIC"}'
+    set_amplify_var AGENTCORE_CODE_INTERPRETER_ID "<INTERPRETER_ID>"
+    set_amplify_var AGENTCORE_REGION "${AWS_REGION}"
+    if [[ "${IAM_ROLE_MODE}" -eq 1 ]]; then
+      set_amplify_var AGENTCORE_USE_IAM_ROLE "true"
+    else
+      print_cmd aws iam create-user --user-name "${bridge_user}"
+      print_cmd aws iam put-user-policy --user-name "${bridge_user}" --policy-name "${interp_name}-invoke" --policy-document "<scoped bedrock-agentcore invoke policy>"
+      set_amplify_secret AGENTCORE_BRIDGE_ACCESS_KEY_ID "<ACCESS_KEY_ID>"
+      set_amplify_secret AGENTCORE_BRIDGE_SECRET_ACCESS_KEY "<SECRET_ACCESS_KEY>"
+    fi
+    return
+  fi
+
+  local role_arn
+  role_arn="$(aws iam get-role --role-name "${role_name}" --query 'Role.Arn' --output text 2>/dev/null || true)"
+  if [[ -z "${role_arn}" || "${role_arn}" == "None" ]]; then
+    role_arn="$(aws iam create-role --role-name "${role_name}" --assume-role-policy-document "${trust_policy}" --query 'Role.Arn' --output text)"
+    printf '  Created AgentCore execution role (zero AWS permissions): %s\n' "${role_name}"
+    sleep 10
+  else
+    printf '  Reusing existing AgentCore execution role: %s\n' "${role_name}"
+  fi
+
+  local interp_id interp_arn
+  interp_id="$(aws bedrock-agentcore-control list-code-interpreters --region "${AWS_REGION}" --query "codeInterpreterSummaries[?name=='${interp_name}'].codeInterpreterId | [0]" --output text 2>/dev/null || true)"
+  if [[ -z "${interp_id}" || "${interp_id}" == "None" ]]; then
+    local created_out
+    created_out="$(aws bedrock-agentcore-control create-code-interpreter \
+      --region "${AWS_REGION}" \
+      --name "${interp_name}" \
+      --description "ShimShimma isolated Python venv runtime with PUBLIC PyPI egress" \
+      --execution-role-arn "${role_arn}" \
+      --network-configuration '{"networkMode":"PUBLIC"}' \
+      --query '[codeInterpreterId,codeInterpreterArn]' \
+      --output text)"
+    read -r interp_id interp_arn <<< "${created_out}"
+    printf '  Created AgentCore Code Interpreter: %s (%s, networkMode=PUBLIC)\n' "${interp_name}" "${interp_id}"
+  else
+    interp_arn="$(aws bedrock-agentcore-control get-code-interpreter --region "${AWS_REGION}" --code-interpreter-id "${interp_id}" --query 'codeInterpreterArn' --output text)"
+    printf '  Reusing existing AgentCore Code Interpreter: %s (%s)\n' "${interp_name}" "${interp_id}"
+  fi
+
+  set_amplify_var AGENTCORE_CODE_INTERPRETER_ID "${interp_id}"
+  set_amplify_var AGENTCORE_REGION "${AWS_REGION}"
+  if [[ "${IAM_ROLE_MODE}" -eq 1 ]]; then
+    set_amplify_var AGENTCORE_USE_IAM_ROLE "true"
+    printf '  Enabled AGENTCORE_USE_IAM_ROLE=true (attach Start/Invoke/StopCodeInterpreterSession on %s to Amplify role if needed).\n' "${interp_arn}"
+  else
+    local caller_policy="{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"InvokeAgentCoreCodeInterpreter\",\"Effect\":\"Allow\",\"Action\":[\"bedrock-agentcore:StartCodeInterpreterSession\",\"bedrock-agentcore:InvokeCodeInterpreter\",\"bedrock-agentcore:StopCodeInterpreterSession\"],\"Resource\":\"${interp_arn}\"}]}"
+    if ! aws iam get-user --user-name "${bridge_user}" >/dev/null 2>&1; then
+      aws iam create-user --user-name "${bridge_user}" >/dev/null
+    fi
+    aws iam put-user-policy --user-name "${bridge_user}" --policy-name "${interp_name}-invoke" --policy-document "${caller_policy}" >/dev/null
+    local key_pair
+    key_pair="$(aws iam create-access-key --user-name "${bridge_user}" --query '[AccessKey.AccessKeyId,AccessKey.SecretAccessKey]' --output text)"
+    local access_key_id secret_access_key
+    read -r access_key_id secret_access_key <<< "${key_pair}"
+    set_amplify_var AGENTCORE_USE_IAM_ROLE "false"
+    set_amplify_secret AGENTCORE_BRIDGE_ACCESS_KEY_ID "${access_key_id}"
+    set_amplify_secret AGENTCORE_BRIDGE_SECRET_ACCESS_KEY "${secret_access_key}"
+  fi
+}
+
 # --- Dispatch ---
 
 ensure_aws_session
@@ -1244,6 +1326,10 @@ case "${COMMAND}" in
     ;;
   codebuild)
     setup_codebuild
+    print_deploy_reminder
+    ;;
+  agentcore)
+    setup_agentcore
     print_deploy_reminder
     ;;
   cloudflare)

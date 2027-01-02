@@ -47,6 +47,7 @@ npm run dev
 ./setup.sh core             # Private server: S3 + Cognito OAuth
 ./setup.sh public-core      # Public demo server: S3 + OAuth off (read-only UI) + 3-day cleanup
 ./setup.sh codebuild        # Optional: provision isolated AWS CodeBuild zip verifier
+./setup.sh agentcore        # Optional: provision PUBLIC Bedrock AgentCore Code Interpreter for python_venv shims
 ./setup.sh deploy           # One-command deploy (pass --verify to run npm run verify first)
 ./setup.sh status           # Check live Amplify readiness
 ```

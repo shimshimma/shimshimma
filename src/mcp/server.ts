@@ -25,6 +25,12 @@ import {
   validateShimNetworkPolicy,
   validateShimSecretsPolicy,
 } from "@/runtime/js-runner";
+import {
+  isPythonShimEntrypoint,
+  runPythonShimInVenv,
+  runPythonShimReadyHook,
+  validatePythonPackages,
+} from "@/runtime/python-runner";
 import { sanitizeErrorMessage } from "@/core/net-guard";
 import { isOperatorAuthConfigured, signArtifactDownloadToken } from "@/core/operator-auth";
 import {
@@ -1757,19 +1763,51 @@ async function handleTryShimDraft(
     );
   }
 
-  const pre = precheckJsShimSource(sourceCode, entrypoint);
-  if (!pre.ok) {
-    return toolErr(pre.errors.join(" "), "INVALID_CODE");
-  }
+  const isPython = manifestObj.runtime === "python_venv" || isPythonShimEntrypoint(entrypoint);
+  const draftVersionId = `${String(manifestObj.name)}@${String(manifestObj.version)}`;
+  let readyPassed = true;
+  let readySummary = "ready() passed";
+  let readyLogs: string[] = [];
 
-  const readyCheck = await runJsShimReadyCheck({
-    sourceCode,
-    entrypoint,
-    manifest: manifestObj,
-    timeoutMs: 10_000,
-  });
-  if (!readyCheck.compiled) {
-    return toolErr(readyCheck.error || "Failed to compile draft in sandbox.", "SANDBOX_ERROR");
+  if (isPython) {
+    const pkgPolicy = validatePythonPackages(manifestObj.packages);
+    if (!pkgPolicy.valid) {
+      return toolErr(
+        `Invalid Python package specifier(s): ${pkgPolicy.invalid.join(", ")}`,
+        "POLICY_DENIED",
+      );
+    }
+    const pyReady = await runPythonShimReadyHook({
+      shimVersionId: draftVersionId,
+      sourceCode,
+      entrypoint,
+      manifest: manifestObj,
+      timeoutMs: 20_000,
+    });
+    readyPassed = pyReady.ready;
+    readySummary = pyReady.summary;
+    readyLogs = pyReady.logs;
+    if (!pyReady.ready) {
+      return toolErr(pyReady.summary || "Python ready() check failed in sandbox.", "SANDBOX_ERROR");
+    }
+  } else {
+    const pre = precheckJsShimSource(sourceCode, entrypoint);
+    if (!pre.ok) {
+      return toolErr(pre.errors.join(" "), "INVALID_CODE");
+    }
+
+    const readyCheck = await runJsShimReadyCheck({
+      sourceCode,
+      entrypoint,
+      manifest: manifestObj,
+      timeoutMs: 10_000,
+    });
+    if (!readyCheck.compiled) {
+      return toolErr(readyCheck.error || "Failed to compile draft in sandbox.", "SANDBOX_ERROR");
+    }
+    readyPassed = readyCheck.readyHookPassed;
+    readySummary = readyCheck.readySummary ?? "ready() passed";
+    readyLogs = readyCheck.logs;
   }
 
   const tasks = Array.isArray(manifestObj.tasks)
@@ -1846,35 +1884,57 @@ async function handleTryShimDraft(
       params = check.value;
     }
 
-    const exec = await runJsShimInAmplify({
-      sourceCode,
-      entrypoint,
-      manifest: manifestObj,
-      task: spec.task,
-      params,
-      timeoutMs: 12_000,
-    });
-    results.push({
-      label: spec.label,
-      task: spec.task,
-      ok: exec.status === "succeeded",
-      status: exec.status,
-      duration_ms: Date.now() - t0,
-      summary: exec.summary,
-      outputs: exec.outputs,
-      logs: exec.logs,
-      ...(exec.error ? { error: exec.error } : {}),
-    });
+    if (isPython) {
+      const exec = await runPythonShimInVenv({
+        shimVersionId: draftVersionId,
+        sourceCode,
+        entrypoint,
+        manifest: manifestObj,
+        task: spec.task,
+        params,
+        timeoutMs: 30_000,
+      });
+      results.push({
+        label: spec.label,
+        task: spec.task,
+        ok: exec.status === "succeeded",
+        status: exec.status,
+        duration_ms: Date.now() - t0,
+        summary: exec.summary,
+        outputs: exec.outputs,
+        logs: exec.logs,
+      });
+    } else {
+      const exec = await runJsShimInAmplify({
+        sourceCode,
+        entrypoint,
+        manifest: manifestObj,
+        task: spec.task,
+        params,
+        timeoutMs: 12_000,
+      });
+      results.push({
+        label: spec.label,
+        task: spec.task,
+        ok: exec.status === "succeeded",
+        status: exec.status,
+        duration_ms: Date.now() - t0,
+        summary: exec.summary,
+        outputs: exec.outputs,
+        logs: exec.logs,
+        ...(exec.error ? { error: exec.error } : {}),
+      });
+    }
   }
 
   const passedCount = results.filter((r) => r.ok === true).length;
   return toolOk({
     ok: passedCount === results.length,
-    shim_version_id: `${String(manifestObj.name)}@${String(manifestObj.version)}`,
+    shim_version_id: draftVersionId,
     ready: {
-      passed: readyCheck.readyHookPassed,
-      summary: readyCheck.readySummary ?? "ready() passed",
-      logs: readyCheck.logs,
+      passed: readyPassed,
+      summary: readySummary,
+      logs: readyLogs,
     },
     passed_count: passedCount,
     total_runs: results.length,
@@ -1906,13 +1966,14 @@ async function handlePublishShim(
     return toolErr("Argument 'manifest' (object) is required.", "INVALID_INPUT");
   }
 
-  const entrypoint = typeof args.entrypoint === "string" && args.entrypoint.trim() ? args.entrypoint.trim() : "index.mjs";
+  const defaultEntry = manifestObj.runtime === "python_venv" ? "main.py" : "index.mjs";
+  const entrypoint = typeof args.entrypoint === "string" && args.entrypoint.trim() ? args.entrypoint.trim() : defaultEntry;
   const sourceCode = typeof args.source_code === "string" ? args.source_code : undefined;
   const reason = typeof args.reason === "string" && args.reason.trim() ? args.reason.trim().slice(0, 500) : undefined;
 
   if (!isValidEntrypointFilename(entrypoint)) {
     return toolErr(
-      "Argument 'entrypoint' must be a plain .mjs or .js filename (e.g. 'index.mjs').",
+      "Argument 'entrypoint' must be a plain .mjs, .js, or .py filename (e.g. 'index.mjs' or 'main.py').",
       "INVALID_INPUT",
     );
   }
