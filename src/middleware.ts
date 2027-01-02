@@ -9,7 +9,7 @@ const AMPLIFY_CSP_HEADER = [
   "font-src 'self' data:",
   "connect-src 'self' https://*.s3.amazonaws.com https://*.s3.*.amazonaws.com",
   "frame-src 'self'",
-  "object-src 'none'",
+  "object-src 'self' blob: https://*.s3.amazonaws.com https://*.s3.*.amazonaws.com",
   "base-uri 'self'",
   "frame-ancestors 'self'",
 ].join("; ");

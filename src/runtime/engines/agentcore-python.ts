@@ -27,7 +27,11 @@ import {
   validatePythonPackages,
   type PythonShimRunResult,
 } from "@/runtime/python-runner";
-import { ShimAiTicketYield, type ShimAiTicket } from "@/runtime/types";
+import {
+  ShimAiTicketYield,
+  normalizeRawShimOutputs,
+  type ShimAiTicket,
+} from "@/runtime/types";
 
 const DEFAULT_SESSION_TIMEOUT_SEC = 900;
 const MIN_SESSION_TIMEOUT_SEC = 60;
@@ -629,9 +633,7 @@ export async function runPythonShimInAgentCore(
         : status === "succeeded"
           ? `Python shim '${args.task}' completed in AgentCore`
           : `Python shim '${args.task}' failed in AgentCore (exit ${res.exitCode})`;
-    const outputs = Array.isArray(raw.outputs)
-      ? (raw.outputs as PythonShimRunResult["outputs"])
-      : [];
+    const outputs = normalizeRawShimOutputs(raw.outputs);
 
     log.info("shim.agentcore.exec.complete", {
       status,

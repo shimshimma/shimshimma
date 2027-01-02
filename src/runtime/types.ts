@@ -454,3 +454,126 @@ export interface BuiltInShimDefinition {
   }): Promise<BuiltInShimReadinessResult>;
   execute(ctx: ShimExecutionContext): Promise<ShimTaskOutcome>;
 }
+
+export interface DynamicShimOutputItem {
+  name: string;
+  mime_type: string;
+  inline_value?: unknown;
+  data_base64?: string;
+}
+
+const BASE64_DATA_URI_RE =
+  /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+)?(?:;[^,]*)?;base64,([\s\S]+)$/i;
+const VALID_BASE64_BODY_RE = /^[A-Za-z0-9+/=\s]+$/;
+
+export function stripBase64DataUri(
+  raw: string,
+): { base64: string; mimeType?: string } | null {
+  const trimmed = raw.trim();
+  const match = BASE64_DATA_URI_RE.exec(trimmed);
+  if (!match) return null;
+  const payload = match[2] ?? "";
+  if (!payload || !VALID_BASE64_BODY_RE.test(payload)) return null;
+  const mimeType = match[1]?.trim().toLowerCase() || undefined;
+  return { base64: payload.replace(/\s+/g, ""), mimeType };
+}
+
+export function normalizeRawShimOutput(
+  raw: Record<string, unknown>,
+  index = 0,
+): DynamicShimOutputItem {
+  const name =
+    typeof raw.name === "string" && raw.name.trim()
+      ? raw.name.trim()
+      : `output_${index}.json`;
+
+  let dataBase64: string | undefined;
+  let uriMime: string | undefined;
+
+  for (const key of ["data_base64", "content_base64", "base64"] as const) {
+    const candidate = raw[key];
+    if (typeof candidate === "string" && candidate.trim().length > 0) {
+      const parsedUri = stripBase64DataUri(candidate);
+      if (parsedUri) {
+        dataBase64 = parsedUri.base64;
+        uriMime = parsedUri.mimeType;
+      } else {
+        dataBase64 = candidate.replace(/\s+/g, "");
+      }
+      break;
+    }
+  }
+
+  if (dataBase64 === undefined && typeof raw.inline_value === "string") {
+    const encoding =
+      typeof raw.encoding === "string" ? raw.encoding.trim().toLowerCase() : "";
+    if (encoding === "base64") {
+      const parsedUri = stripBase64DataUri(raw.inline_value);
+      if (parsedUri) {
+        dataBase64 = parsedUri.base64;
+        uriMime = parsedUri.mimeType;
+      } else {
+        dataBase64 = raw.inline_value.replace(/\s+/g, "");
+      }
+    } else {
+      const parsedUri = stripBase64DataUri(raw.inline_value);
+      if (parsedUri) {
+        dataBase64 = parsedUri.base64;
+        uriMime = parsedUri.mimeType;
+      }
+    }
+  }
+
+  const mime_type =
+    typeof raw.mime_type === "string" && raw.mime_type.trim()
+      ? raw.mime_type.trim()
+      : (uriMime ??
+        (dataBase64 !== undefined
+          ? "application/octet-stream"
+          : "application/json"));
+
+  if (dataBase64 !== undefined) {
+    return { name, mime_type, data_base64: dataBase64 };
+  }
+  return { name, mime_type, inline_value: raw.inline_value };
+}
+
+export function normalizeRawShimOutputs(
+  rawOutputs: unknown,
+): DynamicShimOutputItem[] {
+  if (!Array.isArray(rawOutputs)) return [];
+  const items: DynamicShimOutputItem[] = [];
+  for (let idx = 0; idx < rawOutputs.length; idx++) {
+    const entry = rawOutputs[idx];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    items.push(normalizeRawShimOutput(entry as Record<string, unknown>, idx));
+  }
+  return items;
+}
+
+export function decodeShimOutputBytes(
+  out:
+    | DynamicShimOutputItem
+    | { name?: string; mime_type?: string; inline_value?: unknown; data_base64?: string }
+    | Record<string, unknown>,
+  index = 0,
+): { name: string; mimeType: string; bytes: Buffer } {
+  const normalized = normalizeRawShimOutput(
+    out as Record<string, unknown>,
+    index,
+  );
+  const bytes =
+    normalized.data_base64 !== undefined
+      ? Buffer.from(normalized.data_base64, "base64")
+      : Buffer.from(
+          typeof normalized.inline_value === "string"
+            ? normalized.inline_value
+            : JSON.stringify(normalized.inline_value ?? {}, null, 2),
+          "utf-8",
+        );
+  return {
+    name: normalized.name,
+    mimeType: normalized.mime_type,
+    bytes,
+  };
+}

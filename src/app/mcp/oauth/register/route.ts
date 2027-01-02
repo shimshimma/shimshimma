@@ -17,7 +17,7 @@ const CORS_HEADERS = {
 };
 
 const REGISTER_WINDOW_MS = 15 * 60 * 1000;
-const REGISTER_MAX_PER_IP = 20;
+const REGISTER_MAX_PER_IP = 60;
 const REGISTER_MAX_KEYS = 2_000;
 const MAX_REDIRECT_URIS = 10;
 
@@ -80,6 +80,7 @@ export async function POST(request: Request) {
     );
   }
   if (!isMcpOAuthConfigured()) {
+    log.warn("oauth.dcr.rejected", { reason: "not_configured", status: 503 });
     return NextResponse.json(
       {
         error: "server_error",
@@ -91,6 +92,12 @@ export async function POST(request: Request) {
 
   const rate = checkRegisterRateLimit(request);
   if (!rate.allowed) {
+    log.warn("oauth.dcr.rejected", {
+      reason: "rate_limited",
+      status: 429,
+      retry_after_sec: rate.retryAfterSec,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
     return NextResponse.json(
       {
         error: "rate_limited",
@@ -115,6 +122,11 @@ export async function POST(request: Request) {
     }
     body = parsed as Record<string, unknown>;
   } catch {
+    log.warn("oauth.dcr.rejected", {
+      reason: "invalid_json",
+      status: 400,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
     return NextResponse.json(
       { error: "invalid_client_metadata", error_description: "Invalid JSON body." },
       { status: 400, headers: CORS_HEADERS },
@@ -125,6 +137,12 @@ export async function POST(request: Request) {
     ? body.redirect_uris.filter((u): u is string => typeof u === "string")
     : [];
   if (redirectUris.length > MAX_REDIRECT_URIS) {
+    log.warn("oauth.dcr.rejected", {
+      reason: "too_many_redirect_uris",
+      status: 400,
+      redirect_uri_count: redirectUris.length,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
     return NextResponse.json(
       {
         error: "invalid_client_metadata",

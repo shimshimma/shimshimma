@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { pool } from "@/aws/db";
 import { buildAliasedClientId } from "@/core/client-alias";
+import { createLogger, extractRequestLogContext } from "@/core/logger";
 import { friendlyClientName } from "@/core/ui-labels";
 import {
   checkLoginRateLimit,
@@ -18,6 +19,7 @@ import {
   createAuthorizationCode,
   createCognitoStateCookieBundle,
   createConsentCsrfToken,
+  getCognitoStateCookieName,
   getPublicOrigin,
   inferMcpChatClientId,
   isMcpOAuthConfigured,
@@ -28,6 +30,7 @@ import {
 } from "@/mcp/auth";
 import {
   buildCognitoAuthorizeUrl,
+  getCognitoConfig,
   isCognitoOAuthConfigured,
 } from "@/aws/cognito";
 import {
@@ -47,13 +50,32 @@ import {
 
 export const dynamic = "force-dynamic";
 
-const CONSENT_HTML_HEADERS = {
-  "Content-Type": "text/html; charset=utf-8",
-  "Cache-Control": "no-store",
-  "X-Frame-Options": "DENY",
-  "Content-Security-Policy":
-    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
-};
+function safeOriginOf(uri: string): string | undefined {
+  if (!uri) return undefined;
+  try {
+    return new URL(uri).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function buildConsentHtmlHeaders(useCognito: boolean): Record<string, string> {
+  let formAction = "'self'";
+  if (useCognito) {
+    const cogDomain = getCognitoConfig()?.domain;
+    const cogOrigin = cogDomain ? safeOriginOf(cogDomain) : undefined;
+    if (cogOrigin) {
+      formAction = `'self' ${cogOrigin}`;
+    }
+  }
+  return {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy":
+      `default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action ${formAction}`,
+  };
+}
 
 async function loadRegisteredClientIds(): Promise<string[]> {
   try {
@@ -249,7 +271,9 @@ function renderPasswordChangePage(params: {
 }
 
 export async function GET(request: Request) {
+  const log = createLogger("oauth.authorize", extractRequestLogContext(request));
   if (!isMcpOAuthEnabled()) {
+    log.warn("oauth.authorize.rejected", { method: "GET", reason: "oauth_disabled" });
     return NextResponse.json(
       { error: "oauth_disabled", error_description: "Connector sign-in is currently disabled." },
       { status: 404 },
@@ -257,6 +281,7 @@ export async function GET(request: Request) {
   }
   const useCognito = isCognitoOAuthConfigured();
   if (!isMcpOAuthConfigured() || (!useCognito && !isOperatorPasswordAuthEnabled())) {
+    log.warn("oauth.authorize.rejected", { method: "GET", reason: "not_configured" });
     return NextResponse.json(
       {
         error: "server_error",
@@ -281,23 +306,51 @@ export async function GET(request: Request) {
   const scope = url.searchParams.get("scope") ?? oauthSettings.scopes_supported.join(" ");
 
   if (responseType !== "code") {
+    log.warn("oauth.authorize.rejected", {
+      method: "GET",
+      reason: "unsupported_response_type",
+      redirect_origin: safeOriginOf(redirectUri),
+    });
     return NextResponse.json({ error: "unsupported_response_type" }, { status: 400 });
   }
   const client = verifyDynamicClientId(clientId);
   if (!client) {
+    log.warn("oauth.authorize.rejected", {
+      method: "GET",
+      reason: "invalid_client",
+      redirect_origin: safeOriginOf(redirectUri),
+    });
     return NextResponse.json({ error: "invalid_client" }, { status: 400 });
   }
   const dbClientRule = await getOAuthClientRule("default", clientId);
   if (dbClientRule && !dbClientRule.enabled) {
+    log.warn("oauth.authorize.rejected", {
+      method: "GET",
+      reason: "client_disabled",
+      client_name: client.name,
+      redirect_origin: safeOriginOf(redirectUri),
+    });
     return NextResponse.json(
       { error: "access_denied", error_description: "Connected app has been disabled by an admin." },
       { status: 403 },
     );
   }
   if (!isRedirectUriAllowedForClient(client, redirectUri, oauthSettings.allowed_redirect_origins)) {
+    log.warn("oauth.authorize.rejected", {
+      method: "GET",
+      reason: "invalid_redirect_uri",
+      client_name: client.name,
+      redirect_origin: safeOriginOf(redirectUri),
+    });
     return NextResponse.json({ error: "invalid_redirect_uri" }, { status: 400 });
   }
   if (!codeChallenge || codeChallengeMethod !== "S256") {
+    log.warn("oauth.authorize.rejected", {
+      method: "GET",
+      reason: "missing_pkce",
+      client_name: client.name,
+      redirect_origin: safeOriginOf(redirectUri),
+    });
     return NextResponse.json(
       { error: "invalid_request", error_description: "S256 code_challenge is required." },
       { status: 400 },
@@ -327,7 +380,7 @@ export async function GET(request: Request) {
       username: "",
       requireCurrentPassword: true,
     });
-    return new NextResponse(html, { status: 200, headers: CONSENT_HTML_HEADERS });
+    return new NextResponse(html, { status: 200, headers: buildConsentHtmlHeaders(false) });
   }
 
   const registeredClientIds = useCognito ? [] : await loadRegisteredClientIds();
@@ -349,12 +402,14 @@ export async function GET(request: Request) {
 
   return new NextResponse(html, {
     status: 200,
-    headers: CONSENT_HTML_HEADERS,
+    headers: buildConsentHtmlHeaders(useCognito),
   });
 }
 
 export async function POST(request: Request) {
+  const log = createLogger("oauth.authorize", extractRequestLogContext(request));
   if (!isMcpOAuthEnabled()) {
+    log.warn("oauth.authorize.rejected", { method: "POST", reason: "oauth_disabled" });
     return NextResponse.json(
       { error: "oauth_disabled", error_description: "Connector sign-in is currently disabled." },
       { status: 404 },
@@ -362,6 +417,7 @@ export async function POST(request: Request) {
   }
   const useCognito = isCognitoOAuthConfigured();
   if (!isMcpOAuthConfigured() || (!useCognito && !isOperatorPasswordAuthEnabled())) {
+    log.warn("oauth.authorize.rejected", { method: "POST", reason: "not_configured" });
     return NextResponse.json({ error: "server_error" }, { status: 503 });
   }
 
@@ -384,6 +440,12 @@ export async function POST(request: Request) {
   const forcePasswordChangeFlag = str("force_password_change") === "1";
   const client = verifyDynamicClientId(clientId);
   if (!client || !isRedirectUriAllowedForClient(client, redirectUri, oauthSettings.allowed_redirect_origins)) {
+    log.warn("oauth.authorize.rejected", {
+      method: "POST",
+      reason: client ? "invalid_redirect_uri" : "invalid_client",
+      client_name: client?.name,
+      redirect_origin: safeOriginOf(redirectUri),
+    });
     return NextResponse.json({ error: "invalid_client" }, { status: 400 });
   }
   const baseFamily = inferMcpChatClientId({
@@ -396,12 +458,24 @@ export async function POST(request: Request) {
     buildAliasedClientId(baseFamily, dbClientRule?.alias || client.alias);
   const displayClientName = friendlyClientName(chatClientId);
   if (dbClientRule && !dbClientRule.enabled) {
+    log.warn("oauth.authorize.rejected", {
+      method: "POST",
+      reason: "client_disabled",
+      client_name: displayClientName,
+      redirect_origin: safeOriginOf(redirectUri),
+    });
     return NextResponse.json(
       { error: "access_denied", error_description: "Connected app has been disabled by an admin." },
       { status: 403 },
     );
   }
   if (!verifyConsentCsrfToken(csrf)) {
+    log.warn("oauth.authorize.rejected", {
+      method: "POST",
+      reason: "expired_csrf",
+      client_name: displayClientName,
+      redirect_origin: safeOriginOf(redirectUri),
+    });
     return NextResponse.json(
       { error: "invalid_request", error_description: "Expired sign-in form. Please retry from your assistant." },
       { status: 400 },
@@ -409,6 +483,7 @@ export async function POST(request: Request) {
   }
 
   if (decision === "deny") {
+    log.info("oauth.authorize.denied", { client_name: displayClientName });
     const target = new URL(redirectUri);
     target.searchParams.set("error", "access_denied");
     if (state) target.searchParams.set("state", state);
@@ -439,7 +514,7 @@ export async function POST(request: Request) {
         requireCurrentPassword: !challengeToken,
         error,
       });
-      return new NextResponse(html, { status, headers: CONSENT_HTML_HEADERS });
+      return new NextResponse(html, { status, headers: buildConsentHtmlHeaders(false) });
     };
 
     if (newPassword !== confirmPassword) {
@@ -487,6 +562,12 @@ export async function POST(request: Request) {
       principal: { provider: "builtin", roles: ["admin"], groups: [] },
     });
     if (!code) {
+      log.warn("oauth.authorize.rejected", {
+        method: "POST",
+        reason: "code_mint_failed",
+        client_name: displayClientName,
+        redirect_origin: safeOriginOf(redirectUri),
+      });
       return NextResponse.json({ error: "invalid_request" }, { status: 400 });
     }
     const target = new URL(redirectUri);
@@ -526,6 +607,12 @@ export async function POST(request: Request) {
       : null;
 
     if (!bundle || !authorizeUrl) {
+      log.warn("oauth.authorize.rejected", {
+        method: "POST",
+        reason: "missing_cognito_url",
+        client_name: displayClientName,
+        redirect_origin: safeOriginOf(redirectUri),
+      });
       return NextResponse.json(
         { error: "server_error", error_description: "Unable to build sign-in URL." },
         { status: 503 },
@@ -533,12 +620,21 @@ export async function POST(request: Request) {
     }
     const res = NextResponse.redirect(authorizeUrl, 302);
     res.headers.set("Cache-Control", "no-store");
-    res.cookies.set(MCP_COGNITO_STATE_COOKIE, bundle.cookieToken, {
+    const cookieOpts = {
       httpOnly: true,
-      sameSite: "lax",
+      sameSite: "lax" as const,
       secure: process.env.NODE_ENV === "production",
       path: "/mcp/oauth/cognito/callback",
-      maxAge: 600,
+      maxAge: 900,
+    };
+    const perStateCookieName = getCognitoStateCookieName(bundle.stateNonce);
+    if (perStateCookieName !== MCP_COGNITO_STATE_COOKIE) {
+      res.cookies.set(perStateCookieName, bundle.cookieToken, cookieOpts);
+    }
+    res.cookies.set(MCP_COGNITO_STATE_COOKIE, bundle.cookieToken, cookieOpts);
+    log.info("oauth.authorize.cognito_redirect", {
+      client_name: displayClientName,
+      chat_client_id: chatClientId,
     });
     return res;
   }
@@ -556,6 +652,12 @@ export async function POST(request: Request) {
     const rateKey = `mcp_oauth:${ip}:${username.toLowerCase()}`;
     const limit = checkLoginRateLimit(rateKey);
     if (!limit.allowed) {
+      log.warn("oauth.authorize.rejected", {
+        method: "POST",
+        reason: "rate_limited",
+        client_name: displayClientName,
+        redirect_origin: safeOriginOf(redirectUri),
+      });
       const html = renderConsentPage({
         clientName: displayClientName,
         clientId,
@@ -574,12 +676,18 @@ export async function POST(request: Request) {
       });
       return new NextResponse(html, {
         status: 429,
-        headers: CONSENT_HTML_HEADERS,
+        headers: buildConsentHtmlHeaders(false),
       });
     }
 
     if (!verifyOperatorCredentials(username, password)) {
       recordLoginFailure(rateKey);
+      log.warn("oauth.authorize.rejected", {
+        method: "POST",
+        reason: "invalid_credentials",
+        client_name: displayClientName,
+        redirect_origin: safeOriginOf(redirectUri),
+      });
       const html = renderConsentPage({
         clientName: displayClientName,
         clientId,
@@ -598,7 +706,7 @@ export async function POST(request: Request) {
       });
       return new NextResponse(html, {
         status: 401,
-        headers: CONSENT_HTML_HEADERS,
+        headers: buildConsentHtmlHeaders(false),
       });
     }
     clearLoginFailures(rateKey);
@@ -625,7 +733,7 @@ export async function POST(request: Request) {
       });
       return new NextResponse(html, {
         status: 200,
-        headers: CONSENT_HTML_HEADERS,
+        headers: buildConsentHtmlHeaders(false),
       });
     }
   }
@@ -640,6 +748,12 @@ export async function POST(request: Request) {
     principal: { provider: "builtin", roles: ["admin"], groups: [] },
   });
   if (!code) {
+    log.warn("oauth.authorize.rejected", {
+      method: "POST",
+      reason: "code_mint_failed",
+      client_name: displayClientName,
+      redirect_origin: safeOriginOf(redirectUri),
+    });
     return NextResponse.json({ error: "invalid_request" }, { status: 400 });
   }
 

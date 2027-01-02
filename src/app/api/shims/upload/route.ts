@@ -156,9 +156,16 @@ export async function POST(request: Request) {
         );
       }
       const secPolicyPy = validateShimSecretsPolicy(manifest.secrets);
-      if (!secPolicyPy.valid) {
+      const netPolicyPy = validateShimNetworkPolicy(manifest.network);
+      if (!secPolicyPy.valid || !netPolicyPy.valid) {
+        const issues = [
+          ...secPolicyPy.deniedSecrets,
+          ...secPolicyPy.invalidNames,
+          ...netPolicyPy.blockedHosts,
+          ...netPolicyPy.invalidEntries,
+        ];
         return NextResponse.json(
-          { ok: false, error: `Policy check failed: ${[...secPolicyPy.deniedSecrets, ...secPolicyPy.invalidNames].join(", ")}` },
+          { ok: false, error: `Policy check failed: ${issues.join(", ")}` },
           { status: 400, headers: { "Cache-Control": "no-store" } },
         );
       }

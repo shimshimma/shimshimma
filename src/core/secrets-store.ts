@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import { pool } from "@/aws/db";
 import { logInfo, logWarn } from "@/core/logger";
 
-export const APP_SECRET_NAME_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
+const APP_SECRET_NAME_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 
 // Platform-internal secrets that must NEVER be overwritten via the DB UI store.
 const PROTECTED_PLATFORM_SECRETS = new Set([
@@ -14,6 +14,7 @@ const PROTECTED_PLATFORM_SECRETS = new Set([
   "DB_CONNECTION_STRING",
   "PGPASSWORD",
   "SECRET_ENCRYPTION_KEY",
+  "CRON_SECRET",
   "MCP_OAUTH_SECRET",
   "MCP_BEARER_TOKEN",
   "OPERATOR_AUTH_PASSWORD",
@@ -119,10 +120,6 @@ export function decryptSecretValue(blob: EncryptedSecretBlob, aad?: string): str
   return decrypted.toString("utf-8");
 }
 
-export function invalidateAppSecretsCache(tenantId = "default"): void {
-  secretCache.delete(tenantId);
-}
-
 export async function hydrateAppSecretsCache(
   tenantId = "default",
   opts?: { force?: boolean },
@@ -186,11 +183,6 @@ export function getResolvedSecretSync(name: string, tenantId = "default"): strin
   const cached = secretCache.get(tenantId)?.values.get(clean);
   if (cached && cached.trim()) return cached.trim();
   return process.env[clean]?.trim() ?? "";
-}
-
-export async function resolveSecretValue(name: string, tenantId = "default"): Promise<string> {
-  await hydrateAppSecretsCache(tenantId);
-  return getResolvedSecretSync(name, tenantId);
 }
 
 export async function setAppSecret(args: {

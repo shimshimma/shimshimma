@@ -61,6 +61,7 @@ describe("Amplify Gen 3 configuration & runtime parity", () => {
     const middlewareSrc = fs.readFileSync(path.join(process.cwd(), "src", "middleware.ts"), "utf-8");
     assert.ok(nextConfigSrc.includes('output: "standalone"'));
     assert.ok(middlewareSrc.includes("AMPLIFY_CSP_HEADER"));
+    assert.ok(middlewareSrc.includes("object-src 'self' blob:"));
   });
 
   it("defaults to Amplify mode with fail-closed auth and Managed Postgres storage", () => {
@@ -384,5 +385,19 @@ describe("Code cleanup, deduplication & UI contract invariants", () => {
     assert.ok(addUserOut.includes("admin-set-user-password"));
     assert.ok(addUserOut.includes("--permanent"));
     assert.ok(!addUserOut.includes("DummyUserPass123!"), "dry-run must redact USER_PASSWORD");
+  });
+
+  it("includes append-only migration allowing python_venv in public.jobs jobs_runtime_check", () => {
+    const migPath = path.join(
+      process.cwd(),
+      "migrations",
+      "20270102013000_allow_python_venv_jobs_runtime.sql",
+    );
+    assert.ok(fs.existsSync(migPath), "Expected jobs_runtime_check migration to exist");
+    const sql = fs.readFileSync(migPath, "utf-8");
+    assert.ok(sql.includes("jobs_runtime_check"));
+    for (const rt of ["'aws_bridge'", "'client_shim'", "'amplify_js'", "'python_venv'"]) {
+      assert.ok(sql.includes(rt), `Expected migration to allow runtime ${rt}`);
+    }
   });
 });

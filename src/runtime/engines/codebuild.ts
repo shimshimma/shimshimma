@@ -181,7 +181,7 @@ async function fetchBuildLogTail(build: Build, maxLines = 120): Promise<string> 
   }
 }
 
-export async function startCodeBuildVerify(args: {
+async function startCodeBuildVerify(args: {
   s3Key: string;
   skipBuild?: boolean;
   installCmd?: string;

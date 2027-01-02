@@ -81,16 +81,23 @@ export async function POST(request: Request) {
     );
   }
   if (!isMcpOAuthConfigured()) {
+    log.warn("oauth.token.rejected", { reason: "not_configured", status: 503 });
     return NextResponse.json(
       { error: "server_error", error_description: "MCP OAuth is disabled." },
       { status: 503, headers: { ...CORS_HEADERS, "Cache-Control": "no-store" } },
     );
   }
 
+  const hasBasicAuth = Boolean(request.headers.get("authorization"));
   let params: Record<string, string>;
   try {
     params = await parseTokenParams(request);
   } catch {
+    log.warn("oauth.token.rejected", {
+      reason: "invalid_request",
+      has_basic_auth: hasBasicAuth,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
     return NextResponse.json(
       { error: "invalid_request", error_description: "Invalid token request body." },
       { status: 400, headers: { ...CORS_HEADERS, "Cache-Control": "no-store" } },
@@ -101,6 +108,14 @@ export async function POST(request: Request) {
   if (params.client_id) {
     const dbClientRule = await getOAuthClientRule("default", params.client_id);
     if (dbClientRule && !dbClientRule.enabled) {
+      log.warn("oauth.token.rejected", {
+        grant_type: grantType,
+        reason: "client_disabled",
+        has_client_id: true,
+        has_client_secret: Boolean(params.client_secret),
+        has_basic_auth: hasBasicAuth,
+        duration_ms: Math.max(0, Date.now() - startedAt),
+      });
       return NextResponse.json(
         {
           error: "access_denied",
@@ -115,6 +130,14 @@ export async function POST(request: Request) {
     if (params.client_id) {
       const secretCheck = verifyDynamicClientSecret(params.client_id, params.client_secret);
       if (!secretCheck.ok) {
+        log.warn("oauth.token.rejected", {
+          grant_type: grantType,
+          reason: secretCheck.error,
+          has_client_id: true,
+          has_client_secret: Boolean(params.client_secret),
+          has_basic_auth: hasBasicAuth,
+          duration_ms: Math.max(0, Date.now() - startedAt),
+        });
         return NextResponse.json(
           { error: secretCheck.error, error_description: secretCheck.description },
           { status: 401, headers: { ...CORS_HEADERS, "Cache-Control": "no-store" } },
@@ -135,6 +158,9 @@ export async function POST(request: Request) {
         grant_type: grantType,
         client_id: params.client_id || undefined,
         reason: res.error,
+        has_client_id: Boolean(params.client_id),
+        has_client_secret: Boolean(params.client_secret),
+        has_basic_auth: hasBasicAuth,
         duration_ms: Math.max(0, Date.now() - startedAt),
       });
       return NextResponse.json(
@@ -160,6 +186,14 @@ export async function POST(request: Request) {
     if (effectiveClientId) {
       const dbClientRule = await getOAuthClientRule("default", effectiveClientId);
       if (dbClientRule && !dbClientRule.enabled) {
+        log.warn("oauth.token.rejected", {
+          grant_type: grantType,
+          reason: "client_disabled",
+          has_client_id: Boolean(params.client_id),
+          has_client_secret: Boolean(params.client_secret),
+          has_basic_auth: hasBasicAuth,
+          duration_ms: Math.max(0, Date.now() - startedAt),
+        });
         return NextResponse.json(
           {
             error: "access_denied",
@@ -170,6 +204,14 @@ export async function POST(request: Request) {
       }
       const secretCheck = verifyDynamicClientSecret(effectiveClientId, params.client_secret);
       if (!secretCheck.ok) {
+        log.warn("oauth.token.rejected", {
+          grant_type: grantType,
+          reason: secretCheck.error,
+          has_client_id: Boolean(params.client_id),
+          has_client_secret: Boolean(params.client_secret),
+          has_basic_auth: hasBasicAuth,
+          duration_ms: Math.max(0, Date.now() - startedAt),
+        });
         return NextResponse.json(
           { error: secretCheck.error, error_description: secretCheck.description },
           { status: 401, headers: { ...CORS_HEADERS, "Cache-Control": "no-store" } },
@@ -188,6 +230,9 @@ export async function POST(request: Request) {
         grant_type: grantType,
         client_id: effectiveClientId || undefined,
         reason: res.error,
+        has_client_id: Boolean(params.client_id),
+        has_client_secret: Boolean(params.client_secret),
+        has_basic_auth: hasBasicAuth,
         duration_ms: Math.max(0, Date.now() - startedAt),
       });
       return NextResponse.json(
@@ -207,6 +252,14 @@ export async function POST(request: Request) {
     });
   }
 
+  log.warn("oauth.token.rejected", {
+    grant_type: grantType || undefined,
+    reason: "unsupported_grant_type",
+    has_client_id: Boolean(params.client_id),
+    has_client_secret: Boolean(params.client_secret),
+    has_basic_auth: hasBasicAuth,
+    duration_ms: Math.max(0, Date.now() - startedAt),
+  });
   return NextResponse.json(
     {
       error: "unsupported_grant_type",

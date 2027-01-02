@@ -2,7 +2,7 @@
 // Backs up task records (jobs) and asset metadata + binary files (e.g. Polly MP3s)
 // to Amazon S3 via Amplify Gen 3's first-party S3 integration (BUCKET_NAME/BUCKET_REGION).
 import { DeleteObjectCommand,
-  GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+  GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { ulid } from "ulid";
 import { logDebug, logError, logInfo } from "@/core/logger";
@@ -49,6 +49,11 @@ export async function backupTaskToS3(jobId: string, snapshot: Record<string, unk
 
 export function extensionForContentType(contentType: string): string {
   const ct = contentType.toLowerCase();
+  if (ct.includes("audio/wav") || ct.includes("audio/x-wav") || ct.includes("audio/wave")) return "wav";
+  if (ct.includes("audio/ogg")) return "ogg";
+  if (ct.includes("audio/flac")) return "flac";
+  if (ct.includes("audio/midi") || ct.includes("audio/x-midi") || ct.includes("audio/mid")) return "mid";
+  if (ct.includes("audio/mp4") || ct.includes("audio/m4a")) return "m4a";
   if (ct.includes("mpeg") || ct.includes("mp3")) return "mp3";
   if (ct.includes("video/mp4") || ct.includes("mp4")) return "mp4";
   if (ct.includes("video/webm") || ct.includes("webm")) return "webm";
@@ -60,8 +65,19 @@ export function extensionForContentType(contentType: string): string {
   if (ct.includes("png")) return "png";
   if (ct.includes("jpeg") || ct.includes("jpg")) return "jpg";
   if (ct.includes("webp")) return "webp";
+  if (ct.includes("model/gltf-binary")) return "glb";
+  if (ct.includes("model/gltf+json")) return "gltf";
+  if (
+    ct.includes("model/stl") ||
+    ct.includes("application/sla") ||
+    ct.includes("application/vnd.ms-pki.stl") ||
+    ct.includes("application/stl")
+  ) {
+    return "stl";
+  }
   if (ct.includes("json")) return "json";
   if (ct.includes("markdown")) return "md";
+  if (ct.includes("text/csv") || ct.includes("application/csv")) return "csv";
   if (ct.includes("pdf")) return "pdf";
   if (ct.includes("yaml") || ct.includes("yml")) return "yaml";
   if (ct.includes("text/html")) return "html";
@@ -167,7 +183,7 @@ export async function readShimFromS3(s3Key: string): Promise<Record<string, unkn
   }
 }
 
-export function safeKbSegment(raw: string): string {
+function safeKbSegment(raw: string): string {
   return raw.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "default";
 }
 
@@ -243,29 +259,6 @@ export async function getPresignedAssetUrl(
     return url;
   } catch (err) {
     logError("s3.presign.failed", err, { component: "s3", op: "get", key: s3Key, duration_ms: Math.max(0, Date.now() - startedAt) });
-    return null;
-  }
-}
-
-export async function headAssetInS3(
-  s3Key: string,
-): Promise<{ byteSize: number; contentType: string; etag: string | null } | null> {
-  const bucket = bucketName();
-  if (!bucket || !isValidStagedS3Key(s3Key)) return null;
-  const startedAt = Date.now();
-  try {
-    const res = await s3Client().send(
-      new HeadObjectCommand({ Bucket: bucket, Key: s3Key }),
-    );
-    const byteSize = Number(res.ContentLength ?? 0);
-    logDebug("s3.head", { component: "s3", key: s3Key, bytes: byteSize, duration_ms: Math.max(0, Date.now() - startedAt) });
-    return {
-      byteSize,
-      contentType: (res.ContentType ?? "").trim(),
-      etag: res.ETag ? res.ETag.replace(/^"+|"+$/g, "") : null,
-    };
-  } catch (err) {
-    logDebug("s3.head.miss", { component: "s3", key: s3Key, error: err instanceof Error ? err.message : String(err), duration_ms: Math.max(0, Date.now() - startedAt) });
     return null;
   }
 }

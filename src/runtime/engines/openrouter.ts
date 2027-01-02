@@ -17,7 +17,7 @@ const MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9._:/-]{1,199}$/i;
 
 export const MAX_OPENROUTER_COMPARE_MODELS = 25;
 
-export const CURATED_OPENROUTER_MODELS = [
+const CURATED_OPENROUTER_MODELS = [
   { id: "openrouter/auto", name: "OpenRouter Auto Router", provider: "openrouter", context_length: 200000, pricing: { prompt: "0", completion: "0" }, is_free: false },
   { id: "deepseek/deepseek-chat-v3-0324", name: "DeepSeek V3 0324", provider: "deepseek", context_length: 163840, pricing: { prompt: "0.00000027", completion: "0.0000011" }, is_free: false },
   { id: "deepseek/deepseek-r1", name: "DeepSeek R1", provider: "deepseek", context_length: 163840, pricing: { prompt: "0.00000055", completion: "0.00000219" }, is_free: false },

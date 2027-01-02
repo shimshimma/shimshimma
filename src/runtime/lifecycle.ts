@@ -877,7 +877,7 @@ export async function uninstallShimVersion(args: {
   };
 }
 
-export async function recordRevokeRevision(args: {
+async function recordRevokeRevision(args: {
   tenantId: string;
   shimVersionId: string;
   actor: string;

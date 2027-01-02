@@ -8,7 +8,7 @@ import crypto from "node:crypto";
 import vm from "node:vm";
 import { emitLog, logDebug, logError, logInfo, logWarn, sanitizeLogValue, type LogLevel } from "@/core/logger";
 import { assertSafeRemoteUrl, isBlockedHostname, pinnedFetch } from "@/core/net-guard";
-import { isShimAiTicketYield } from "@/runtime/types";
+import { isShimAiTicketYield, normalizeRawShimOutput } from "@/runtime/types";
 
 const MAX_JS_SHIM_SOURCE_BYTES = 512 * 1024;
 const PRECOMPILED_CACHE_MAX = 64;
@@ -111,6 +111,8 @@ const DENIED_EXACT_SECRETS = new Set([
   "MCP_OAUTH_SECRET",
   "MCP_BEARER_TOKEN",
   "COGNITO_CLIENT_SECRET",
+  "CRON_SECRET",
+  "SECRET_ENCRYPTION_KEY",
 ]);
 const DENIED_SECRET_PATTERNS = [
   /REFRESH_TOKEN/i,
@@ -807,10 +809,10 @@ export async function runJsShimInAmplify(args: {
     for (let idx = 0; idx < rawOutputs.length; idx++) {
       const o = rawOutputs[idx];
       if (!o) continue;
-      const name = typeof o.name === "string" && o.name.trim() ? o.name.trim() : `output_${idx}.json`;
-      const mimeType = typeof o.mime_type === "string" ? o.mime_type : undefined;
-      if (typeof o.data_base64 === "string") {
-        const estBytes = Math.floor((o.data_base64.length * 3) / 4);
+      const normalized = normalizeRawShimOutput(o, idx);
+      const name = normalized.name;
+      if (normalized.data_base64 !== undefined) {
+        const estBytes = Math.floor((normalized.data_base64.length * 3) / 4);
         if (estBytes > MAX_OUTPUT_BYTES) {
           return {
             status: "failed",
@@ -821,11 +823,11 @@ export async function runJsShimInAmplify(args: {
             error: `OUTPUT_TOO_LARGE: '${name}' decoded size (~${estBytes} bytes) exceeds 10 MB limit.`,
           };
         }
-      } else if (o.inline_value !== undefined) {
+      } else if (normalized.inline_value !== undefined) {
         const serialized =
-          typeof o.inline_value === "string"
-            ? o.inline_value
-            : JSON.stringify(o.inline_value ?? null);
+          typeof normalized.inline_value === "string"
+            ? normalized.inline_value
+            : JSON.stringify(normalized.inline_value ?? null);
         const byteLen = Buffer.byteLength(serialized, "utf-8");
         if (byteLen > MAX_OUTPUT_BYTES) {
           return {
@@ -839,10 +841,10 @@ export async function runJsShimInAmplify(args: {
         }
       }
       outputs.push({
-        name,
-        mime_type: mimeType,
-        inline_value: o.inline_value,
-        data_base64: typeof o.data_base64 === "string" ? o.data_base64 : undefined,
+        name: normalized.name,
+        mime_type: typeof o.mime_type === "string" && o.mime_type.trim() ? normalized.mime_type : normalized.data_base64 !== undefined ? normalized.mime_type : undefined,
+        inline_value: normalized.inline_value,
+        data_base64: normalized.data_base64,
       });
     }
     const metrics =

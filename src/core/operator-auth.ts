@@ -38,7 +38,7 @@ export function isOperatorPasswordAuthEnabled(): boolean {
   return Boolean(getActiveOperatorPassword());
 }
 
-export function getCognitoSessionSigningSecret(): string | null {
+function getCognitoSessionSigningSecret(): string | null {
   const op = process.env.OPERATOR_SESSION_SECRET?.trim();
   if (op) return op;
   const mcp = process.env.MCP_OAUTH_SECRET?.trim();
@@ -46,7 +46,7 @@ export function getCognitoSessionSigningSecret(): string | null {
   return getActiveOperatorPassword();
 }
 
-export function isOAuthDisabledByEnv(): boolean {
+function isOAuthDisabledByEnv(): boolean {
   const raw = process.env.MCP_OAUTH_ENABLED?.trim().toLowerCase();
   return raw === "false" || raw === "0" || raw === "no" || raw === "off";
 }
@@ -207,7 +207,7 @@ function timingSafeEqualUtf8(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-export function hasAmplifyOidcHeader(headerStore: { get(name: string): string | null }): boolean {
+function hasAmplifyOidcHeader(headerStore: { get(name: string): string | null }): boolean {
   if (process.env.TRUST_AMPLIFY_OIDC_HEADERS === "false") {
     return false;
   }
@@ -502,7 +502,7 @@ export function signArtifactDownloadToken(
   return { exp, sig };
 }
 
-export function verifyArtifactDownloadToken(
+function verifyArtifactDownloadToken(
   artifactId: string,
   sig: string | null,
   expRaw: string | null,

@@ -276,9 +276,27 @@ async function fetchCognitoJwks(issuer: string, forceRefresh = false): Promise<A
     return cached.jwks;
   }
 
-  const resp = await fetch(`${issuer}/.well-known/jwks.json`, {
-    signal: AbortSignal.timeout(10_000),
-  });
+  let resp: Response;
+  try {
+    resp = await fetch(`${issuer}/.well-known/jwks.json`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (resp.status >= 500) {
+      if (process.env.NODE_ENV !== "test") {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      resp = await fetch(`${issuer}/.well-known/jwks.json`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+    }
+  } catch {
+    if (process.env.NODE_ENV !== "test") {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    resp = await fetch(`${issuer}/.well-known/jwks.json`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+  }
   if (!resp.ok) {
     throw new Error(`Failed to fetch Cognito JWKS (${resp.status}).`);
   }

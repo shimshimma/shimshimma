@@ -461,7 +461,7 @@ export function getMemoryStoreState(): MemoryStoreState {
   return globalThis.__shimshimmaMemoryStoreState;
 }
 
-export function resetMemoryStoreStateForTests(): void {
+function resetMemoryStoreStateForTests(): void {
   globalThis.__shimshimmaMemoryStoreState = seedDefaultState();
 }
 
@@ -1067,64 +1067,6 @@ export async function executeMemoryQuery<T extends QueryResultRow = QueryResultR
 
   if (upper.startsWith("UPDATE PUBLIC.JOBS")) {
     // Bulk stale-delegation expiry sweep (lib/delegation.ts)
-    if (upper.includes("SET STATE = 'EXPIRED'") && upper.includes("WHERE TENANT_ID = $1")) {
-      const tenantId = String(params[0] ?? "default");
-      const patch = parseJsonParam(params[1]);
-      const hours = Number(params[2] ?? 24);
-      const cutoffMs = Date.now() - Math.max(0, hours) * 60 * 60 * 1000;
-      const expiredRows: Array<Record<string, unknown>> = [];
-      for (const j of state.jobs.values()) {
-        if (j.tenant_id === tenantId && j.state === "delegated" && Date.parse(j.updated_at) < cutoffMs) {
-          j.state = "expired";
-          j.result_json = { ...j.result_json, ...patch };
-          j.updated_at = nowIso;
-          expiredRows.push({
-            job_id: j.job_id,
-            parent_job_id: j.parent_job_id,
-            client_id: j.client_id,
-            target_client_id: j.target_client_id,
-          });
-        }
-      }
-      return makeResult(expiredRows as unknown as T[], expiredRows.length);
-    }
-
-    // Batch claim unclaimed family-targeted delegated jobs exclusively for one worker
-    if (upper.includes("SET TARGET_CLIENT_ID = $3") && upper.includes("FOR UPDATE SKIP LOCKED")) {
-      const tenantId = String(params[0] ?? "default");
-      const family = String(params[1] ?? "");
-      const claimer = String(params[2] ?? "");
-      const eligible = Array.from(state.jobs.values())
-        .filter((j) => j.tenant_id === tenantId && j.target_client_id === family && j.state === "delegated")
-        .sort((a, b) => a.created_at.localeCompare(b.created_at))
-        .slice(0, 25);
-      for (const ej of eligible) {
-        ej.target_client_id = claimer;
-        ej.updated_at = nowIso;
-      }
-      return makeResult(eligible as unknown as T[], eligible.length);
-    }
-
-    // Single-job atomic claim for an unclaimed family-targeted job
-    if (upper.includes("SET TARGET_CLIENT_ID = $3") && upper.includes("AND JOB_ID = $2")) {
-      const tenantId = String(params[0] ?? "default");
-      const singleJobId = String(params[1] ?? "");
-      const claimer = String(params[2] ?? "");
-      const family = String(params[3] ?? "");
-      const targetJob = state.jobs.get(singleJobId);
-      if (
-        !targetJob ||
-        targetJob.tenant_id !== tenantId ||
-        targetJob.target_client_id !== family ||
-        targetJob.state !== "delegated"
-      ) {
-        return makeResult([], 0);
-      }
-      targetJob.target_client_id = claimer;
-      targetJob.updated_at = nowIso;
-      return makeResult([{ target_client_id: claimer } as unknown as T], 1);
-    }
-
     const jobId = String(params[0] ?? "");
     const job = state.jobs.get(jobId);
     if (!job) return makeResult([], 0);
@@ -1191,40 +1133,6 @@ export async function executeMemoryQuery<T extends QueryResultRow = QueryResultR
   }
 
   if (upper.includes("FROM PUBLIC.JOBS")) {
-    if (upper.includes("WHERE PARENT_JOB_ID = $1")) {
-      const parentId = String(params[0] ?? "");
-      const tenantId = String(params[1] ?? "default");
-      const rows = Array.from(state.jobs.values())
-        .filter((j) => j.parent_job_id === parentId && j.tenant_id === tenantId)
-        .sort((a, b) => a.created_at.localeCompare(b.created_at));
-      return makeResult(rows as unknown as T[]);
-    }
-    if (upper.includes("WHERE TARGET_CLIENT_ID = $2") || upper.includes("AND TARGET_CLIENT_ID = $2")) {
-      const tenantId = String(params[0] ?? "default");
-      const target = String(params[1] ?? "");
-      const rows = Array.from(state.jobs.values())
-        .filter((j) => j.tenant_id === tenantId && j.target_client_id === target && j.state === "delegated")
-        .sort((a, b) => a.created_at.localeCompare(b.created_at))
-        .slice(0, 25);
-      return makeResult(rows as unknown as T[]);
-    }
-    if (upper.includes("AND CLIENT_ID = $2") && upper.includes("RUNTIME = 'CLIENT_SHIM'")) {
-      const tenantId = String(params[0] ?? "default");
-      const cid = String(params[1] ?? "");
-      const dayMs = 24 * 60 * 60 * 1000;
-      const rows = Array.from(state.jobs.values())
-        .filter(
-          (j) =>
-            j.tenant_id === tenantId &&
-            j.client_id === cid &&
-            j.runtime === "client_shim" &&
-            ["succeeded", "failed", "expired"].includes(j.state) &&
-            withinInterval(j.updated_at, dayMs),
-        )
-        .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-        .slice(0, 20);
-      return makeResult(rows as unknown as T[]);
-    }
     if (upper.includes("WHERE TENANT_ID = $1 AND JOB_ID = $2")) {
       const tenantId = String(params[0] ?? "default");
       const jobId = String(params[1] ?? "");

@@ -3,8 +3,10 @@
 // permissions (`shim_permissions`, `oauth_principals`, `oauth_clients`).
 // Cached for 5 seconds per tenant so MCP requests stay fast while UI edits apply nearly immediately.
 import { ulid } from "ulid";
+import { isLocalMode } from "@/core/app-config";
+import { logWarn } from "@/core/logger";
 import { pool } from "@/aws/db";
-import { normalizeShimSlug } from "@/core/ui-labels";
+import { INITIAL_CONNECTION_ORIGINS, normalizeShimSlug } from "@/core/ui-labels";
 import type {
   McpRole,
   OAuthClientRule,
@@ -23,7 +25,7 @@ export interface PermissionsSnapshot {
 }
 
 const FALLBACK_OAUTH_SETTINGS: OAuthSettingsRule = {
-  allowed_redirect_origins: [],
+  allowed_redirect_origins: [...INITIAL_CONNECTION_ORIGINS],
   scopes_supported: ["mcp:tools"],
   access_token_ttl_sec: 86_400,
   refresh_token_ttl_sec: 2_592_000,
@@ -56,6 +58,11 @@ export function resetPermissionsCacheForTests(): void {
   getCache().clear();
 }
 
+export function getCachedScopesSupported(tenantId = "default"): string[] {
+  const scopes = getCache().get(tenantId)?.snapshot.oauthSettings.scopes_supported;
+  return scopes && scopes.length > 0 ? scopes : ["mcp:tools"];
+}
+
 function asStringArray(raw: unknown, fallback: string[] = []): string[] {
   if (!Array.isArray(raw)) return fallback;
   return raw.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
@@ -76,19 +83,18 @@ export async function loadPermissionsSnapshot(
   let oauthClients: OAuthClientRule[] = [];
   let oauthSettings: OAuthSettingsRule = FALLBACK_OAUTH_SETTINGS;
 
-  try {
-    const [spRes, opRes, ocRes, osRes] = await Promise.all([
+  const runQueries = () =>
+    Promise.all([
       pool.query<{
         shim_name: string;
         access_class: ShimAccessClass;
         min_role: McpRole;
-        allow_anonymous: boolean;
         required_scopes: string[] | null;
         notes: string | null;
         updated_by: string;
         updated_at: string | Date;
       }>(
-        `SELECT shim_name, access_class, min_role, allow_anonymous, required_scopes, notes, updated_by, updated_at
+        `SELECT shim_name, access_class, min_role, required_scopes, notes, updated_by, updated_at
          FROM public.shim_permissions
          WHERE tenant_id = $1
          ORDER BY shim_name ASC`,
@@ -153,6 +159,20 @@ export async function loadPermissionsSnapshot(
       ),
     ]);
 
+  try {
+    let queryResults;
+    try {
+      queryResults = await runQueries();
+    } catch (firstErr) {
+      if (!isLocalMode() && process.env.NODE_ENV !== "test") {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        queryResults = await runQueries();
+      } else {
+        throw firstErr;
+      }
+    }
+    const [spRes, opRes, ocRes, osRes] = queryResults;
+
     shimPermissions = spRes.rows.map((r) => ({
       shim_name: normalizeShimSlug(r.shim_name),
       access_class: r.access_class,
@@ -203,7 +223,21 @@ export async function loadPermissionsSnapshot(
         updated_at: sRow.updated_at ? new Date(sRow.updated_at).toISOString() : undefined,
       };
     }
-  } catch {
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    if (cached) {
+      logWarn("permissions.snapshot.stale_fallback", {
+        component: "permissions",
+        tenant_id: tenantId,
+        error: errMsg,
+      });
+      return cached.snapshot;
+    }
+    logWarn("permissions.snapshot.db_fallback", {
+      component: "permissions",
+      tenant_id: tenantId,
+      error: errMsg,
+    });
     // Graceful fallback if DB is temporarily unreachable or test mocks omit permission tables
     return {
       shimPermissions: [],

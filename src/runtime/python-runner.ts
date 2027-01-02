@@ -18,7 +18,12 @@ import {
   runPythonShimReadyInAgentCore,
 } from "@/runtime/engines/agentcore-python";
 import { startIocMailboxProxy, type IocRoutingConfig } from "@/runtime/ioc-mailbox-proxy";
-import { ShimAiTicketYield, type ShimAiTicket } from "@/runtime/types";
+import {
+  ShimAiTicketYield,
+  normalizeRawShimOutputs,
+  type DynamicShimOutputItem,
+  type ShimAiTicket,
+} from "@/runtime/types";
 
 const execFileAsync = promisify(execFile);
 
@@ -622,12 +627,7 @@ export function resolveAllowedPythonSecrets(declared: unknown): Record<string, s
 export interface PythonShimRunResult {
   status: "succeeded" | "failed";
   summary: string;
-  outputs: Array<{
-    name: string;
-    mime_type: string;
-    inline_value?: unknown;
-    data_base64?: string;
-  }>;
+  outputs: DynamicShimOutputItem[];
   metrics?: Record<string, unknown>;
   logs: string[];
   duration_ms: number;
@@ -775,9 +775,7 @@ export async function runPythonShimInVenv(args: {
           ? `Python shim '${args.task}' completed`
           : `Python shim '${args.task}' failed (exit ${execResult.exitCode})`;
 
-    const outputs = Array.isArray(raw.outputs)
-      ? (raw.outputs as PythonShimRunResult["outputs"])
-      : [];
+    const outputs = normalizeRawShimOutputs(raw.outputs);
 
     log.info("shim.python.exec.complete", { status, duration_ms, outputs: outputs.length });
 

@@ -7,8 +7,6 @@ import {
   backupAssetToS3,
   backupTaskToS3,
   getPresignedAssetUrl,
-  headAssetInS3,
-  isValidStagedS3Key,
   readAssetFromS3,
 } from "@/aws/s3";
 import { pool, withTransaction } from "@/aws/db";
@@ -32,6 +30,7 @@ import {
   ShimTimeoutError,
   ShimValidationError,
   classifyShimError,
+  decodeShimOutputBytes,
   type PersistedArtifact,
   type ShimErrorCode,
   type ShimExecutionContext,
@@ -124,7 +123,7 @@ async function resolveArtifactImageInput(
   };
 }
 
-export function extractInputMap(
+function extractInputMap(
   inputs: Array<{ name: string; value?: unknown }>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -158,78 +157,6 @@ export function guessMimeFromFilename(filename: string): string {
   }
   if (low.endsWith(".zip")) return "application/zip";
   return "application/octet-stream";
-}
-
-function isGenericMime(mime?: string | null): boolean {
-  const ct = (mime ?? "").toLowerCase().split(";")[0]?.trim() ?? "";
-  return !ct || ct === "application/octet-stream";
-}
-
-export async function registerS3Artifact(args: {
-  tenantId: string;
-  namespace: string;
-  jobId: string | null;
-  name: string;
-  s3Key: string;
-  contentType?: string;
-  attestation?: "bridge_verified";
-  includePresignedUrl?: boolean;
-}): Promise<PersistedArtifact | null> {
-  const s3Key = args.s3Key.trim();
-  if (!isValidStagedS3Key(s3Key)) return null;
-
-  const head = await headAssetInS3(s3Key);
-  if (!head) return null;
-
-  const guessedMime = guessMimeFromFilename(args.name || s3Key);
-  const mimeType =
-    !isGenericMime(args.contentType)
-      ? args.contentType!.trim()
-      : !isGenericMime(head.contentType)
-        ? head.contentType
-        : guessedMime;
-
-  const artifactId = `art_${ulid()}`;
-  const sha256 = crypto
-    .createHash("sha256")
-    .update(`${s3Key}:${head.etag ?? head.byteSize}`)
-    .digest("hex");
-  const downloadUrl = `/api/artifacts/${artifactId}/download`;
-  const inlineUrl = `${downloadUrl}?inline=1`;
-  const attestation = args.attestation ?? "client_delegated";
-
-  await pool.query(
-    `INSERT INTO public.artifacts
-       (artifact_id, tenant_id, namespace, sha256, s3_key, s3_backup_key, mime_type, byte_size,
-        retention_class, attestation, source_job_id, derived_from)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'keep', $9, $10, ARRAY[]::TEXT[])`,
-    [
-      artifactId,
-      args.tenantId,
-      args.namespace,
-      sha256,
-      s3Key,
-      s3Key,
-      mimeType,
-      head.byteSize,
-      attestation,
-      args.jobId,
-    ],
-  );
-
-  const presignedUrl = await getPresignedAssetUrl(s3Key, 3600).catch(() => null);
-
-  return {
-    artifact_id: artifactId,
-    name: args.name || s3Key.split("/").pop() || artifactId,
-    mime_type: mimeType,
-    byte_size: head.byteSize,
-    sha256,
-    download_url: downloadUrl,
-    inline_url: inlineUrl,
-    s3_backup_key: s3Key,
-    ...(presignedUrl ? { presigned_url: presignedUrl, s3_download_url: presignedUrl } : {}),
-  };
 }
 
 export async function persistShimArtifact(args: {
@@ -1263,26 +1190,19 @@ export async function executeDynamicJsShim(args: {
   }
 
   const emittedOutputs: PersistedArtifact[] = [];
-  for (const out of jsResult.outputs) {
-    const bytes = out.data_base64
-      ? Buffer.from(out.data_base64, "base64")
-      : Buffer.from(
-          typeof out.inline_value === "string"
-            ? out.inline_value
-            : JSON.stringify(out.inline_value ?? {}, null, 2),
-          "utf-8",
-        );
-    const mimeType =
-      out.mime_type || (out.data_base64 ? "application/octet-stream" : "application/json");
+  for (let idx = 0; idx < jsResult.outputs.length; idx++) {
+    const out = jsResult.outputs[idx];
+    if (!out) continue;
+    const decoded = decodeShimOutputBytes(out, idx);
     const persisted = await persistShimArtifact({
       tenantId: args.tenantId,
       namespace: args.namespace,
       jobId: args.jobId,
       shimVersionId: args.shimVersionId,
       taskName: args.taskName,
-      name: out.name,
-      contentType: mimeType,
-      bytes,
+      name: decoded.name,
+      contentType: decoded.mimeType,
+      bytes: decoded.bytes,
       attestation: "bridge_verified",
     });
     emittedOutputs.push(persisted);
@@ -1593,15 +1513,10 @@ export async function executeDynamicPythonShim(args: {
   }
 
   const emittedOutputs: PersistedArtifact[] = [];
-  for (const out of pyResult.outputs) {
-    const bytes = out.data_base64
-      ? Buffer.from(out.data_base64, "base64")
-      : Buffer.from(
-          typeof out.inline_value === "string"
-            ? out.inline_value
-            : JSON.stringify(out.inline_value ?? {}, null, 2),
-          "utf-8",
-        );
+  for (let idx = 0; idx < pyResult.outputs.length; idx++) {
+    const out = pyResult.outputs[idx];
+    if (!out) continue;
+    const decoded = decodeShimOutputBytes(out, idx);
     emittedOutputs.push(
       await persistShimArtifact({
         tenantId: args.tenantId,
@@ -1609,9 +1524,9 @@ export async function executeDynamicPythonShim(args: {
         jobId: args.jobId,
         shimVersionId: args.shimVersionId,
         taskName: args.taskName,
-        name: out.name || "result.json",
-        contentType: out.mime_type || "application/json",
-        bytes,
+        name: decoded.name,
+        contentType: decoded.mimeType,
+        bytes: decoded.bytes,
         attestation: "bridge_verified",
       }),
     );

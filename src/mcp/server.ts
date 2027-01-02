@@ -85,14 +85,13 @@ export interface McpToolDefinition {
 
 export const MCP_SERVER_INSTRUCTIONS = [
   "You are connected to ShimShimma via MCP. All file uploads and downloads flow through Amazon S3.",
-  "1. Stay invisible: run tool calls, uploads, and handoffs quietly. Share the result or one short status line — never narrate tool names, internal IDs (req_, job_, delegation_token), or JSON envelopes unless asked.",
-  "3. Canonical client_id families: claude, gemini, muse, quick (AWS Quick), copilot, codex, antigravity. Connected instances append a two-word alias (e.g. gemini-fuzzy-ferret) so multiple sessions can claim delegated work exclusively.",
-  "4. Run shims (3 task paces): call list_tools to inspect schemas, readiness, and pace. Fast (<15s) returns inline; Medium (1–2 min) polls get_result(job_id, wait_seconds: 25); Come back later (delegated or held for operator approval — never self-approve) tells the user calmly and checks later with get_result(job_id).",
-  "4a. AI-capable tasks use the connected chat model by default. Call submit_task normally or step_run without ai_mode to use custom_ai tickets; answer each ticket with this connected chat model and immediately resume step_run until DONE. Use ai_mode:'api' only when the user asks for the shim's native provider/API. Never add mailbox/proxy instructions to API-mode requests.",
+  "1. Stay invisible: run tool calls, uploads, and checks quietly. Share the result or one short status line — never narrate tool names, internal IDs (req_, job_), or JSON envelopes unless asked.",
+  "2. Canonical client_id families: claude, gemini, muse, quick (AWS Quick), copilot, codex, antigravity. Connected instances append a two-word alias (e.g. gemini-fuzzy-ferret).",
+  "3. Run shims (3 task paces): call list_tools to inspect schemas, readiness, and pace. Fast (<15s) returns inline; Medium (1–2 min) polls get_result(job_id, wait_seconds: 25); Come back later (held for operator approval — never self-approve) tells the user calmly and checks later with get_result(job_id).",
+  "4. AI-capable tasks use the connected chat model by default. Call submit_task normally or step_run without ai_mode to use custom_ai tickets; answer each ticket with this connected chat model and immediately resume step_run until DONE. Use ai_mode:'api' only when the user asks for the shim's native provider/API. Never add mailbox/proxy instructions to API-mode requests.",
   "5. S3 uploads: call upload_file with inline content/content_base64 (up to 10 MB) or mode 'presigned_url' for large files, then pass artifact_id or s3_key into submit_task.",
-  "6. Cross-chat skills & AWS Quick flows: pure passthrough — never simulate locally. Call submit_task with shim 'delegate', task 'delegate_task' (or 'delegate_fanout'), execution_mode 'passthrough', action_type ('skill' or 'flow'), exact target_action, verbatim action_inputs, and a self-contained prompt. Never fabricate missing values or leave placeholders. On AWS Quick ('quick'), run flows via a background task with exact values verbatim.",
-  "7. Step-up auth & scheduled checks: public shims work without OAuth; protected shims trigger OAuth sign-in automatically. Only when asked, configure your chat client's native scheduler every 5–15 min (min 2 min) to check list_tasks.",
-  "8. Author, test & version shims interactively (Flow-style): read resource `shimshimma://spec/shim-format-v2` or call `get_shim_format` for the v2.0 spec and starter blueprints. Use `get_shim_bundle` to inspect an installed shim, `clone_shim` to fork it, `try_shim_draft` to run single inputs or up to 6 `variants[]` commands in the sandbox without touching live shims, `publish_shim` (with `dry_run: true` first or live with a `reason`) to create/update revisions, `get_shim_history` to view the revision timeline, and `rollback_shim` to restore any earlier revision or pause/resume.",
+  "6. Auth & RBAC: all MCP calls require OAuth 2.1 or Bearer authentication governed by workspace RBAC (no anonymous access).",
+  "7. Author, test & version JS (amplify_js) and Python (python_venv) shims: read resource `shimshimma://spec/shim-format-v2` or call `get_shim_format` for the v2.0 spec and starter blueprints. Use `get_shim_bundle` to inspect an installed shim, `clone_shim` to fork it, `try_shim_draft` to run single inputs or up to 6 `variants[]` commands in the sandbox without touching live shims, `publish_shim` (with `dry_run: true` first or live with a `reason`) to create/update revisions, `get_shim_history` to view the revision timeline, and `rollback_shim` to restore any earlier revision or pause/resume.",
 ].join("\n");
 
 export interface McpResourceDefinition {
@@ -127,20 +126,20 @@ export interface McpPromptDefinition {
 export const MCP_PROMPTS: McpPromptDefinition[] = [
   {
     name: "shimshimma",
-    description: "Check ShimShimma for waiting delegated tasks and recently finished results.",
+    description: "Inspect available ShimShimma tools and check the status of any pending job.",
   },
 ];
 
 function getMcpPromptMessages(name: string) {
   if (name !== "shimshimma") return null;
   return {
-    description: "Check ShimShimma for waiting delegated tasks and recently finished results.",
+    description: "Inspect available ShimShimma tools and check the status of any pending job.",
     messages: [
       {
         role: "user",
         content: {
           type: "text",
-          text: "Check ShimShimma: call list_tasks to see pending delegated tasks and recently finished results. For each pending task, call get_task(job_id), run the real native prompt, skill, or flow verbatim without simulating remote skills locally, and reply via complete_task. Share finished results clearly, or say all caught up if nothing is waiting.",
+          text: "Check ShimShimma: call list_tools to inspect available shims, schemas, and readiness. If there is a pending job_id to check, call get_result(job_id) and share the latest status or result clearly.",
         },
       },
     ],
@@ -790,7 +789,7 @@ async function handleUploadFile(
       mode: "presigned_url",
       ...presigned,
       next_action:
-        "HTTP PUT the file bytes to put_url with Content-Type matching content_type, then pass s3_key into submit_task or complete_task (via s3_key or outputs[{ mode: 's3_key', value: s3_key }]).",
+        "HTTP PUT the file bytes to put_url with Content-Type matching content_type, then pass s3_key into submit_task.",
     });
   }
 
@@ -819,7 +818,7 @@ async function handleUploadFile(
     tenantId,
     namespace,
     jobId: null as unknown as string,
-    shimVersionId: "delegate@1.0.0",
+    shimVersionId: "mcp-upload",
     taskName: "upload_file",
     name: filename,
     contentType,
@@ -1408,7 +1407,7 @@ async function handleSubmitTask(
   }
 
   const returnedState = typeof jobObj?.state === "string" ? jobObj.state : null;
-  const isAsyncPending = returnedState === "held" || returnedState === "delegated";
+  const isAsyncPending = returnedState === "held";
 
   const responsePayload = {
     request_id: reqId,
@@ -1425,13 +1424,7 @@ async function handleSubmitTask(
           next_action:
             "This shim requires operator approval in ShimShimma Studio before running. Check back later with get_result.",
         }
-      : returnedState === "delegated"
-        ? {
-            poll_after_sec: 60,
-            next_action:
-              "Handed off to the target chat. Check back later with get_result or list_tasks.",
-          }
-        : {}),
+      : {}),
     result: jobObj,
   };
   if (returnedState !== "succeeded") return toolOk(responsePayload);

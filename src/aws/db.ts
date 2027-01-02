@@ -184,7 +184,7 @@ function drainPoolGracefully(oldPool: Pool): void {
   timer.unref?.();
 }
 
-export async function getPoolAsync(): Promise<Pool> {
+async function getPoolAsync(): Promise<Pool> {
   const existing = globalThis.__shimshimmaPgPool;
   const createdAt = globalThis.__shimshimmaPgPoolCreatedAt ?? 0;
   const expired = isAmplifyRelayConfigured() && Date.now() - createdAt >= POOL_MAX_AGE_MS;

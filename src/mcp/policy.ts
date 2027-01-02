@@ -137,13 +137,6 @@ export function isProtectedShim(
   return resolveEffectiveShimPermission(shimNameOrId, opts).access_class === "protected";
 }
 
-export function getShimAccessClass(
-  shimNameOrId: string,
-  opts?: { dbRule?: ShimPermissionRule | null },
-): ShimAccessClass {
-  return resolveEffectiveShimPermission(shimNameOrId, opts).access_class;
-}
-
 export function resolveEffectiveShimPermission(
   shimNameOrId: string,
   opts?: { dbRule?: ShimPermissionRule | null },
@@ -199,7 +192,7 @@ export function hasMinimumRole(roles: readonly McpRole[], required: McpRole): bo
   return roles.some((r) => ROLE_RANK[r] >= targetRank);
 }
 
-export function hasExplicitShimGroup(
+function hasExplicitShimGroup(
   groups: readonly string[],
   shimNameOrId: string,
 ): boolean {

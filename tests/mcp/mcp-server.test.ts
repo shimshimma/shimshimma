@@ -13,6 +13,8 @@ import {
   createCognitoStateToken,
   exchangeAuthorizationCode,
   exchangeRefreshToken,
+  createConsentCsrfToken,
+  getCognitoStateCookieName,
   inferMcpChatClientId,
   isAllowedRedirectUri,
   isMcpEnabled,
@@ -179,7 +181,7 @@ describe("mcp oauth 2.1 + pkce", () => {
       assert.equal(refreshed.ok, true);
       assert.ok(
         buildWwwAuthenticateHeader("https://shim.amplify.app").includes(
-          "/.well-known/oauth-protected-resource",
+          "/.well-known/oauth-protected-resource/mcp",
         ),
       );
     });
@@ -453,9 +455,16 @@ describe("mcp streamable http json-rpc server", () => {
       "utf8",
     );
     assert.ok(asRoute.includes('service_documentation: "https://shimshimma.github.io/"'));
+    const asMcpRoute = fs.readFileSync(
+      path.join(process.cwd(), "src/app/.well-known/oauth-authorization-server/mcp/route.ts"),
+      "utf8",
+    );
+    assert.ok(asMcpRoute.includes('export { GET, OPTIONS, dynamic } from "../route"'));
     assert.ok(initResult.capabilities.prompts);
-        assert.ok(initResult.instructions?.includes("passthrough"));
     assert.ok(initResult.instructions?.includes("wait_seconds"));
+    assert.ok(initResult.instructions?.includes("OAuth"));
+    assert.equal(initResult.instructions?.includes("delegate_task"), false);
+    assert.equal(initResult.instructions?.includes("list_tasks"), false);
 
     const promptsList = await handleMcpJsonRpcMessage(
       { jsonrpc: "2.0", id: 11, method: "prompts/list" },
@@ -476,7 +485,11 @@ describe("mcp streamable http json-rpc server", () => {
       promptGet.body?.result as { messages: Array<{ role: string; content: { text: string } }> }
     ).messages;
     assert.equal(messages[0]?.role, "user");
-    assert.ok(messages[0]?.content.text.includes("list_tasks"));
+    assert.ok(messages[0]?.content.text.includes("list_tools"));
+    assert.ok(messages[0]?.content.text.includes("get_result"));
+    assert.equal(messages[0]?.content.text.includes("list_tasks"), false);
+    assert.equal(messages[0]?.content.text.includes("get_task"), false);
+    assert.equal(messages[0]?.content.text.includes("complete_task"), false);
 
     const unknownPrompt = await handleMcpJsonRpcMessage(
       { jsonrpc: "2.0", id: 13, method: "prompts/get", params: { name: "missing" } },
@@ -716,6 +729,11 @@ describe("CloudFront 2KB WAF fix: compact client_id, cookie-bound Cognito state,
 
         const getRes = await authorizeGet(new Request(authUrl.toString()));
         assert.equal(getRes.status, 200);
+        const cspHeader = getRes.headers.get("content-security-policy") ?? "";
+        assert.ok(
+          cspHeader.includes("form-action 'self' https://test-pool.auth.us-east-1.amazoncognito.com"),
+          `expected Cognito origin in CSP form-action, got: ${cspHeader}`,
+        );
         const html = await getRes.text();
         assert.ok(html.includes(`<input type="hidden" name="chat_client_id" value="gemini-${reg.alias}" />`));
         assert.equal(html.includes(`<input name="chat_client_id"`), false);
@@ -753,6 +771,9 @@ describe("CloudFront 2KB WAF fix: compact client_id, cookie-bound Cognito state,
         assert.ok(cogState.length < 64, `state too long: ${cogState.length}`);
 
         const setCookie = postRes.headers.get("set-cookie") ?? "";
+        const perStateCookieName = getCognitoStateCookieName(cogState);
+        assert.notEqual(perStateCookieName, MCP_COGNITO_STATE_COOKIE);
+        assert.ok(setCookie.includes(`${perStateCookieName}=`));
         assert.ok(setCookie.includes(`${MCP_COGNITO_STATE_COOKIE}=`));
         assert.match(setCookie, /HttpOnly/i);
         assert.match(setCookie, /SameSite=Lax/i);
@@ -766,6 +787,149 @@ describe("CloudFront 2KB WAF fix: compact client_id, cookie-bound Cognito state,
         const clearCookie = badCb.headers.get("set-cookie") ?? "";
         assert.ok(clearCookie.includes(`${MCP_COGNITO_STATE_COOKIE}=;`));
         assert.match(clearCookie, /Max-Age=0/i);
+      });
+    } finally {
+      resetPermissionsCacheForTests();
+      (globalThis as { __shimshimmaPgPool?: unknown }).__shimshimmaPgPool = prevDbPool;
+      (globalThis as { __shimshimmaPgPoolCreatedAt?: number }).__shimshimmaPgPoolCreatedAt = prevCreated;
+      if (prevPoolId === undefined) delete process.env.COGNITO_USER_POOL_ID;
+      else process.env.COGNITO_USER_POOL_ID = prevPoolId;
+      if (prevCid === undefined) delete process.env.COGNITO_CLIENT_ID;
+      else process.env.COGNITO_CLIENT_ID = prevCid;
+      if (prevDomain === undefined) delete process.env.COGNITO_DOMAIN;
+      else process.env.COGNITO_DOMAIN = prevDomain;
+      if (prevRegion === undefined) delete process.env.COGNITO_REGION;
+      else process.env.COGNITO_REGION = prevRegion;
+    }
+  });
+
+  it("isolates concurrent Cognito /authorize popups with per-attempt state cookies", async () => {
+    const prevPoolId = process.env.COGNITO_USER_POOL_ID;
+    const prevCid = process.env.COGNITO_CLIENT_ID;
+    const prevDomain = process.env.COGNITO_DOMAIN;
+    const prevRegion = process.env.COGNITO_REGION;
+    const prevDbPool = (globalThis as { __shimshimmaPgPool?: unknown }).__shimshimmaPgPool;
+    const prevCreated = (globalThis as { __shimshimmaPgPoolCreatedAt?: number }).__shimshimmaPgPoolCreatedAt;
+
+    resetPermissionsCacheForTests();
+    (globalThis as { __shimshimmaPgPoolCreatedAt?: number }).__shimshimmaPgPoolCreatedAt = Date.now();
+    (globalThis as { __shimshimmaPgPool?: unknown }).__shimshimmaPgPool = {
+      query: async (sql: string) => {
+        if (sql.includes("FROM public.oauth_settings")) {
+          return {
+            rows: [
+              {
+                allowed_redirect_origins: googleOrigins,
+                scopes_supported: ["mcp:tools"],
+                access_token_ttl_sec: 86400,
+                refresh_token_ttl_sec: 2592000,
+                updated_by: "system",
+                updated_at: new Date().toISOString(),
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      },
+    };
+    process.env.COGNITO_USER_POOL_ID = "us-east-1_TestPoolConcurrent";
+    process.env.COGNITO_CLIENT_ID = "test-cognito-client-concurrent";
+    process.env.COGNITO_DOMAIN = "test-concurrent.auth.us-east-1.amazoncognito.com";
+    process.env.COGNITO_REGION = "us-east-1";
+
+    try {
+      await withMcpEnv({ secret: "test-mcp-oauth-secret-concurrent-0123456789" }, async () => {
+        const reg = registerDynamicClient({
+          clientName: "Gemini",
+          redirectUris: googleUris,
+          allowedRedirectOrigins: googleOrigins,
+          tokenEndpointAuthMethod: "client_secret_post",
+        });
+        assert.equal(reg.ok, true);
+        if (!reg.ok) return;
+
+        const challenge = crypto.createHash("sha256").update("v".repeat(48)).digest("base64url");
+        const csrf = createConsentCsrfToken() ?? "";
+        assert.ok(csrf);
+
+        const buildForm = (mcpState: string) => {
+          const form = new URLSearchParams();
+          form.set("step", "authorize");
+          form.set("decision", "allow");
+          form.set("client_id", reg.clientId);
+          form.set("redirect_uri", googleUris[2]!);
+          form.set("state", mcpState);
+          form.set("code_challenge", challenge);
+          form.set("code_challenge_method", "S256");
+          form.set("scope", "mcp:tools");
+          form.set("csrf", csrf);
+          form.set("chat_client_id", "gemini");
+          return form.toString();
+        };
+
+        const post1 = await authorizePost(
+          new Request("https://shim.amplify.app/mcp/oauth/authorize", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: buildForm("state-1"),
+          }),
+        );
+        const post2 = await authorizePost(
+          new Request("https://shim.amplify.app/mcp/oauth/authorize", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: buildForm("state-2"),
+          }),
+        );
+        assert.equal(post1.status, 302);
+        assert.equal(post2.status, 302);
+
+        const state1 = new URL(post1.headers.get("location") ?? "").searchParams.get("state") ?? "";
+        const state2 = new URL(post2.headers.get("location") ?? "").searchParams.get("state") ?? "";
+        assert.notEqual(state1, state2);
+
+        const name1 = getCognitoStateCookieName(state1);
+        const name2 = getCognitoStateCookieName(state2);
+        assert.notEqual(name1, name2);
+
+        const extractSetCookieValue = (res: Response, cookieName: string) => {
+          const raw = res.headers.getSetCookie?.() ?? [res.headers.get("set-cookie") ?? ""];
+          for (const entry of raw) {
+            const pair = entry.split(";")[0]?.trim() ?? "";
+            if (pair.startsWith(`${cookieName}=`)) {
+              return pair.slice(cookieName.length + 1);
+            }
+          }
+          return "";
+        };
+
+        const cookie1 = extractSetCookieValue(post1, name1);
+        const legacyCookie2 = extractSetCookieValue(post2, MCP_COGNITO_STATE_COOKIE);
+        assert.ok(cookie1);
+        assert.ok(legacyCookie2);
+
+        // Callback for attempt #1 arrives AFTER attempt #2 overwrote the legacy cookie.
+        // Using error=access_denied skips remote Cognito token exchange while proving state #1 passed verification.
+        const cb1 = await cognitoCallbackGet(
+          new Request(
+            `https://shim.amplify.app/mcp/oauth/cognito/callback?state=${encodeURIComponent(state1)}&error=access_denied&error_description=cancelled`,
+            {
+              headers: {
+                Cookie: `${name1}=${cookie1}; ${MCP_COGNITO_STATE_COOKIE}=${legacyCookie2}`,
+              },
+            },
+          ),
+        );
+        assert.equal(cb1.status, 302);
+        const cb1Loc = new URL(cb1.headers.get("location") ?? "");
+        assert.equal(cb1Loc.origin, new URL(googleUris[2]!).origin);
+        assert.equal(cb1Loc.searchParams.get("state"), "state-1");
+        assert.equal(cb1Loc.searchParams.get("error"), "access_denied");
+
+        const clearedCookies = cb1.headers.getSetCookie?.() ?? [cb1.headers.get("set-cookie") ?? ""];
+        const joinedCleared = clearedCookies.join("\n");
+        assert.ok(joinedCleared.includes(`${MCP_COGNITO_STATE_COOKIE}=;`));
+        assert.ok(joinedCleared.includes(`${name1}=;`));
       });
     } finally {
       resetPermissionsCacheForTests();

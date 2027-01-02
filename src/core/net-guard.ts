@@ -271,7 +271,8 @@ export function sanitizeErrorMessage(raw: string): string {
     .replace(/\bpostgres(?:ql)?:\/\/[^\s'"]+/gi, "postgresql://[redacted]")
     .replace(/(https?:\/\/)[^@\s/]+:[^@\s/]+@/gi, "$1[redacted]@")
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[redacted]")
+    .replace(/(Basic\s+)[A-Za-z0-9+/=]{8,}/gi, "$1[redacted]")
     .replace(/([?&]key=)[^&\s'"]+/gi, "$1[redacted]")
-    .replace(/\b(AIza[0-9A-Za-z_-]{20,}|GOCSPX-[A-Za-z0-9_-]{6,}|1\/\/0[A-Za-z0-9_-]{10,}|sk-(?:or-v1-)?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16})\b/g, "[redacted]")
+    .replace(/\b(AIza[0-9A-Za-z_-]{20,}|GOCSPX-[A-Za-z0-9_-]{6,}|1\/\/0[A-Za-z0-9_-]{10,}|sk-(?:or-v1-)?[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|cfut_[A-Za-z0-9_-]{12,}|cs_(?:at|rt|sec|code|cst)_[A-Za-z0-9._-]{16,})\b/g, "[redacted]")
     .slice(0, 500);
 }

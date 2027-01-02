@@ -27,10 +27,22 @@ import {
 const DEFAULT_ACCESS_TOKEN_TTL_SEC = 60 * 60 * 24; // 24 hours
 const DEFAULT_REFRESH_TOKEN_TTL_SEC = 60 * 60 * 24 * 30; // 30 days
 const AUTH_CODE_TTL_SEC = 5 * 60; // 5 minutes
-const COGNITO_STATE_TTL_SEC = 10 * 60; // 10 minutes
+const COGNITO_STATE_TTL_SEC = 15 * 60; // 15 minutes
 const USED_JTI_CACHE_MAX = 2_000;
 
 export const MCP_COGNITO_STATE_COOKIE = "shimshimma_mcp_cog_state";
+
+export function getCognitoStateCookieName(stateNonce?: string | null): string {
+  if (stateNonce && stateNonce.startsWith("cs_cn_")) {
+    const tag = stateNonce
+      .slice("cs_cn_".length, "cs_cn_".length + 8)
+      .replace(/[^A-Za-z0-9_-]/g, "");
+    if (tag.length >= 4) {
+      return `${MCP_COGNITO_STATE_COOKIE}_${tag}`;
+    }
+  }
+  return MCP_COGNITO_STATE_COOKIE;
+}
 
 const usedAuthCodeJtis = new Set<string>();
 
@@ -159,7 +171,7 @@ export function buildWwwAuthenticateHeader(
   scopes?: readonly string[],
 ): string {
   const scopeStr = scopes?.length ? scopes.join(" ") : "mcp:tools";
-  return `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource", scope="${scopeStr}"`;
+  return `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp", scope="${scopeStr}"`;
 }
 
 function getAllowedRedirectOrigins(dbOrigins?: readonly string[]): string[] {
@@ -881,7 +893,7 @@ export function verifyCognitoStateCookieBundle(
   return null;
 }
 
-export function createConsentCsrfToken(ttlSec = 600): string | null {
+export function createConsentCsrfToken(ttlSec = 900): string | null {
   const secret = getOAuthSecret();
   if (!secret) return null;
   const exp = Math.floor(Date.now() / 1000) + ttlSec;

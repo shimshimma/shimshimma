@@ -8,6 +8,7 @@ import { createLogger, extractRequestLogContext } from "@/core/logger";
 import {
   MCP_COGNITO_STATE_COOKIE,
   createAuthorizationCode,
+  getCognitoStateCookieName,
   getPublicOrigin,
   isMcpOAuthConfigured,
   isMcpOAuthEnabled,
@@ -43,15 +44,20 @@ function constantTimeEqualsUtf8(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function clearMcpStateCookie(res: NextResponse): NextResponse {
+function clearMcpStateCookie(res: NextResponse, rawState?: string | null): NextResponse {
   res.headers.set("Cache-Control", "no-store");
-  res.cookies.set(MCP_COGNITO_STATE_COOKIE, "", {
+  const cookieOpts = {
     httpOnly: true,
-    sameSite: "lax",
+    sameSite: "lax" as const,
     secure: process.env.NODE_ENV === "production",
     path: "/mcp/oauth/cognito/callback",
     maxAge: 0,
-  });
+  };
+  res.cookies.set(MCP_COGNITO_STATE_COOKIE, "", cookieOpts);
+  const perStateCookieName = getCognitoStateCookieName(rawState);
+  if (perStateCookieName !== MCP_COGNITO_STATE_COOKIE) {
+    res.cookies.set(perStateCookieName, "", cookieOpts);
+  }
   return res;
 }
 
@@ -174,31 +180,47 @@ export async function GET(request: Request) {
     return handleOperatorCognitoCallback(request, rawState, cogCode, cogError);
   }
 
+  const log = createLogger("oauth.cognito", extractRequestLogContext(request));
+
   if (!isMcpOAuthEnabled()) {
+    log.warn("oauth.cognito.callback_rejected", { reason: "oauth_disabled" });
     return NextResponse.json(
       { error: "oauth_disabled", error_description: "MCP OAuth is disabled via MCP_OAUTH_ENABLED=false." },
       { status: 404 },
     );
   }
   if (!isMcpOAuthConfigured() || !isCognitoOAuthConfigured()) {
+    log.warn("oauth.cognito.callback_rejected", { reason: "not_configured" });
     return NextResponse.json(
       { error: "server_error", error_description: "Cognito OAuth is not configured." },
       { status: 503 },
     );
   }
 
-  const mcpStateCookie = extractCookieValue(
-    request.headers.get("cookie"),
-    MCP_COGNITO_STATE_COOKIE,
-  );
+  const cookieHeader = request.headers.get("cookie");
+  const perStateCookieName = getCognitoStateCookieName(rawState);
+  const perStateCookie =
+    perStateCookieName !== MCP_COGNITO_STATE_COOKIE
+      ? extractCookieValue(cookieHeader, perStateCookieName)
+      : null;
+  const legacyStateCookie = extractCookieValue(cookieHeader, MCP_COGNITO_STATE_COOKIE);
+  const mcpStateCookie = perStateCookie ?? legacyStateCookie;
   const state = verifyCognitoStateCookieBundle(rawState, mcpStateCookie);
 
   if (!state) {
+    log.warn("oauth.cognito.callback_rejected", {
+      reason: "invalid_state",
+      has_state_param: Boolean(rawState),
+      state_prefix: rawState ? rawState.slice(0, 6) : null,
+      has_per_state_cookie: Boolean(perStateCookie),
+      has_legacy_cookie: Boolean(legacyStateCookie),
+    });
     return clearMcpStateCookie(
       NextResponse.json(
         { error: "invalid_request", error_description: "Invalid or expired Cognito state." },
         { status: 400 },
       ),
+      rawState,
     );
   }
 
@@ -207,13 +229,18 @@ export async function GET(request: Request) {
     target.searchParams.set("error", error);
     target.searchParams.set("error_description", desc.slice(0, 200));
     if (state.mcp_state) target.searchParams.set("state", state.mcp_state);
-    return clearMcpStateCookie(NextResponse.redirect(target, 302));
+    return clearMcpStateCookie(NextResponse.redirect(target, 302), rawState);
   };
 
   if (cogError) {
+    log.warn("oauth.cognito.callback_rejected", {
+      reason: "cognito_error",
+      cog_error: cogError,
+    });
     return redirectWithError("access_denied", url.searchParams.get("error_description") ?? cogError);
   }
   if (!cogCode) {
+    log.warn("oauth.cognito.callback_rejected", { reason: "missing_code" });
     return redirectWithError("invalid_request", "Missing Cognito authorization code.");
   }
 
@@ -223,6 +250,10 @@ export async function GET(request: Request) {
     codeVerifier: state.cog_code_verifier,
   });
   if (!exchanged.ok) {
+    log.warn("oauth.cognito.callback_rejected", {
+      reason: "cognito_token_exchange_failed",
+      client_id: state.mcp_client_id,
+    });
     return redirectWithError("server_error", exchanged.error);
   }
 
@@ -230,6 +261,11 @@ export async function GET(request: Request) {
   const tokenToVerify = exchanged.idToken ?? exchanged.accessToken;
   const verified = await verifyCognitoJwt(tokenToVerify);
   if (!verified.ok) {
+    log.warn("oauth.cognito.callback_rejected", {
+      reason: "cognito_jwt_verify_failed",
+      client_id: state.mcp_client_id,
+      detail: verified.reason,
+    });
     return redirectWithError("access_denied", verified.reason);
   }
 
@@ -255,17 +291,21 @@ export async function GET(request: Request) {
     },
   });
   if (!mcpCode) {
+    log.warn("oauth.cognito.callback_rejected", {
+      reason: "code_mint_failed",
+      client_id: state.mcp_client_id,
+    });
     return redirectWithError("server_error", "Failed to issue MCP authorization code.");
   }
 
   const target = new URL(state.mcp_redirect_uri);
   target.searchParams.set("code", mcpCode);
   if (state.mcp_state) target.searchParams.set("state", state.mcp_state);
-  createLogger("oauth.cognito", extractRequestLogContext(request)).info("oauth.authorize.issued", {
+  log.info("oauth.authorize.issued", {
     provider: "cognito",
     client_id: state.mcp_client_id,
     roles,
     groups: verified.claims.groups,
   });
-  return clearMcpStateCookie(NextResponse.redirect(target, 302));
+  return clearMcpStateCookie(NextResponse.redirect(target, 302), rawState);
 }

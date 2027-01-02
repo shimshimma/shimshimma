@@ -205,20 +205,6 @@ export async function quarantineShim(args: {
   return { info };
 }
 
-export async function clearShimQuarantine(
-  tenantId: string,
-  shimVersionId: string,
-): Promise<void> {
-  await pool.query(
-    `UPDATE public.shim_versions
-     SET readiness_status = 'ready',
-         readiness_report_json = COALESCE(readiness_report_json, '{}'::jsonb) - 'quarantine',
-         readiness_checked_at = now()
-     WHERE tenant_id = $1 AND shim_version_id = $2`,
-    [tenantId, shimVersionId],
-  );
-}
-
 export async function recheckExpiredQuarantinedShims(
   tenantId = "default",
   limit = 10,
